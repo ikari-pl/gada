@@ -34,6 +34,7 @@ with Memory_Suite;
 with Slices_Suite;
 with Defer_Suite;
 with Panic_Suite;
+with Process_Suite;
 with Maps_Suite;
 with Hash_Suite;
 with Stress_Gc_Suite;
@@ -44,6 +45,7 @@ with Scheduler_Suite;
 with Channels_Suite;
 with Channels_Unbounded_Suite;
 with Selector_Suite;
+with Deadlock_Suite;
 with Race_Suite;
 with Reflect_Types_Suite;
 with Reflect_Suite;
@@ -91,6 +93,7 @@ procedure Test_Runner is
       or else Pkg = "core.slices"
       or else Pkg = "core.defer"
       or else Pkg = "core.panic"
+      or else Pkg = "core.process"
       or else Pkg = "core.maps"
       or else Pkg = "core.hash"
       or else Pkg = "async.context"
@@ -98,6 +101,7 @@ procedure Test_Runner is
       or else Pkg = "async.channels.bounded"
       or else Pkg = "async.channels.unbounded"
       or else Pkg = "async.select"
+      or else Pkg = "async.deadlock"
       or else Pkg = "async.race"
       or else Pkg = "reflect.type"
       or else Pkg = "reflect"
@@ -162,6 +166,9 @@ procedure Test_Runner is
       if Should_Register ("core.panic") then
          Add_Test (Result, new Panic_Suite.Panic_Test);
       end if;
+      if Should_Register ("core.process") then
+         Add_Test (Result, new Process_Suite.Process_Test);
+      end if;
       if Should_Register ("core.maps") then
          Add_Test (Result, new Maps_Suite.Maps_Test);
       end if;
@@ -184,6 +191,9 @@ procedure Test_Runner is
       end if;
       if Should_Register ("async.select") then
          Add_Test (Result, new Selector_Suite.Selector_Test);
+      end if;
+      if Should_Register ("async.deadlock") then
+         Add_Test (Result, new Deadlock_Suite.Deadlock_Test);
       end if;
       if Should_Register ("async.race") then
          Add_Test (Result, new Race_Suite.Race_Test);

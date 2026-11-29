@@ -96,3 +96,77 @@ mutexes, `time.After`, `os.Args`, and `runtime.NumGoroutine`.
       String_Vectors.Length (Gada.Std.OS.Args), with an auto
       `with Gada.Std.Strings;`. OS.Args now returns String_Slice.
       CI: new `make example HELLO=timer_pool` step in the examples job.
+
+## Post-review fixes (PR #46)
+
+Independent review of the phase PR found 17 issues; each fix carries a
+regression test and is listed here so the item notes above stay the
+historical record.
+
+- **Program exit = Go main-return** (findings #1, #4; behaviour change,
+  [ADR-0011](../docs/adr/0011-go-main-return-exit.md)). A generated main
+  that owns runtime tasks (goroutine pool or the time service) ends via
+  `Gada.Core.Process.Exit_Main` (flush + `OS_Exit (0)`) right after its
+  body and defers; goroutines are **no longer joined** at exit and
+  `Scheduler.Shutdown` / `Time.Stop_All` are no longer emitted. An
+  escaping panic or runtime error prints GNAT's `raised NAME : msg` line
+  and exits 2 (Go's status) instead of hanging on live tasks.
+  *Verify:* `cd compiler && go test ./internal/emit -run 'TimeOnlyMain|ProcessExit|PlainMain'`
+  and `make -C runtime test PKG=core.process`.
+
+- **Goroutine-aware sync** (findings #3, #7). Mutex/RWMutex/WaitGroup/
+  Once are tagged limited records over a protected core with a waiter
+  list: a goroutine that must wait registers and `Scheduler.Park`s
+  (its worker keeps running other goroutines) and the releasing call
+  `Unpark`s it; only non-goroutine callers block on protected entries.
+  Once is an Idle/Running/Done state machine — f runs outside any
+  protected action, Done is set even if f raises, concurrent callers
+  wait until f returns. TryLock/TryRLock are Boolean functions; Do_K
+  takes an anonymous access-to-procedure.
+  *Verify:* `make stdlib-test PKG=sync` (5 single-worker regressions).
+- **sync / runtime method names** (findings #5, #6). Sync method calls
+  map members through `goNameToAdaMember` (RLock -> `R_Lock`, TryLock
+  -> `Try_Lock`, TryRLock -> `Try_R_Lock`, Do -> `Do_K (F'Access)`,
+  rejecting non-`func()` arguments); Cond methods lower to the
+  package-level `Gada.Std.Sync.Wait (C)` etc. The runtime package now
+  declares `Gosched` / `GOMAXPROCS` (what the mechanical mapping
+  produces). Known gap: `sync.NewCond(&mu)` returns `*Cond`, and the
+  translator has no pointer types yet, so Cond is only reachable from
+  IR-level tests today.
+  *Verify:* `cd compiler && go test ./internal/emit -run 'TestSync|TestRuntimeGosched'`
+  and `go test -tags=integration ./cmd/gada -run SyncMethods` (compiles
+  and runs the emitted Ada).
+- **Main-task deadlock detection** (finding #11, + the poll-loop
+  duplication note). Bounded Send/Receive and Unbounded Receive share
+  one `Scheduler.Main_Block` poll loop; it (and Selector's main-task
+  arm) prints Go's `fatal error: all goroutines are asleep - deadlock!`
+  and exits 2 only when detection is on (generated mains whose main
+  task can block opt in; hand-written Ada never does), no goroutine is
+  in flight, no timer is pending (each queued timer is a scheduler
+  "waker"), and a re-poll still fails. Conservative v1: a program
+  whose goroutines are all parked forever still hangs instead of
+  reporting.
+  *Verify:* `make -C runtime test PKG=async.deadlock`.
+- **Timer service** (findings #8, #9, #12, #14, #15). One library-level
+  service task over a protected deadline-ordered queue replaces the
+  task-per-timer design; Tick drops ticks while one is pending (Go's
+  cap-1), `Tick (d <= 0)` returns `No_Channel`, After/NewTimer with
+  d <= 0 fire immediately, `Stop` returns Boolean. Timers are queued
+  synchronously (no register-after-start race). The service's timed
+  accept is not Ravenscar; a Ravenscar build would drive the same queue
+  from `Ada.Real_Time.Timing_Events`.
+  *Verify:* `make stdlib-test PKG=time`.
+- **Time zones** (finding #2). Wall is always the true instant;
+  UTC()/Local() only flip the display flag and every split passes the
+  zone offset explicitly. Tests pin TZ (setenv + tzset) to UTC,
+  Europe/Warsaw, Asia/Kolkata and America/New_York against Go output.
+  *Verify:* `make stdlib-test PKG=time` (passes under any host TZ).
+- **Smaller fixes.** `Duration.String (math.MinInt64)` no longer
+  overflows (#16); `os.ReadFile` reads 64 KiB chunks to EOF, so FIFOs
+  and size-0 procfs files work and Use_Error maps to an error value
+  (#13); `runtime.GOMAXPROCS` never joins live goroutines — it resizes
+  only with none in flight, otherwise records the value for the next
+  Init (#10); `make example` falls back to `gtimeout` or an unbounded
+  run and reports exit 124 as a timeout (#17).
+  *Verify:* `make stdlib-test PKG=os`, `PKG=runtime`, `PKG=time`;
+  `make example HELLO=timer_pool`.

@@ -273,25 +273,32 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		jsonStructSeen:      map[string]bool{},
 	}
 	for _, imp := range f.Imports {
+		local := ir.ImportLocalName(imp, f.Aliases[imp])
+		if local == "." {
+			e.err = fmt.Errorf("emit: dot import of %q is not supported (qualified stdlib calls only)", imp)
+			return e
+		}
 		if imp == "fmt" {
+			if local != "fmt" {
+				// The fmt special case (isFmtPrintln) matches the
+				// literal `fmt` prefix; a renamed fmt would silently
+				// fall through to the method-call path.
+				e.err = fmt.Errorf("emit: renamed import of \"fmt\" (as %q) is not supported yet", local)
+				return e
+			}
 			// `fmt` keeps its Phase 1 special case (Gada.Core.IO.Print
 			// family) until Gada.Std.Fmt lands and supersedes it.
 			e.needsCoreIO = true
 			continue
 		}
-		ada, ok := StdlibPackages[imp]
+		ada, ok := ir.StdlibPackages[imp]
 		if !ok {
-			e.err = fmt.Errorf("emit: unsupported import %q (Phase 5 stdlib wave 1: %s)", imp, strings.Join(StdlibWave1, ", "))
+			e.err = fmt.Errorf("emit: unsupported import %q (Phase 5 stdlib wave 1: %s)", imp, strings.Join(ir.StdlibWave1, ", "))
 			return e
 		}
-		// The local name of an unaliased import is the last path
-		// segment ("strings" for "strings"); aliased imports ride a
-		// later item.
-		base := imp
-		if i := strings.LastIndex(base, "/"); i >= 0 {
-			base = base[i+1:]
-		}
-		e.stdlibImports[base] = ada
+		// Keyed by the import's local name — the alias when renamed —
+		// exactly as the translator bound it.
+		e.stdlibImports[local] = ada
 		// Side with-clauses the ports need: strings pulls in
 		// Ada.Strings.Unbounded ([]string → String_Vectors of
 		// Unbounded_String, with To_String/To_Unbounded_String at
@@ -313,25 +320,6 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 	e.collectSliceElems()
 	return e
 }
-
-// StdlibPackages maps a Go standard-library import path to the Ada
-// package that ports it (Phase 5, stdlib wave 1). "fmt" is deliberately
-// absent: it keeps the Phase 1 Gada.Core.IO special case until
-// Gada.Std.Fmt lands. The map itself lives in ir (shared with the
-// translator); StdlibWave1 is the sorted path list, used for the
-// unknown-import error message.
-var StdlibPackages = ir.StdlibPackages
-
-// StdlibWave1 is StdlibPackages' keys, sorted — used in the
-// unknown-import error message.
-var StdlibWave1 = func() []string {
-	out := make([]string, 0, len(StdlibPackages))
-	for k := range StdlibPackages {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}()
 
 // goNameToAdaMember converts an exported Go identifier to the Ada
 // member name the Gada.Std ports use: CamelCase splits at each
@@ -851,7 +839,10 @@ func (e *emitter) collectWiths() []string {
 	if e.needsCorePanic {
 		add("with Gada.Core.Panic;")
 	}
-	if e.needsAsyncScheduler {
+	if e.pkgName == "main" && e.needsMainHandler() {
+		add("with Gada.Core.Process;")
+	}
+	if e.needsAsyncScheduler || e.needsDeadlockDetection() {
 		add("with Gada.Async.Scheduler;")
 	}
 	if e.needsReflect {
@@ -1555,8 +1546,47 @@ func (e *emitter) gatherMain() mainLayout {
 	// live inside the begin..end the exception handler wraps so they
 	// finalise (and `recover()` pops the panic) before the handler
 	// matches.
-	l.defersInsideWrapper = len(l.defers) > 0 && l.usesPanic
+	// Go main-return exit (Gada.Core.Process.Exit_Main) terminates
+	// the process at once, skipping Main's own finalization — so main's
+	// Defer_Blocks must live in the inner block too, where they run
+	// before the exit call.
+	l.defersInsideWrapper = len(l.defers) > 0 &&
+		(l.usesPanic || e.needsProcessExit())
 	return l
+}
+
+// needsProcessExit reports whether the generated main must end the
+// process explicitly when main returns (Go semantics, ADR-0011): the
+// program owns runtime tasks — the goroutine worker pool or the
+// time-service task — that an Ada environment task would otherwise
+// wait for, so a parked goroutine or a live ticker would hang exit.
+func (e *emitter) needsProcessExit() bool {
+	_, usesTime := e.stdlibImports["time"]
+	return e.needsAsyncScheduler || usesTime
+}
+
+// needsDeadlockDetection reports whether the main task can block on a
+// channel (its own channels, time's timer channels, or sync.Cond's), so
+// the generated main opts in to Go's "all goroutines are asleep"
+// deadlock report (Scheduler.Set_Deadlock_Detection). Hand-written Ada
+// never opts in: it may feed channels from tasks the scheduler cannot
+// see.
+func (e *emitter) needsDeadlockDetection() bool {
+	if e.pkgName != "main" {
+		return false
+	}
+	_, usesTime := e.stdlibImports["time"]
+	_, usesSync := e.stdlibImports["sync"]
+	return e.needsAsyncScheduler || len(e.chanElemOrder) > 0 ||
+		len(e.selectorElemOrder) > 0 || usesTime || usesSync
+}
+
+// needsMainHandler reports whether Main gets the outer exception
+// handler that routes an escaping panic through
+// Gada.Core.Process.Unhandled (Go's exit status 2, without waiting
+// for runtime tasks).
+func (e *emitter) needsMainHandler() bool {
+	return e.needsProcessExit() || e.needsCorePanic
 }
 
 // emitMainProcedure handles every Go `package main` file without
@@ -1846,6 +1876,9 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	if e.needsAsyncScheduler {
 		e.println("Gada.Async.Scheduler.Init;")
 	}
+	if e.needsDeadlockDetection() {
+		e.println("Gada.Async.Scheduler.Set_Deadlock_Detection (True);")
+	}
 
 	if mainDefersInsideWrapper {
 		e.println("declare")
@@ -1869,6 +1902,18 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	for _, pa := range e.pendingAsserts {
 		e.emitTypeAssertBlock(pa)
 	}
+	// A `return` in a main that must end via Exit_Main cannot lower to
+	// Ada `return;` — that would leave Main without reaching Exit_Main,
+	// and the environment task would then wait on the worker pool /
+	// time service forever. Wrap the body in a named loop and lower the
+	// return to `exit Go_Main_Body;`, which leaves the defer block
+	// normally (defers run) and falls through to Exit_Main.
+	mainExitLoop := e.needsProcessExit() && bodyHasReturn(mainBody)
+	if mainExitLoop {
+		e.println(mainExitLabel + " : loop")
+		e.indent++
+		e.inMainExitLoop = true
+	}
 	if len(mainBody) > 0 {
 		for _, s := range mainBody {
 			if _, isDefer := s.(*ir.DeferStmt); !isDefer {
@@ -1876,6 +1921,12 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			}
 			e.emitStmt(s)
 		}
+	}
+	if mainExitLoop {
+		e.println("exit " + mainExitLabel + ";")
+		e.inMainExitLoop = false
+		e.indent--
+		e.println("end loop " + mainExitLabel + ";")
 	}
 	if !emittedAny {
 		e.println("null;")
@@ -1912,20 +1963,33 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.println("Gada.Async.Scheduler.Shutdown;")
 	}
 
-	if mainUsesPanic {
+	if e.needsMainHandler() {
 		// Mirror emitSubprogram's indent dance: body is at N+1; emit
 		// `exception` at N and the when-arm contents inside it; the
 		// trailing `e.indent--` below brings us to N=0 for `end Main;`.
 		e.indent--
 		e.println("exception")
 		e.indent++
-		e.println("when Panic_Of_Integer.Panicking =>")
+		if mainUsesPanic {
+			// A panic recovered by main's own defers leaves
+			// Is_Panicking False: main then returns normally.
+			e.println("when E : Panic_Of_Integer.Panicking =>")
+			e.indent++
+			e.println("if Panic_Of_Integer.Is_Panicking then")
+			e.indent++
+			e.println("Gada.Core.Process.Unhandled (E);")
+			e.indent--
+			e.println("end if;")
+			if e.needsProcessExit() {
+				e.println("Gada.Core.Process.Exit_Main;")
+			}
+			e.indent--
+		}
+		// Anything else escaping main (an unrecovered panic from a
+		// callee, a runtime check) is Go's exit-status-2 crash.
+		e.println("when E : others =>")
 		e.indent++
-		e.println("if Panic_Of_Integer.Is_Panicking then")
-		e.indent++
-		e.println("raise;")
-		e.indent--
-		e.println("end if;")
+		e.println("Gada.Core.Process.Unhandled (E);")
 		e.indent--
 	}
 
@@ -2092,11 +2156,17 @@ func (e *emitter) populateLocals(fn *ir.Function) {
 			// each LHS binds the corresponding result type.
 			if c, ok := a.RHS[0].(*ir.Call); ok && len(c.ResultTypes) == 2 {
 				for i, lhs := range a.LHS {
-					if id, ok := lhs.(*ir.Ident); ok && c.ResultTypes[i] != nil {
+					e.noteErrorType(c.ResultTypes[i])
+					_, isStr := c.ResultTypes[i].(*ir.StringType)
+					if isStr {
+						// Also for `_`: its Discard_N local is an
+						// Unbounded_String too.
+						e.needsUnbounded = true
+					}
+					if id, ok := lhs.(*ir.Ident); ok && id.Name != "_" && c.ResultTypes[i] != nil {
 						e.localTypes[id.Name] = c.ResultTypes[i]
-						if _, isStr := c.ResultTypes[i].(*ir.StringType); isStr {
+						if isStr {
 							e.unboundedStrings[id.Name] = true
-							e.needsUnbounded = true
 						}
 					}
 				}
@@ -2124,6 +2194,7 @@ func (e *emitter) populateLocals(fn *ir.Function) {
 		}
 		if t, ok := inferRHSType(a.RHS[0]); ok {
 			e.localTypes[id.Name] = t
+			e.noteErrorType(t)
 		} else if ix, ok := a.RHS[0].(*ir.IndexExpr); ok {
 			// `v := s[i]` binds the element type.
 			if elem, ok := e.sliceElemForExpr(ix.X); ok {
@@ -2140,6 +2211,17 @@ func (e *emitter) populateLocals(fn *ir.Function) {
 				e.needsUnbounded = true
 			}
 		}
+	}
+}
+
+// noteErrorType records that the emitted Ada names
+// Gada.Std.Errors.Error_Access (an error-typed local, out-call result
+// or signature), so collectWiths adds `with Gada.Std.Errors;`. Any
+// package whose API returns error — strconv, io, bufio, not just
+// os/errors — can introduce one.
+func (e *emitter) noteErrorType(t ir.Type) {
+	if _, ok := t.(*ir.ErrorType); ok {
+		e.needsStdErrors = true
 	}
 }
 
@@ -2207,31 +2289,43 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 			e.fail(err)
 			return
 		}
+		// The blank identifier still needs an Ada object in its `out`
+		// position (`_` is not a legal Ada name): a fresh Discard_N
+		// local that nothing else refers to, as Discard_OK is for
+		// channel receives.
+		name := adaIdent(id.Name)
+		blank := id.Name == "_"
+		if blank {
+			e.discardSeq++
+			name = fmt.Sprintf("Discard_%d", e.discardSeq)
+		}
 		if rt := c.ResultTypes[i]; rt != nil {
 			if _, isStr := rt.(*ir.StringType); isStr {
 				typ = "Ada.Strings.Unbounded.Unbounded_String"
-				e.unboundedStrings[id.Name] = true
+				if !blank {
+					e.unboundedStrings[id.Name] = true
+				}
 				e.needsUnbounded = true
-				decl := adaIdent(id.Name) + " : " + typ +
+				decl := name + " : " + typ +
 					` := Ada.Strings.Unbounded.To_Unbounded_String ("")`
 				e.println(decl + ";")
-				lhs = append(lhs, adaIdent(id.Name))
+				lhs = append(lhs, name)
 				continue
 			}
 		}
-		decl := adaIdent(id.Name) + " : " + typ
+		decl := name + " : " + typ
 		if init := declInit(c.ResultTypes[i]); init != "" {
 			decl += " := " + init
 		}
 		e.println(decl + ";")
-		lhs = append(lhs, adaIdent(id.Name))
+		lhs = append(lhs, name)
 	}
 	e.pendingHead = append(e.pendingHead,
 		pendingHeadInit{outCall: &pendingOutCall{call: c, lhs: lhs}})
 	// Key by the *Go* name — refsDeferred matches on ir.Ident.Name,
 	// which is still the un-capitalised Go spelling.
 	for _, l := range a.LHS {
-		if id, ok := l.(*ir.Ident); ok {
+		if id, ok := l.(*ir.Ident); ok && id.Name != "_" {
 			e.deferredDecls[id.Name] = true
 		}
 	}
@@ -2606,6 +2700,47 @@ func collectGoStmts(body []ir.Stmt) []*ir.GoStmt {
 	}
 	walk(body)
 	return out
+}
+
+// mainExitLabel names the loop that wraps main's body when a `return`
+// in main must still reach Gada.Core.Process.Exit_Main (ADR-0011).
+const mainExitLabel = "Go_Main_Body"
+
+// bodyHasReturn reports whether body contains a return statement at
+// any nesting depth of main's own control flow (if/for/range/select/
+// type-switch arms). Closures are separate subprograms and not walked.
+func bodyHasReturn(body []ir.Stmt) bool {
+	for _, s := range body {
+		switch s := s.(type) {
+		case *ir.Return:
+			return true
+		case *ir.If:
+			if bodyHasReturn(s.Then) || bodyHasReturn(s.Else) {
+				return true
+			}
+		case *ir.For:
+			if bodyHasReturn(s.Body) {
+				return true
+			}
+		case *ir.RangeStmt:
+			if bodyHasReturn(s.Body) {
+				return true
+			}
+		case *ir.SelectStmt:
+			for _, c := range s.Cases {
+				if bodyHasReturn(c.Body) {
+					return true
+				}
+			}
+		case *ir.TypeSwitch:
+			for _, c := range s.Cases {
+				if bodyHasReturn(c.Body) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // bodyUsesPanicOrRecover walks body for any panic/recover BuiltinCall.
@@ -3864,6 +3999,10 @@ func (e *emitter) emitElseChain(els []ir.Stmt) {
 
 func (e *emitter) emitReturn(r *ir.Return) {
 	if len(r.Results) == 0 {
+		if e.inMainExitLoop {
+			e.println("exit " + mainExitLabel + ";")
+			return
+		}
 		e.println("return;")
 		return
 	}
@@ -4175,16 +4314,7 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 			localType := e.localTypeNames[nt2Name(e.localTypes[id.Name])]
 			if nt, ok := e.localTypes[id.Name].(*ir.NamedType); ok &&
 				syncTypeNames[nt.Name] && syncImported && !localType {
-				fun := e.emitExpr(sel.X) + "." + adaIdent(sel.Sel)
-				args := make([]string, 0, len(c.Args))
-				for _, a := range c.Args {
-					args = append(args, e.emitExpr(a))
-				}
-				if len(args) == 0 {
-					e.println(fun + ";")
-				} else {
-					e.println(fun + " (" + strings.Join(args, ", ") + ");")
-				}
+				e.emitSyncMethodCall(nt.Name, sel, c.Args)
 				return
 			}
 		}
@@ -4261,6 +4391,63 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 		return
 	}
 	e.println(fun + " (" + strings.Join(args, ", ") + ");")
+}
+
+// emitSyncMethodCall lowers a statement-position method call on a
+// Gada.Std.Sync value. The member goes through goNameToAdaMember like
+// every stdlib name (RLock -> R_Lock, TryLock -> Try_Lock, Do -> Do_K);
+// Mutex/RWMutex/WaitGroup/Once are tagged, so the call is the Ada
+// prefixed form `Mu.Lock;`. Cond is an untagged record whose methods
+// are package-level procedures: `Gada.Std.Sync.Wait (C);`.
+func (e *emitter) emitSyncMethodCall(typ string, sel *ir.Selector, argExprs []ir.Expr) {
+	recv := e.emitExpr(sel.X)
+	member := goNameToAdaMember(sel.Sel)
+	if typ == "Cond" {
+		e.println("Gada.Std.Sync." + member + " (" + recv + ");")
+		return
+	}
+	switch member {
+	case "Try_Lock", "Try_R_Lock":
+		// Boolean function; Go lets a statement discard the result.
+		e.println("if " + recv + "." + member + " then")
+		e.indent++
+		e.println("null;")
+		e.indent--
+		e.println("end if;")
+		return
+	case "Do_K":
+		// once.Do(f): Do_K takes an access-to-procedure, so f must name
+		// a function declared in this file (closures are not values yet).
+		id, ok := argExprs[0].(*ir.Ident)
+		if !ok || !e.isFileFunction(id.Name) {
+			e.fail(fmt.Errorf("emit: sync.Once.Do: argument must name a top-level function (func literals as values are not supported yet)"))
+			return
+		}
+		e.println(recv + ".Do_K (" + e.emitExpr(id) + "'Access);")
+		return
+	}
+	args := make([]string, 0, len(argExprs))
+	for _, a := range argExprs {
+		args = append(args, e.emitExpr(a))
+	}
+	if len(args) == 0 {
+		e.println(recv + "." + member + ";")
+	} else {
+		e.println(recv + "." + member + " (" + strings.Join(args, ", ") + ");")
+	}
+}
+
+// isFileFunction reports whether name is a top-level func() (no
+// receiver, parameters or results) of the file being emitted — the
+// only shape whose 'Access matches Do_K's access-to-procedure.
+func (e *emitter) isFileFunction(name string) bool {
+	for _, d := range e.file.Decls {
+		if fn, ok := d.(*ir.Function); ok && fn.Receiver == nil &&
+			fn.Name == name && len(fn.Params) == 0 && len(fn.Results) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // isFmtPrintln reports whether x is the `fmt.Println` selector. The
@@ -4385,15 +4572,7 @@ func (e *emitter) emitExpr(x ir.Expr) string {
 		// Phase 5 wave 1: stdlib package call in expression position
 		// (`words := strings.Fields(s)`). emitSelector maps the
 		// pkg.Member prefix to the Gada.Std.* qualified name.
-		fun := e.emitExpr(x.Fun)
-		args := make([]string, 0, len(x.Args))
-		for _, a := range x.Args {
-			args = append(args, e.emitExpr(a))
-		}
-		if len(args) == 0 {
-			return fun
-		}
-		return fun + " (" + strings.Join(args, ", ") + ")"
+		return e.emitCallExpr(x)
 	case *ir.ChanRecv:
 		// Receive is a procedure with an `out` Value parameter, not a
 		// function — there is no expression form to splice in here.

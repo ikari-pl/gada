@@ -97,7 +97,7 @@ reason = "Trampoline C-boundary exception arm — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [599, 600, 601, 602, 603, 604, 605]
+lines = [639, 640, 641, 642, 643, 644, 645]
 reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 
 # Spawn's `Make` failure leak guard. Same fault-injection prerequisite
@@ -109,7 +109,7 @@ reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [650, 651, 652]
+lines = [690, 691, 692]
 reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 
 # Park_Sender's race-recheck arm: between the caller's
@@ -128,7 +128,7 @@ reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [448, 449]
+lines = [452, 453]
 reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
 
 # Park_Receiver's race-recheck arms (Got=True / Closed=True). Mirror of
@@ -141,7 +141,7 @@ reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [527, 528, 529, 532, 533, 534]
+lines = [531, 532, 533, 536, 537, 538]
 reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE.md"
 
 # Channels.Unbounded mirror of the Channels.Bounded Park_Receiver
@@ -153,7 +153,7 @@ reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE
 # Rationale: runtime/COVERAGE.md (gada-async-channels-unbounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-unbounded.adb"
-lines = [416, 417, 418, 421, 422, 423]
+lines = [417, 418, 419, 422, 423, 424]
 reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE.md"
 
 # Selector defensive / unreachable lines (line numbers adjusted in
@@ -190,7 +190,7 @@ reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE
 # Rationale: runtime/COVERAGE.md (gada-async-selector).
 [[exclude]]
 file = "runtime/src/gada-async-selector.adb"
-lines = [104, 109, 165, 166, 167, 322]
+lines = [104, 109, 165, 166, 167, 339]
 reason = "Selector defensive/unreachable arms — see runtime/COVERAGE.md"
 
 # --- Phase 5 stdlib wave 1 (Gada.Std.*) ------------------------------------
@@ -199,12 +199,11 @@ reason = "Selector defensive/unreachable arms — see runtime/COVERAGE.md"
 #   (a) gcov/lcov 2.x misattribution artifacts — the line IS executed (the
 #       suite test that can only pass through it is green in the same CI
 #       run) but lcov reports hit-count 0: fall-through `end X;` terminators
-#       of always-returning functions, `declare`/`end;` block markers, and
-#       the bodies of dynamically-bounded pad loops in Fmt_F. Same category
-#       as the approved gada-async-race.adb:80 exclusion.
-#   (b) genuinely unreachable/defensive code: the `return 17` fallback of
-#       Shortest_K (17 significant digits always round-trip a binary64 —
-#       a mathematical fact, not a test gap), Parse_Float's
+#       of always-returning functions and `declare`/`end;` block markers.
+#       Same category as the approved gada-async-race.adb:80 exclusion.
+#   (b) genuinely unreachable/defensive code: the post-loop Keep_All of
+#       Shortest (the digit loop always finds a rounding point before it
+#       runs out of digits — proof in runtime/COVERAGE.md), Parse_Float's
 #       Constraint_Error arm (this GNAT returns ±Inf on overflow instead of
 #       raising; the post-check below it is covered by the 1e999 tests), and
 #       Parse_Spec's `when others => null;` (the while-guard already
@@ -212,22 +211,22 @@ reason = "Selector defensive/unreachable arms — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-strconv.adb"
-lines = [405, 406, 415, 416, 417, 418, 431, 432, 451, 452, 522, 694, 695, 697, 740, 745, 751, 753, 755, 756, 845, 868, 890, 902]
+lines = [612, 613, 683, 852, 853, 855, 898, 903, 909, 911, 913, 914, 1062, 1085, 1107, 1119]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-strings.adb"
-lines = [142, 249, 377, 386, 395, 522, 544]
+lines = [150, 257, 385, 394, 403, 525]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-fmt.adb"
-lines = [54, 55, 100, 143, 253, 314, 390, 400, 440, 509]
+lines = [54, 55, 100, 157, 189, 298, 359, 459, 469, 509, 578]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-bufio.adb"
-lines = [51, 106, 179, 295]
+lines = [51, 111, 194, 314]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
@@ -262,8 +261,8 @@ reason = "Race.Image fall-through terminator — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-std-time).
 [[exclude]]
 file = "runtime/src/gada-std-time.adb"
-lines = [69, 231, 242, 455]
-reason = "end Append_Frac/Dig2/Image_Date_Time/New_Timer terminators — see runtime/COVERAGE.md"
+lines = [69, 223, 234, 496]
+reason = "end Append_Frac/Dig2/Image_Date_Time/One_Shot terminators — see runtime/COVERAGE.md"
 
 # Read_File's stream-read exception arm (62-68): the directory case is
 # now rejected up front by the Ada.Directories.Kind guard (covered by
@@ -276,10 +275,10 @@ reason = "end Append_Frac/Dig2/Image_Date_Time/New_Timer terminators — see run
 # passes no filter (Argument_Count = 0). Rationale: runtime/COVERAGE.md.
 [[exclude]]
 file = "runtime/src/gada-std-os.adb"
-lines = [62, 63, 64, 65, 66, 67, 68, 70, 71, 83, 84, 149, 168]
+lines = [66, 70, 72, 73, 75, 87, 88, 153, 172]
 reason = "untriggerable read-error arm + lcov terminators + argv loop — see runtime/COVERAGE.md"
 
-# `end Go_Max_Procs;` terminator — lcov 2.4 no-return-block
+# `end GOMAXPROCS;` terminator — lcov 2.4 no-return-block
 # misattribution (same class as gada-std-time.adb). Rationale:
 # runtime/COVERAGE.md (gada-std-runtime).
 [[exclude]]

@@ -95,7 +95,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 547–553)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 639–645)*
 
 ```ada
 begin
@@ -104,13 +104,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 547
-      Run_Queue.Worker_Stopped;            --  line 548
-      Run_Queue.Mark_Shutdown;             --  line 549
-      Run_Queue.Drain;                     --  line 550
-      The_Workers := null;                  --  line 551
-      Run_Queue.Set_Initialised (False);   --  line 552
-      raise;                                --  line 553
+   when others =>                          --  line 639
+      Run_Queue.Worker_Stopped;            --  line 640
+      Run_Queue.Mark_Shutdown;             --  line 641
+      Run_Queue.Drain;                     --  line 642
+      The_Workers := null;                  --  line 643
+      Run_Queue.Set_Initialised (False);   --  line 644
+      raise;                                --  line 645
 end;
 ```
 
@@ -139,16 +139,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 587–589)*
+#### `Spawn` — `Make` failure leak guard  *(lines 690–692)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 587
-      Free_Goroutine (G);  --  line 588
-      raise;                --  line 589
+   when others =>          --  line 690
+      Free_Goroutine (G);  --  line 691
+      raise;                --  line 692
 end;
 ```
 
@@ -169,13 +169,13 @@ Added in PR #3 review feedback (gemini-code-assist comment #4).
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 448–449)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 452–453)*
 
 ```ada
 C.Ref.State.Park_Sender (Slot, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 448
-   raise Channel_Closed                               --  line 449
+   Free_Slot (Slot);                                  --  line 452
+   raise Channel_Closed                               --  line 453
      with "Gada.Async.Channels.Bounded.Send: closed during park";
 end if;
 ```
@@ -198,19 +198,19 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 527–529, 532–534)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 531–533, 536–538)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 527
-   OK := True;          --  line 528
-   return;              --  line 529
+   Free_Slot (Slot);   --  line 531
+   OK := True;          --  line 532
+   return;              --  line 533
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 532
-   OK := False;         --  line 533
-   return;              --  line 534
+   Free_Slot (Slot);   --  line 536
+   OK := False;         --  line 537
+   return;              --  line 538
 end if;
 ```
 
@@ -237,19 +237,19 @@ them here documents the testability gap, not their value.
 
 ### `runtime/src/gada-async-channels-unbounded.adb`
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 416–418, 421–423)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 417–419, 422–424)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 416
-   OK := True;          --  line 417
-   return;              --  line 418
+   Free_Slot (Slot);   --  line 417
+   OK := True;          --  line 418
+   return;              --  line 419
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 421
-   OK := False;         --  line 422
-   return;              --  line 423
+   Free_Slot (Slot);   --  line 422
+   OK := False;         --  line 423
+   return;              --  line 424
 end if;
 ```
 
@@ -405,30 +405,25 @@ terminator block, or a switch to `gnatcoverage`).
 
 ### `runtime/src/gada-std-strconv.adb` (Phase 5)
 
-Excluded lines (see `tools/coverage_thresholds.toml`):
+Excluded lines (see `tools/coverage_thresholds.toml`; remapped after the
+PR #45 review fixes moved code):
 
-  * **405-406, 415-418, 431-432** — the three zero-pad loop bodies of
-    `Fmt_F`. These *are* executed — `Format_Float (123.0, 'f', 3) =
-    "123.000"` can only be produced through the `RDP >= RN` pad arm
-    (407-410), `Format_Float (1.5, 'f', 5) = "1.50000"` through the
-    middle-branch pad (423-424) — yet lcov 2.4 reports hit-count 0 on
-    the loop-body lines while crediting the `for` lines. Same
-    misattribution class as the approved `gada-async-race.adb:80`
-    terminator exclusion. (`Format_Float (0.5, 'f', 3) = "0.500"`
-    additionally exercises 397-398 semantically.)
-  * **451-452** — `return 17` fallback of `Shortest_K` plus its
-    terminator. Unreachable by construction: 17 significant decimal
-    digits always round-trip a binary64 (that is the worst case, and
-    the `K = 17` iteration returns first). Mathematical fact, not a
-    test gap.
-  * **522, 694, 695, 697, 740, 745, 845, 868, 890, 902** —
+  * **612-613** — the post-loop `Keep_All;` of `Shortest` plus its
+    terminator. Unreachable by construction: the loop runs over d's
+    trimmed digits, and lower < d. If lower agreed with d on every digit
+    up to d's last one, lower would be >= d; so at some position
+    `L /= M`, which makes `Ok_Down` true and the loop returns there.
+    (The structure mirrors Go's roundShortest, which has the same dead
+    fallthrough.) A 62,768-value differential run against Go never
+    reached it either.
+  * **683, 852, 853, 855, 898, 903, 1062, 1085, 1107, 1119** —
     `end X;` fall-through terminators and `declare`/`end;` block
     markers (`end Normalize;`, `end Format_Float;`, `end Message;`,
-    inner block ends in the 'g' branch, Parse_Float and Unquote).
-    lcov 2.x instruments the implicit basic block at 0 even when the
-    enclosing routine is fully covered — the same fixed toolchain
-    property documented for `gada-async-race.adb:80`.
-  * **751, 753, 755, 756** — `Parse_Float`'s `when Constraint_Error`
+    inner block ends in the 'g' branch, Parse_Float, Quote_Core and
+    Unquote). lcov 2.x instruments the implicit basic block at 0 even
+    when the enclosing routine is fully covered — the same fixed
+    toolchain property documented for `gada-async-race.adb:80`.
+  * **909, 911, 913, 914** — `Parse_Float`'s `when Constraint_Error`
     arm. The Alire FSF GNAT 15.1 runtime *returns* ±Inf on decimal
     overflow instead of raising, so this arm cannot fire on the CI
     toolchain; the `Value > Long_Float'Last` post-check right below it
@@ -436,23 +431,28 @@ Excluded lines (see `tools/coverage_thresholds.toml`):
     Err_Range tests. The arm is kept for GNAT modes/configurations
     that do raise.
 
+The previous `Shortest_K` `return 17` exclusion is gone with Shortest_K,
+and the Fmt_F pad-loop bodies are now credited by lcov, so they are no
+longer excluded.
+
 ### `runtime/src/gada-std-strings.adb` (Phase 5)
 
-Excluded lines: 142, 249, 377, 386, 395, 522, 544 — `end loop;` /
-`end To_Upper;` / `end To_Lower;` / `end Map;` terminators and two
-`declare` markers in `Replacer.Replace`. All executed — the Split,
-Case and Replacer tests are green in the same run — but lcov 2.4
-leaves hit-count 0 on in-loop returns and block markers. Same
-misattribution class as `gada-async-race.adb:80`.
+Excluded lines: 150, 257, 385, 394, 403, 525 — `end loop;` /
+`return Acc;` in Split_N / `end To_Upper;` / `end To_Lower;` /
+`end Map;` terminators and the `declare` marker in `Replacer.Replace`.
+All executed — the Split, Case and Replacer tests are green in the same
+run — but lcov 2.4 leaves hit-count 0 on in-loop returns and block
+markers. Same misattribution class as `gada-async-race.adb:80`.
 
 ### `runtime/src/gada-std-fmt.adb` (Phase 5)
 
-Excluded lines: 54, 55, 100, 143, 253, 314, 390, 400, 440, 509. Line 54
-(`when others => null;` in `Parse_Spec`) is unreachable by
+Excluded lines: 54, 55, 100, 157, 189, 298, 359, 459, 469, 509, 578.
+Line 54 (`when others => null;` in `Parse_Spec`) is unreachable by
 construction: the `while` guard already restricts `F (I)` to
 `'-' | '+' | ' ' | '#' | '0'`, so the `others` arm can never fire —
 defensive exhaustiveness. The rest are `end;`/`declare` block markers
-misattributed by lcov 2.4 (same class as above).
+and the `end Float_Text;` / `end Errorf;` terminators of always-
+returning functions, misattributed by lcov 2.4 (same class as above).
 
 ### `runtime/src/gada-std-os.adb` (Phase 5)
 
@@ -464,10 +464,9 @@ documented in the Phase 6 wave 2 section.
 ### `runtime/src/gada-std-bytes.adb`, `gada-std-bufio.adb`, `gada-std-io.adb` (Phase 5)
 
 bytes: 28, 122, 166 — `end To_String;` terminators and an `end loop;`
-marker. bufio: 51, 106, 179, 295 — `end Fill;`, two `declare` markers
-in the Read_Line/Read_String search loops, and the `end if;` after
-Scanner's final-token `return True;` (executed by the "final token
-w/o LF" assert). The stored-error branches of Read/Read_Line/
+marker. bufio: 51, 111, 194, 314 — `end Fill;`, two `declare` markers
+in the Read_Line/Read_String search loops, and Scanner's final-token
+`return True;` (executed by the "final token w/o LF" assert). The stored-error branches of Read/Read_Line/
 Read_String are covered by the readErr tests, not excluded. io: 44,
 57, 81 — the inner `end;`, `end Copy;`, `end Read_All;` markers (the
 ErrShortWrite arm itself is covered by the short-write test). All in
@@ -475,36 +474,54 @@ the lcov 2.4 misattribution class documented above.
 
 ### `runtime/src/gada-std-time.adb` (Phase 6 wave 2)
 
-69, 231, 242, 455 — `end Append_Frac;`, `end Dig2;`, `end Image_Date_Time;`,
-`end New_Timer;` terminators. Every contained line of these subprograms is
-hit by Time_Suite (Duration.String/Arith, Date + accessors, UTC/Local
-RFC3339, NewTimer + Stop are all green in the same run); lcov 2.4 leaves
-hit-count 0 on the block terminator itself. Same misattribution class as
-`gada-async-race.adb:80` documented above. The zone-conversion bodies of
-UTC()/Local() (from a Local value) are covered by Test_UTC_Local_Format,
-the public Stop_All wrapper by Test_Stop_All, the Repeater's atomic
-Tick_Fire path by Test_Tick, and the one-shot Try_Fire claim by
-Test_Timer_Stop — none excluded.
+69, 223, 234, 496 — `end Append_Frac;`, `end Dig2;`, `end Image_Date_Time;`,
+`end One_Shot;` terminators. (496 is reported unhit only by the Linux CI
+lcov; both `One_Shot` paths — d <= 0 immediate fire and the queued
+node — are exercised by Time_Suite's After/NewTimer zero and positive
+cases.) Every contained line of these subprograms is hit by
+Time_Suite (Duration.String, Date + accessors, the pinned-zone RFC3339
+tests are all green in the same run); lcov 2.4 leaves hit-count 0 on the
+block terminator itself. Same misattribution class as
+`gada-async-race.adb:80` documented above. UTC()/Local() and the
+zone-explicit splits are covered by Test_UTC_Local_Format and
+Test_Zones_Non_UTC (pinned TZ=UTC / Europe/Warsaw / Asia/Kolkata /
+America/New_York). The timer service (Queue insert/remove/clear, the
+ticker drop and re-arm, the Kick on a new head, the d <= 0 and
+never-due paths) is covered by Test_After, Test_Timer_Stop,
+Test_Nonpositive, Test_Tick, Test_Tick_Slow_Receiver, Test_Timer_Queue
+and Test_Stop_All — none excluded.
 
 ### `runtime/src/gada-std-os.adb` (Phase 6 wave 2)
 
-62-68 — Read_File's `when Device_Error | End_Error | Data_Error` arm.
+66, 70, 72 — Read_File's `when Device_Error | End_Error | Data_Error |
+Use_Error` arm around the chunked read loop.
 The directory case is rejected up front by the `Ada.Directories.Kind`
 guard (covered by OS_Suite's Test_Read_File_Dir, which asserts the
 "is a directory" error); a read failure on a regular file needs a
-failing device, which no portable AUnit test can arrange. 70-71, 149,
-168 — `end;`/`end Read_File;`/`end Open;`/`end Create;` block terminators
+failing device, which no portable AUnit test can arrange (the FIFO and
+>64 KiB tests cover the loop itself). 73, 75, 153, 172 —
+`end;`/`end Read_File;`/`end Open;`/`end Create;` block terminators
 where lcov 2.4 leaves hit-count 0 despite every contained line being hit
-(same misattribution class as gada-std-time.adb). 83-84 — the `Args` argv
+(same misattribution class as gada-std-time.adb). 87-88 — the `Args` argv
 loop body; the CI full-suite coverage run invokes test_runner with no
 filter argument (Argument_Count = 0), so the loop body never executes
 there (single-suite `make stdlib-test PKG=...` runs do pass one).
 Open/Create/Stat/Mkdir happy and error paths are all covered by
 OS_Suite, not excluded.
 
+### `runtime/src/gada-core-process.adb` (Phase 6 review fixes)
+
+22 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
+the process, so it cannot run inside the AUnit runner; Process_Suite
+installs exit handlers (one that raises, one that returns) and covers
+Exit_Main, Finish and Unhandled (with and without a message) through
+them. The real exit is exercised end to end by every example that
+uses goroutines or time (`make example HELLO=timer_pool`,
+`HELLO=ping_pong`).
+
 ### `runtime/src/gada-std-runtime.adb` (Phase 6 wave 2)
 
-31 — `end Go_Max_Procs;` terminator: lcov 2.4 leaves hit-count 0 on the
+37 — `end GOMAXPROCS;` terminator: lcov 2.4 leaves hit-count 0 on the
 block terminator even though every contained line is hit by
 Runtime_Suite (NumGoroutine/GOMAXPROCS/Gosched+GC all green in the same
 run; the GOMAXPROCS resize arm is covered by the main-task resize

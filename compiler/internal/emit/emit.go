@@ -193,6 +193,8 @@ type emitter struct {
 	pendingHead          []pendingHeadInit   // per-subprogram queue of head-of-body defines whose *initialisation* must run at the top of the body in source order (2-LHS stdlib out-calls, and any := whose RHS references an out-call result — Go evaluates RHS at the := point, but Ada declarative initialisers run before the body, so these are declared bare and initialised in the body). Drained by emitPendingHead at body top. Reset per subprogram.
 	deferredDecls        map[string]bool     // names whose decl initialiser was deferred to the body (out-call targets and anything referencing them).
 	unboundedStrings     map[string]bool     // local string vars, declared as Unbounded_String (Ada String objects are bound-constrained; Go strings are variable-length).
+	discardSeq           int                 // numbering for the Discard_N locals that stand in for `_` in stdlib out-call positions (unique per file)
+	inMainExitLoop       bool                // emitting main\'s body inside the Go_Main_Body loop: a bare `return` lowers to `exit Go_Main_Body;` so Exit_Main still runs (ADR-0011)
 	jsonStructOrder      []string            // Phase 7 item 2b: struct types needing generated Json_Marshal_T/Json_Unmarshal_T, in discovery order
 	jsonStructSeen       map[string]bool     // dedup set for jsonStructOrder
 	pendingRecvs         []pendingChanRecv   // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
@@ -1360,6 +1362,54 @@ var httpTypeNames = map[string]bool{
 	"Response": true, "Client": true,
 }
 
+// bitSizeArg locates Go's trailing `bitSize int` argument for the
+// stdlib members whose Ada ports drop it (Go float64 is the only float
+// type the compiler maps, so the ports have no bitSize parameter):
+// fully qualified Ada member -> index of the argument in the Go call.
+var bitSizeArg = map[string]int{
+	"Gada.Std.Strconv.Parse_Float":  1, // ParseFloat(s, bitSize)
+	"Gada.Std.Strconv.Format_Float": 3, // FormatFloat(f, fmt, prec, bitSize)
+}
+
+// stdlibCallArgs renders a stdlib call's Go arguments as Ada actuals,
+// dropping the bitSize argument the ports do not take. Only the
+// constant 64 is accepted there: 32 would need float32, which the
+// compiler does not map yet, so it fails loudly rather than silently
+// formatting at double precision.
+func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
+	drop := -1
+	if i, ok := bitSizeArg[e.emitExpr(c.Fun)]; ok && i < len(c.Args) {
+		lit, isLit := c.Args[i].(*ir.Lit)
+		switch {
+		case isLit && lit.Kind == ir.LitInt && lit.Value == "64":
+			drop = i
+		case isLit && lit.Kind == ir.LitInt && lit.Value == "32":
+			e.fail(fmt.Errorf("emit: bitSize 32 (float32) is not supported yet; only 64 is"))
+		default:
+			e.fail(fmt.Errorf("emit: bitSize must be the constant 64"))
+		}
+	}
+	args := make([]string, 0, len(c.Args))
+	for i, a := range c.Args {
+		if i != drop {
+			args = append(args, e.emitExpr(a))
+		}
+	}
+	return args
+}
+
+// emitCallExpr renders a stdlib package call `Pkg.Member (args…)` (no
+// parentheses for a nullary call), shared by statement and expression
+// position.
+func (e *emitter) emitCallExpr(c *ir.Call) string {
+	fun := e.emitExpr(c.Fun)
+	args := e.stdlibCallArgs(c)
+	if len(args) == 0 {
+		return fun
+	}
+	return fun + " (" + strings.Join(args, ", ") + ")"
+}
+
 // httpAccessTypeNames are the http types that are access-to-protected
 // (methods lower with an explicit `.all`).
 var httpAccessTypeNames = map[string]bool{
@@ -1937,30 +1987,12 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.println("end;")
 	}
 
-	// Tear the scheduler down on the normal exit path. Init / Shutdown
-	// are a matched pair, both keyed on the file-wide
-	// `e.needsAsyncScheduler` so a `func main() { helper() }` whose
-	// helper internally `go`-spawns still gets the same wrap. An
-	// unrecovered panic that escapes the user's defers reaches the
-	// function-level handler below and the program terminates —
-	// Shutdown is skipped in that case, which is fine because the OS
-	// reaps the process.
-	if e.needsAsyncScheduler {
-		// Stop any live time.After/Tick timers first: Ada waits for
-		// dependent tasks at finalization, so a pending timer task
-		// would otherwise hang process exit (Go exits immediately).
-		if _, ok := e.stdlibImports["time"]; ok {
-			e.println("Gada.Std.Time.Stop_All;")
-		}
-		// Same finalization-hang class as the timers: a live
-		// Listen_And_Serve blocks its worker in Accept forever, and
-		// Scheduler.Shutdown's Drain waits for every worker — stop the
-		// server first so the accept loop can return (Go exits without
-		// waiting; the Ada port must tear down explicitly).
-		if e.needsHTTPServerStop {
-			e.println("Gada.Std.Http.Stop_Server;")
-		}
-		e.println("Gada.Async.Scheduler.Shutdown;")
+	// Go main-return semantics (ADR-0011): once main's body and its
+	// defers complete, the process ends — goroutines still parked or
+	// running and pending timers are abandoned, not joined. The
+	// scheduler is therefore not Shutdown here (that would join them).
+	if e.needsProcessExit() {
+		e.println("Gada.Core.Process.Exit_Main;")
 	}
 
 	if e.needsMainHandler() {

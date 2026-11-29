@@ -1586,12 +1586,12 @@ func fileKeys(m map[string]string) []string {
 	return out
 }
 
-// TestHTTPServerStopBeforeShutdown pins the Phase 7 teardown order:
-// a package main that spawns goroutines and calls
-// http.ListenAndServe must emit Gada.Std.Http.Stop_Server before
-// Gada.Async.Scheduler.Shutdown, because Shutdown's Drain waits for
-// every worker and the accept loop blocks in Accept forever otherwise.
-func TestHTTPServerStopBeforeShutdown(t *testing.T) {
+// TestHTTPServerExitMain verifies ADR-0011 behavior for HTTP servers:
+// a package main that spawns goroutines and calls http.ListenAndServe
+// must NOT emit Gada.Std.Http.Stop_Server or Gada.Async.Scheduler.Shutdown.
+// Instead, it emits Gada.Core.Process.Exit_Main which ends the process
+// immediately without joining goroutines (Go semantics).
+func TestHTTPServerExitMain(t *testing.T) {
 	t.Parallel()
 	// package must be named "main" for the scheduler wrap to emit
 	pkg := &ir.Package{Name: "main", Files: []*ir.File{
@@ -1618,13 +1618,16 @@ func TestHTTPServerStopBeforeShutdown(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := flattenSpaces(files["main.adb"])
-	stop := strings.Index(out, "Gada.Std.Http.Stop_Server;")
-	shut := strings.Index(out, "Gada.Async.Scheduler.Shutdown;")
-	if stop < 0 {
-		t.Fatalf("missing Stop_Server in:\n%s", out)
+	// Per ADR-0011, should NOT emit Stop_Server or Shutdown
+	if strings.Contains(out, "Gada.Std.Http.Stop_Server;") {
+		t.Fatalf("should NOT emit Stop_Server per ADR-0011, got:\n%s", out)
 	}
-	if shut < 0 || stop > shut {
-		t.Fatalf("Stop_Server must precede Scheduler.Shutdown in:\n%s", out)
+	if strings.Contains(out, "Gada.Async.Scheduler.Shutdown;") {
+		t.Fatalf("should NOT emit Shutdown per ADR-0011, got:\n%s", out)
+	}
+	// Should emit Exit_Main
+	if !strings.Contains(out, "Gada.Core.Process.Exit_Main;") {
+		t.Fatalf("missing Exit_Main in:\n%s", out)
 	}
 }
 

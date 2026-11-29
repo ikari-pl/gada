@@ -215,6 +215,68 @@ package body Time_Suite is
       Restore_TZ;
    end Test_UTC_Local_Format;
 
+   --  splits and Time_Of were local, and UTC()/Local() shifted the
+   --  instant on top — every non-UTC host printed wrong hours. Pinned
+   --  against Go for whole-hour (east and west of UTC) and half-hour zones.
+   procedure Test_Zones_Non_UTC (T : in out
+      AUnit.Test_Cases.Test_Case'Class) is
+      type Case_Rec is record
+         Zone, In_Local, Local_Date, Local_As_UTC, Midnight : access String;
+      end record;
+      Cases : constant array (1 .. 3) of Case_Rec :=
+        [(new String'("Europe/Warsaw"),
+          new String'("2026-11-26T08:08:09.123456789+01:00"),
+          new String'("2026-11-26T07:08:09.123456789+01:00"),
+          new String'("2026-11-26T06:08:09.123456789Z"),
+          new String'("2026-11-27T00:30:00+01:00")),
+         (new String'("Asia/Kolkata"),
+          new String'("2026-11-26T12:38:09.123456789+05:30"),
+          new String'("2026-11-26T07:08:09.123456789+05:30"),
+          new String'("2026-11-26T01:38:09.123456789Z"),
+          new String'("2026-11-27T05:00:00+05:30")),
+         (new String'("America/New_York"),
+          new String'("2026-11-26T02:08:09.123456789-05:00"),
+          new String'("2026-11-26T07:08:09.123456789-05:00"),
+          new String'("2026-11-26T12:08:09.123456789Z"),
+          new String'("2026-11-26T18:30:00-05:00"))];
+   begin
+      for C of Cases loop
+         Set_TZ (C.Zone.all);
+         declare
+            U : constant Time :=
+              Date (2026, 11, 26, 7, 8, 9, 123_456_789, True);
+            L : constant Time :=
+              Date (2026, 11, 26, 7, 8, 9, 123_456_789, False);
+            M : constant Time := Local (Date (2026, 11, 26, 23, 30, 0, 0,
+                                              True));
+         begin
+            Assert (RFC3339_Nano (U) = "2026-11-26T07:08:09.123456789Z"
+                      and then Hour_Of (U) = 7,
+                    C.Zone.all & ": UTC date, got " & RFC3339_Nano (U));
+            Assert (RFC3339_Nano (Local (U)) = C.In_Local.all,
+                    C.Zone.all & ": UTC->Local, got "
+                    & RFC3339_Nano (Local (U)));
+            Assert (RFC3339_Nano (L) = C.Local_Date.all
+                      and then Hour_Of (L) = 7 and then Minute_Of (L) = 8,
+                    C.Zone.all & ": local date, got " & RFC3339_Nano (L));
+            Assert (RFC3339_Nano (UTC (L)) = C.Local_As_UTC.all,
+                    C.Zone.all & ": Local->UTC, got "
+                    & RFC3339_Nano (UTC (L)));
+            Assert (RFC3339_Nano (M) = C.Midnight.all
+                      and then Day (M) = (if C.Midnight (10) = '7' then 27
+                                          else 26)
+                      and then Month (M) = 11 and then Year (M) = 2026,
+                    C.Zone.all & ": date rolls with the hour, got "
+                    & RFC3339_Nano (M));
+         end;
+      end loop;
+      Restore_TZ;
+   exception
+      when others =>
+         Restore_TZ;
+         raise;
+   end Test_Zones_Non_UTC;
+
    --  Sleep(d) must block at least d; d <= 0 returns immediately
    --  (the guard arm).
    procedure Test_Sleep (T : in out AUnit.Test_Cases.Test_Case'Class) is

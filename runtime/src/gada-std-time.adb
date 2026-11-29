@@ -550,7 +550,7 @@ package body Gada.Std.Time is
       --  Go: Sleep(d <= 0) returns immediately; Ada's delay rejects
       --  negative durations, so guard.
       if D > 0 then
-         delay To_Span (D);
+         delay Standard.Duration (Long_Float (Long_Integer (D)) / 1.0e9);
       end if;
    end Sleep;
 

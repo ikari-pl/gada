@@ -304,6 +304,10 @@ a numbered phase.
       `[][]int{{1},{2,3}}` and elided element types all match Go. Closes
       the "String-keyed maps", "Slice-of-slice" and "struct string
       field" deferrals from Phases 2 and 4.
+      - [ ] **Nil maps panic on write** — `var m map[int]int; m[1] = 2`
+        must panic ("assignment to entry in nil map", exit 2) instead of
+        silently allocating. *Verify:* `make conformance
+        CASE=lang_nil_map_write` (leaves `KNOWN_FAILURES`).
 
 - [ ] **Methods: direct calls, pointer receivers, stdlib-typed values, pointers to stdlib types, package-level stdlib vars**
       *Files:* `compiler/internal/{translate/stdlib.go,emit/emit.go,emit/struct.go}`, cases `lang_direct_methods`, `lang_ptr_receiver`, `std_method_values` (e.g. `h := sha256.New(); h.Write(b)`, `wg.Done()`), `std_ptr_types` (`sc := bufio.NewScanner(r)`), `std_pkg_vars` (`base64.StdEncoding.EncodeToString`, `binary.BigEndian.Uint32`)

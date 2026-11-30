@@ -23,6 +23,7 @@ lang_closure              lang:closures         build  function literals (*ast.F
 lang_generics             lang:generics         build  type parameters not lowered (T is not a struct/interface)
 lang_goroutine_closure    lang:closures         build  `go func(){...}()` needs function literals
 lang_map_str              lang:composites       build  `map[string]int` (string map keys)
+lang_nil_map_write        lang:composites       run    write to a nil map succeeds instead of panicking (exit 0, Go exits 2)
 lang_method_ptr           lang:names            build  receiver/local `c` and type `C` fold to one Ada identifier (rejected); then `&C{}`: pointer to a user struct type (methods item)
 lang_panic_str            lang:closures         build  `defer func(){ recover() }()` needs function literals
 lang_defer_loop           lang:closures         build  defer inside a loop (one deferred call per iteration) is rejected

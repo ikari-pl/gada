@@ -447,10 +447,11 @@ jobs:
     # "Conformance harness"). Every case under tests/conformance/ is
     # built and run with Go and with `gada build`; stdout + exit code
     # must match, ratcheted against tests/conformance/KNOWN_FAILURES
-    # (a listed case that starts passing, or an unlisted failure, turns
-    # this job red). Toolchain install mirrors the examples job; the
-    # harness itself does the rest of the environment setup, the same
-    # way it does on a developer machine.
+    # (a listed case that starts passing or fails at another stage than
+    # listed, or an unlisted failure, turns this job red). Toolchain
+    # install mirrors the examples job; the harness itself does the rest
+    # of the environment setup, the same way it does on a developer
+    # machine.
     needs: build-test-coverage
 
     env:

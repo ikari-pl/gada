@@ -17,7 +17,11 @@ land under `build/conformance/`.
 [`KNOWN_FAILURES`](KNOWN_FAILURES) is a ratchet: a listed case must
 still fail (once it passes, delete its line), and any unlisted failure
 fails the gate. Each line is tagged `lang:<area>` or `std:<pkg>` by the
-first blocker the case hits.
+first blocker the case hits, and records the stage the case fails at
+(`build`, `run` for an exit-code mismatch or hang, `diff` for a stdout
+mismatch); a listed case that starts failing at another stage also
+fails the gate, so a build failure cannot turn into a silent miscompile
+unnoticed.
 
 The harness sets up the toolchain itself, identically locally and in CI:
 it prefers the Alire `gnat_native`/`gprbuild` toolchains, pins

@@ -15,8 +15,15 @@
 #
 # Ratchet (roadmap/09-language-completeness.md, "Conformance harness"):
 #   tests/conformance/KNOWN_FAILURES lists cases that are expected to fail,
-#   one per line: `<case> <tag> <reason...>`, tag = lang:<area> | std:<pkg>.
-#   - a listed case that FAILS        -> ok ("known")
+#   one per line: `<case> <tag> <stage> <reason...>`, tag = lang:<area> |
+#   std:<pkg>, stage = the step the case is expected to fail at:
+#     build  `gada build` fails (compiler diagnostic or GNAT error)
+#     run    the binary's exit code differs from Go's, or it times out
+#     diff   same exit code, but stdout differs
+#   - a listed case that FAILS at its stage    -> ok ("known")
+#   - a listed case that fails at ANOTHER stage -> gate fails ("STAGE"):
+#     the failure changed (e.g. a build failure became a silent
+#     miscompile); fix it or update the line
 #   - a listed case that PASSES       -> gate fails: remove its line
 #   - an unlisted case that FAILS     -> gate fails: fix it (or list it)
 #   - the Go reference itself fails   -> gate fails (the case is broken)
@@ -224,12 +231,18 @@ NCASES="$(wc -l <"$CASES_FILE" | tr -d ' ')"
 # Validate KNOWN_FAILURES: format, tag, and that every entry names a case.
 [ -f "$KNOWN" ] || die "$KNOWN missing"
 KNOWN_BAD=0
-while read -r kc ktag krest; do
+while read -r kc ktag kstage krest; do
     case "$kc" in ''|'#'*) continue ;; esac
     if ! echo "$ktag" | grep -Eq '^(lang|std):[a-z0-9_./-]+$'; then
         echo "conformance: KNOWN_FAILURES: '$kc' has bad tag '$ktag' (want lang:<area> or std:<pkg>)" >&2
         KNOWN_BAD=1
     fi
+    case "$kstage" in
+        build|run|diff) ;;
+        *)
+            echo "conformance: KNOWN_FAILURES: '$kc' has bad stage '$kstage' (want build, run or diff)" >&2
+            KNOWN_BAD=1 ;;
+    esac
     if [ -z "$krest" ]; then
         echo "conformance: KNOWN_FAILURES: '$kc' has no reason" >&2
         KNOWN_BAD=1
@@ -250,6 +263,25 @@ known_tag() {
     awk -v c="$1" '$1 == c { print $2; exit }' "$KNOWN"
 }
 
+known_stage() {
+    awk -v c="$1" '$1 == c { print $3; exit }' "$KNOWN"
+}
+
+# fail_stage <case> <status>: the stage a failing case failed at.
+fail_stage() {
+    case "$2" in
+        BUILD_FAIL) echo build ;;
+        TIMEOUT) echo run ;;
+        MISMATCH)
+            if [ "$(cat "$BUILD/$1/go.exit" 2>/dev/null)" != "$(cat "$BUILD/$1/gada.exit" 2>/dev/null)" ]; then
+                echo run
+            else
+                echo diff
+            fi ;;
+        *) echo - ;;
+    esac
+}
+
 # Compiler: always rebuild (cheap, and stale binaries would lie).
 echo "=== conformance: building compiler/bin/gada ==="
 (cd "$ROOT/compiler" && go build -o ./bin/gada ./cmd/gada) || die "compiler build failed"
@@ -268,9 +300,9 @@ echo "=== conformance: $NCASES case(s), $JOBS parallel, timeout ${TIMEOUT}s, log
 xargs -n1 -P "$JOBS" "$ROOT/tools/conformance.sh" --one <"$CASES_FILE"
 
 # ---------------------------------------------------------------- summary
-pass=0; known=0; fixed=0; newfail=0; broken=0
+pass=0; known=0; fixed=0; newfail=0; broken=0; restaged=0
 SUMMARY="$BUILD/summary.tsv"
-printf 'case\tresult\tverdict\ttag\tdetail\n' >"$SUMMARY"
+printf 'case\tresult\tverdict\ttag\tdetail\tstage\n' >"$SUMMARY"
 printf '%-30s %-10s %-11s %-18s %s\n' CASE RESULT VERDICT TAG DETAIL
 while read -r c; do
     r="$BUILD/$c/result"
@@ -280,21 +312,25 @@ while read -r c; do
         status="NO_RESULT"; detail="harness produced no result (see $BUILD/$c/)"
     fi
     tag="$(known_tag "$c")"
+    stage="$(fail_stage "$c" "$status")"
     if [ "$status" = GO_FAIL ] || [ "$status" = NO_RESULT ]; then
         verdict="BROKEN"; broken=$((broken + 1))
     elif [ "$status" = PASS ]; then
         if [ -n "$tag" ]; then verdict="UNLISTME"; fixed=$((fixed + 1))
         else verdict="ok"; pass=$((pass + 1)); fi
     else
-        if [ -n "$tag" ]; then verdict="known"; known=$((known + 1))
-        else verdict="NEW-FAIL"; newfail=$((newfail + 1)); fi
+        if [ -z "$tag" ]; then verdict="NEW-FAIL"; newfail=$((newfail + 1))
+        elif [ "$stage" != "$(known_stage "$c")" ]; then
+            verdict="STAGE"; restaged=$((restaged + 1))
+            detail="fails at $stage, KNOWN_FAILURES says $(known_stage "$c"): $detail"
+        else verdict="known"; known=$((known + 1)); fi
     fi
-    printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$status" "$verdict" "${tag:--}" "$detail" >>"$SUMMARY"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$c" "$status" "$verdict" "${tag:--}" "$detail" "$stage" >>"$SUMMARY"
     printf '%-30s %-10s %-11s %-18s %s\n' "$c" "$status" "$verdict" "${tag:--}" "$(echo "$detail" | cut -c1-90)"
 done <"$CASES_FILE"
 
 echo
-echo "conformance: $NCASES case(s): $pass pass, $known known failure(s), $fixed newly passing, $newfail new failure(s), $broken broken"
+echo "conformance: $NCASES case(s): $pass pass, $known known failure(s), $fixed newly passing, $newfail new failure(s), $restaged changed stage, $broken broken"
 echo "conformance: table at ${SUMMARY#"$ROOT"/}"
 rc=0
 if [ "$fixed" -gt 0 ]; then
@@ -305,6 +341,11 @@ fi
 if [ "$newfail" -gt 0 ]; then
     echo "conformance: FAIL — these cases fail and are not in KNOWN_FAILURES (fix them; logs under ${BUILD#"$ROOT"/}/<case>/):" >&2
     awk -F'\t' '$3 == "NEW-FAIL" { print "  " $1 ": " $5 }' "$SUMMARY" >&2
+    rc=1
+fi
+if [ "$restaged" -gt 0 ]; then
+    echo "conformance: FAIL — these KNOWN_FAILURES cases now fail at a different stage than listed (fix the regression, or update the stage column):" >&2
+    awk -F'\t' '$3 == "STAGE" { print "  " $1 ": " $5 }' "$SUMMARY" >&2
     rc=1
 fi
 if [ "$broken" -gt 0 ]; then

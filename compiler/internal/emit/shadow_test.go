@@ -108,3 +108,27 @@ func TestHiddenNamesCannotBeSpelledByGo(t *testing.T) {
 		t.Error("a hidden Go key must not look like a user name")
 	}
 }
+
+// TestForInitShadowReadsOuterVariable: `for y := y; y < 5; y++` starts
+// from the outer y; the start is computed into a hidden object before
+// the loop because the Ada loop parameter cannot appear in its own range.
+func TestForInitShadowReadsOuterVariable(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	y := 2
+	for y := y * 2; y < 5; y++ {
+		println(y)
+	}
+	for i := 0; i < y; i++ {
+		println(i)
+	}
+	println(y)
+}`)
+	wantInOrder(t, out,
+		"Gada_Shadow_1 : Integer := Y * 2;",
+		"for Y in Gada_Shadow_1 .. 5 - 1 loop",
+		"end loop;",
+		"end;",
+		"for I in 0 .. Y - 1 loop")
+}

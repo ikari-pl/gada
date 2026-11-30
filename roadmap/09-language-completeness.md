@@ -123,6 +123,10 @@ a numbered phase.
       `lang_defer_semantics`. Remaining gap: a shadowing `:=` that
       changes a name between `string` and another type fails to compile
       (the emitter's per-function type tables are keyed by Go name).
+      *Round 3:* a for-init that shadows the name it reads (`for y :=
+      y; y < 5; y++`) failed in GNAT; its start now goes through a
+      hidden object declared before the loop (case
+      `lang_shadow_for_init`).
 
 - [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
       *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`

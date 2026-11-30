@@ -4571,6 +4571,33 @@ func (e *emitter) emitFor(f *ir.For) {
 	}
 	// Trivial integer for: `for V := S; V < E; V = V + 1 { ... }`.
 	if v, start, end, ok := matchTrivialFor(f); ok {
+		// `for y := y; …` reads the outer y in its init, but an Ada
+		// loop parameter is not visible in its own range only because
+		// the name is still being declared ("cannot be used before end
+		// of its declaration"): the start goes through a hidden object
+		// declared before the loop, as for a shadowing := (shadow.go).
+		if mentionsAny([]ir.Expr{start}, lowerSet([]string{v})) {
+			e.println("declare")
+			e.indent++
+			tp, ok := e.declareTemp("Shadow", &ir.IntType{}, e.emitExpr(start))
+			if !ok {
+				return
+			}
+			e.indent--
+			e.println("begin")
+			e.indent++
+			e.emitFor(&ir.For{
+				Init: &ir.Assign{
+					LHS:    f.Init.(*ir.Assign).LHS,
+					RHS:    []ir.Expr{&ir.Ident{Name: tp.goName}},
+					Define: true,
+				},
+				Cond: f.Cond, Post: f.Post, Body: f.Body,
+			})
+			e.indent--
+			e.println("end;")
+			return
+		}
 		lf := e.openLoop(f.Body)
 		defer e.closeLoop()
 		header := lf.head() + "for " + adaIdent(v) +

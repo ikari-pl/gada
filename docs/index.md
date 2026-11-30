@@ -5,15 +5,18 @@ title: GADA — Go on Ada
 
 **GADA transpiles Go source to Ada source and runs it on the GCC Ada
 toolchain.** The output executes against a Go-semantics-preserving
-runtime library written in Ada: goroutines on Ada tasks, channels on
-protected objects, slices and maps as Ada generics, GC via Boehm.
-Result: a Go program that builds with `gprbuild` into a **single static
-executable** that runs on any GCC-Ada target — including platforms the
-Go reference compiler will never reach.
+runtime library written in Ada: goroutines on an M:N scheduler over Ada
+tasks, channels on protected objects, slices and maps as Ada generics,
+GC via Boehm. The aim: a Go program that builds with `gprbuild` into a
+single static executable for any GCC-Ada target, including platforms
+the Go reference compiler doesn't support.
 
-> A Go program that builds with `go build` should transpile to Ada that
-> builds with `gprbuild` and behaves identically for I/O, arithmetic,
-> control flow, concurrency, and standard-library calls.
+> **Status: early development.** The runtime is real and heavily
+> tested; the transpiler accepts only a **restricted subset of Go**
+> today, and the stdlib ports cover **about a fifth** of the APIs of the
+> packages they name. Both gaps are measured below and are the active
+> roadmap work ([Phase 9](https://github.com/ikari-pl/gada/blob/main/roadmap/09-language-completeness.md),
+> [Phase 10](https://github.com/ikari-pl/gada/blob/main/roadmap/10-stdlib-completion.md)).
 
 [Repo](https://github.com/ikari-pl/gada) ·
 [Roadmap](https://github.com/ikari-pl/gada/tree/main/roadmap) ·
@@ -34,15 +37,16 @@ make example HELLO=crypto_suite          # sha256 + hmac + AES-GCM + hex, end to
 make stdlib-test PKG=crypto.aes          # one AUnit suite (FIPS-197 / SP 800-38A KATs)
 ```
 
-Every claim on this page is backed by a command that exits 0 in CI —
-nothing here is aspirational.
+Everything in *What works today* is backed by a command that exits 0
+in CI. Everything under *Goals* is not built yet, and says so.
 
 ---
 
 ## What works today
 
-Phases 0–8 of the [roadmap](https://github.com/ikari-pl/gada/tree/main/roadmap)
-are `DONE` and CI-green (as of 2026-11-28).
+Roadmap phases 0–8 are `DONE` against the criteria they were given.
+A 2026-11-30 audit found those criteria too weak to catch the gaps
+listed below; Phases 9–10 now close them before any new feature work.
 
 ### The pipeline
 
@@ -51,139 +55,165 @@ Go source ──► go/parser + go/types (typed AST) ──► GADA IR ──►
 ```
 
 The front-end is the Go team's own tooling (`go/ast`, `go/types`,
-`golang.org/x/tools/go/packages`) — we never parse Go ourselves.
+`golang.org/x/tools/go/packages`); we never parse Go ourselves.
 
-### Go language features
+### Go language: a restricted subset
 
-- Functions, structs, methods, interfaces — with **compile-time
-  structural dispatch**, type switches, and type assertions
+Works, end to end:
+
+- Functions, structs with scalar fields, methods, interfaces with
+  **compile-time structural dispatch**, type switches, type assertions
   (single-value and comma-ok)
-- Slices and maps (range, append, len/cap, make, index/slice assignment)
-- **Goroutines** (`go f(x)`) on an M:N scheduler, **channels** (buffered
-  and unbuffered), **`select`** (incl. comma-ok receive), `close`
-- `defer`, `panic`, `recover` — including defer-during-panic LIFO and
-  panic propagation
+- Slices and maps of scalar types (index, append, len/cap, make,
+  `range` over maps), `if`/`for`/`switch`
+- **Goroutines** (`go f(x)` on a named function) on an M:N scheduler,
+  **channels** (buffered and unbuffered), **`select`** (incl. comma-ok
+  receive), `close`
+- `defer`, `panic`, `recover` with integer panic values, including
+  defer-during-panic LIFO and panic propagation
 - `reflect.TypeOf` / `reflect.ValueOf` and basic struct walking
-- Multi-value returns, `:=` defines, `if`/`for`/`switch`, `fmt.Println`
-  and friends
+- `(value, error)` results from **stdlib** calls (`data, err := os.ReadFile(p)`)
 
-### Runtime (`runtime/` — 100% line-covered by unit tests in CI)
+**Not yet supported** (each fails at `gada build` with a diagnostic;
+tracked in [Phase 9](https://github.com/ikari-pl/gada/blob/main/roadmap/09-language-completeness.md)):
+`x++` and `x += y`; `:=` after the first statement of a function;
+package-level `var`; multi-value returns from your own functions;
+function literals and closures (so `defer func(){…}()` and
+`go func(){…}()` too); `range` over slices, strings or arrays; unsigned
+and sized integers; char literals; `string` fields in structs;
+`map[string]V`; `[]string{…}` literals; direct (non-interface) method
+calls; generics. The shipped examples are written around these limits
+(e.g. `i = i + 1`).
+
+### Runtime (`runtime/`: 100% line coverage net of documented exclusions)
 
 | Layer | Provides |
 |---|---|
 | `GADA.Core` | slices, maps, defer, panic/recover, GC interface (Boehm-Demers-Weiser) |
-| `GADA.Async` | M:N goroutine scheduler (libco), bounded/unbounded channels, select, timers, race detector (best-effort) |
+| `GADA.Async` | M:N goroutine scheduler (libco, amd64 + arm64), bounded/unbounded channels, select, timers, race detector (best-effort) |
 | `GADA.Reflect` | type metadata, interface registry, `TypeOf`/`ValueOf` |
 | `GADA.Std` | the Go standard-library ports below |
 
-### Stdlib packages ported (import them in Go source today)
+### Stdlib packages: partial ports
 
-| Wave | Packages |
-|---|---|
-| 1 — foundations | `errors`, `strings`, `strconv`, `bytes`, `io`, `bufio`, `fmt` (via `Gada.Core.IO`), `os` (files/env/args) |
-| 2 — system | `sync` (Mutex/WaitGroup), `time` (Duration, timers, sleep), `runtime` |
-| 3 — network | `net` (TCP, IPv4), `net/http` (server + client), `encoding/json` |
-| 4 — crypto & encoding | `hash/crc32`, `hash/crc64`, `hash/fnv`, `hash/adler32`, `crypto/sha256`, `crypto/sha512`, `crypto/sha1`, `crypto/md5`, `crypto/hmac`, `crypto/aes`, `crypto/cipher` (CBC/CTR/GCM), `encoding/base64`, `encoding/hex`, `encoding/binary`, `encoding/csv`, `encoding/xml` |
+**API** is the share of the package's exported Go funcs and methods
+that exist in the Ada port (name-level audit, 2026-11-30). Reaching
+them from Go source is narrower still, because of the compiler limits
+above; the *Usable from Go* column lists what is proven end to end.
 
-Correctness is pinned against **real Go 1.27**: every hash/HMAC/AES
-vector comes from NIST CAVS / FIPS-197 / SP 800-38A and from `go run`
-on the same inputs; the Ada ports must match byte-for-byte.
+| Package | API | Usable from Go today (diffed against `go run`) |
+|---|---|---|
+| `strings` | 44% | `ToUpper`, `Split`, `ReplaceAll`, `Repeat`, `Contains`, `Fields` |
+| `strconv` | 19% | `Itoa`, `Atoi`, `Quote` |
+| `fmt` | 22% | `Println` of strings/ints (via the Phase 1 path) |
+| `errors` | 67% | — |
+| `bytes` | 22% | `Contains` |
+| `io` | 31% | `ReadAll(resp.Body)` |
+| `bufio` | 29% | — |
+| `os` | 11% | `ReadFile`, `Args` |
+| `sync` | 53% | package-level `Mutex` `Lock`/`Unlock` |
+| `time` | 21% | `Sleep`, `After`, `Millisecond` |
+| `runtime` | 8% | `NumGoroutine` |
+| `net` | 17% | — |
+| `net/http` | 9% | `Get`, `Post`, `HandleFunc`, `ListenAndServe` (the `http_echo` shape) |
+| `encoding/json` | 4% | `Marshal`/`Unmarshal` of ints and of structs with scalar (int, bool, float) fields |
+| `crypto/sha256`, `sha512`, `md5`, `sha1` | 25–100% | `Sum256`, `Sum512`, `md5.Sum`, `sha1.Sum` |
+| `crypto/hmac`, `aes`, `cipher` | 43–100% | the `crypto_suite` sequence (`hmac.New/Write/Sum/Equal`, `aes.NewCipher`, `cipher.NewGCM` `Seal`/`Open`) |
+| `encoding/hex` | 31% | `EncodeToString` |
+| `hash/crc32`, `crc64`, `fnv`, `adler32` | 50–75% | — (need unsigned ints) |
+| `encoding/base64`, `binary`, `csv`, `xml` | 0–17% | — |
+
+Where a function *is* ported, correctness is pinned against **real Go
+1.27**: hash, HMAC and AES vectors come from NIST CAVS / FIPS-197 /
+SP 800-38A and from `go run` on the same inputs, and the Ada ports must
+match byte for byte.
 
 ### End-to-end examples (each diffed against expected output in CI)
 
 `hello` · `collections` (slices/maps/defer/panic/recover) ·
 `ping_pong` (1M-iteration 2-goroutine channel relay) ·
 `iface_dispatch` (interface dispatch + type switch + reflection) ·
-`wordcount` (os.ReadFile + strings + maps) · `timer_pool` (timers +
-sync) · `http_echo` (HTTP server on a port) · `json_roundtrip` ·
-**`crypto_suite`** (SHA-256, HMAC sign/verify, AES-256-GCM seal/open,
-hex — through the full transpile pipeline)
+`wordcount` (os.ReadFile + strings) · `timer_pool` (timers + sync) ·
+`http_echo` (HTTP server on a port) · `json_roundtrip` ·
+`crypto_suite` (SHA-256, HMAC, AES-256-GCM, hex)
 
 ---
 
 ## How it works (and how we know)
 
 - **Layered runtime**: `GADA.Std` → `GADA.Reflect` → `GADA.Async` →
-  `GADA.Core`. A program that uses no goroutines links without
-  `GADA.Async`; one that uses no reflection links without
-  `GADA.Reflect`. This is what makes tiny embedded targets viable.
-- **Honest verification**: CI gates are build + `go test` +
-  golangci-lint + the Ada AUnit suites + a **100% line-coverage gate on
-  `runtime/`** (documented per-line exclusions only, each with rationale
-  in `runtime/COVERAGE.md`) + per-example output diffs. A PR that drops
-  coverage or breaks an example goes red.
-- **Vectors, not vibes**: all expected values are pinned from Go 1.27
-  via `go run`, and the algorithms were cross-checked in independent
-  Python transliterations before shipping.
+  `GADA.Core`, each depending only on the layers below it. (The
+  layers currently build as one static library, `gada_core`; linking a
+  program without `GADA.Async` is a design goal, not yet a tested
+  configuration.)
+- **CI gates**: build + `go test` + golangci-lint + the Ada AUnit suites
+  + a 100% line-coverage gate on `runtime/` (per-line exclusions only,
+  each with rationale in `runtime/COVERAGE.md`) + per-example output
+  diffs. Coming in Phases 9–10: a Go-vs-GADA conformance corpus and a
+  stdlib API-coverage gate, so the gaps above can only shrink.
+- **Vectors, not vibes**: expected values are pinned from Go 1.27 via
+  `go run`.
 
 ---
 
 ## Where GADA differs from stock Go today
 
-We ship known, documented divergences rather than silent breakage —
-full list in
-[docs/imperfections.md](https://github.com/ikari-pl/gada/blob/main/docs/imperfections.md).
-The highlights:
+Beyond the subset limits above (full list in
+[docs/imperfections.md](https://github.com/ikari-pl/gada/blob/main/docs/imperfections.md)):
 
-- **Stdlib coverage is a subset** — the table above is the whole list.
-  No `encoding/gob`, no `crypto/tls`, no `database/sql` yet.
-- **`unsafe` is opt-in and `cgo` is post-1.0.** Go 1.18+ generics are
-  in scope for 1.0 but not fully working yet.
-- **Reflection is `TypeOf`/`ValueOf` + struct walking** — no
-  `reflect.DeepEqual`, no method-by-name invocation yet.
-- **v1 API deviations in ports**: `hmac.New` takes an explicit
-  algorithm tag (`hmac.New(sha256.New, key)` lowers to
-  `New_K (Sha256, Key)`) because the `hash.Hash` interface port lands
-  later; `xml.Unmarshal` is single-root; `encoding/csv`'s record type
-  is `Row` because `record` is an Ada reserved word.
-- **Error model**: Go's `(value, error)` returns lower to Ada
-  out-parameter procedures; the ports' `CONSTRAINT_ERROR` raises are
-  converted into the error half, so `if err != nil` works as written.
-- **Main returning does not join goroutines** (matches Go; ADR-0011) —
-  hand-written Ada that leaves a ticker running must still call
-  `Stop_All`.
+- **Strings are byte-oriented** in the stdlib ports: no rune decoding
+  yet, so `ToUpper("café")` leaves `é` alone.
+- **Map iteration order is deterministic**, not randomized as in Go.
+- **Deadlock detection is conservative**: a true deadlock with
+  goroutines still alive can hang instead of reporting.
+- **v1 API deviations in ports**: `hmac.New` lowers to an explicit
+  algorithm tag because the `hash.Hash` interface port lands later;
+  `xml.Unmarshal` is single-root.
+- **Error model**: Go's `(value, error)` stdlib results lower to Ada
+  out-parameter procedures; the ports' `CONSTRAINT_ERROR` raises become
+  the error half, so `if err != nil` works as written.
+- **Main returning does not join goroutines** (matches Go; ADR-0011).
 - **The timer service is not yet Ravenscar-compatible** (timed accept;
-  documented gap — ADR-0009).
-- **Performance is not the goal**: we are expected to be slower than
-  `gc` on most workloads. Availability on platforms `gc` cannot reach
-  is the point, and numbers are measured and reported honestly against
-  stock Go.
+  ADR-0009).
+- **Hosted amd64 and arm64 only** for now: libco's context switch is
+  vendored for those two (ADR-0007).
+- **Performance is not the goal**: we expect to be slower than `gc` on
+  most workloads, and will report measured ratios against stock Go.
 
 ---
 
-## Coming soon
+## Roadmap
 
 | Phase | Status | What lands |
 |---|---|---|
-| 9 — Verification: Go → SPARK | **in progress** | `gada build -mode=spark` emits SPARK-compatible Ada for the verifiable Go subset; `gnatprove` proves it (exit criterion: `examples/verified_sort`, a Go merge-sort, verified) |
-| 10 — Mixed Ada/Go codebases | next | Transpiled Go modules become `with`-able by Ada; Ada packages callable from Go via a `gada-import` directive — one binary, no FFI |
-| 11 — Real-world validation & 1.0 | queued | 3 real Go programs transpiled, built, and run; every divergence fixed or documented |
-| post-1.0 | sketched in `roadmap/future.md` | precise GC on top of `reflect` metadata, cgo via `pragma Import`, WASM target, generics-heavy programs, hot-reload via the Ada Distributed Annex |
+| 9 — Go language completeness | **in progress** | The constructs listed under *Not yet supported*, proven by a Go-vs-GADA differential test corpus |
+| 10 — Stdlib completion | next | Every claimed package to 100% of its Go API, proven by the package's own Go tests transpiled through GADA |
+| 11 — Verification: Go → SPARK | queued | `gada build -mode=spark` + `gnatprove` for the verifiable Go subset |
+| 12 — Mixed Ada/Go codebases | queued | Transpiled Go packages `with`-able from Ada; Ada callable from Go via a `gada-import` directive |
+| 13 — Real-world validation & 1.0 | queued | 3 real Go programs transpiled, built and run; measured performance vs stock Go |
+| post-1.0 | sketched in `roadmap/future.md` | precise GC, cgo via `pragma Import`, WASM target, hot-reload |
 
 ---
 
-## Why build on GADA — the case for this dev environment
+## Goals: why build on GADA
 
-1. **Reach**: GCC's Ada frontend targets ~30 architecture/OS pairs;
-   stock Go targets ~15. GADA puts Go on AIX/POWER, OpenVMS/Itanium,
-   Solaris/SPARC64, OpenBSD/SPARC64, bare-metal ARM Cortex-M, z/OS —
-   platforms where vanilla Go has no port at all.
-2. **One static binary**: `gada build` produces a single
-   statically-linkable executable per target — no Go runtime install, no
-   cgo toolchain on the target.
-3. **Concurrency with Ada's guarantees**: goroutines can carry
-   **priorities, deadlines, and ceiling locking**; the scheduler is
-   **Ravenscar-compatible** at the appropriate compile target —
-   deterministic, analyzable scheduling for certification-track work.
-4. **A real verification path**: `gada build -mode=spark` + `gnatprove`
-   proves the SPARK-respecting subset of your Go code. Vanilla Go
-   cannot do this.
-5. **Bidirectional interop**: an Ada program `with`s a transpiled Go
-   package and calls it naturally; Go calls Ada packages through a
-   directive. The boundary is one binary, not an FFI.
-6. **Same language, better toolbox**: keep writing Go; gain Ada's
-   target reach, tasking model, and proof tooling.
+None of these work yet; they are what the roadmap is building toward.
+
+1. **Reach**: GCC's Ada frontend targets far more architecture/OS pairs
+   than stock Go, so the aim is Go on AIX/POWER, Solaris/SPARC64,
+   bare-metal ARM Cortex-M and similar. *Today: hosted amd64/arm64.*
+2. **One static binary** per target, with no Go runtime install and no
+   cgo toolchain. *Today: static runtime library; tested on macOS and
+   Linux hosts only.*
+3. **Concurrency with Ada's guarantees**: goroutine priorities,
+   deadlines and ceiling locking; a Ravenscar-compatible scheduler for
+   certification-track work. *Today: not implemented.*
+4. **A verification path**: `gada build -mode=spark` + `gnatprove` to
+   prove the SPARK-respecting subset of your Go code (Phase 11).
+5. **Bidirectional interop**: Ada `with`s a transpiled Go package; Go
+   calls Ada through a directive; one binary, no FFI (Phase 12).
 
 ---
 
-*Status: early development, phases 0–8 done, CI green. License TBD.*
+*Status: early development. Phases 0–8 done to their original
+criteria; Phase 9 in progress. License TBD.*

@@ -19,6 +19,7 @@ lang_goroutine_closure    lang:closures         `go func(){...}()` needs functio
 lang_map_str              lang:composites       `map[string]int` (string map keys)
 lang_method_ptr           lang:methods          `&C{}`: pointer to a user struct type
 lang_panic_str            lang:closures         `defer func(){ recover() }()` needs function literals
+lang_defer_loop           lang:closures         defer inside a loop (one deferred call per iteration) is rejected
 lang_param_mut            lang:slices           len() of a non-identifier slice expression
 lang_ptr                  lang:methods          `&P{}` / `*P` parameter: pointer to a user struct type
 lang_slice2d              lang:composites       elided element types in `[][]int{{...}}`

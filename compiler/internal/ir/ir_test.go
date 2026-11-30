@@ -771,6 +771,34 @@ func TestDeferStmtMissingCall(t *testing.T) {
 	}
 }
 
+// TestDeferStmtArgTypesRoundTrip: the argument types the emitter
+// captures at the defer statement survive JSON, nil entries included.
+func TestDeferStmtArgTypesRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &DeferStmt{
+		Call:     &Call{Fun: &Ident{Name: "f"}, Args: []Expr{&Ident{Name: "x"}, &Ident{Name: "y"}}},
+		ArgTypes: []Type{&IntType{}, nil},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.(*DeferStmt)
+	if len(d.ArgTypes) != 2 || d.ArgTypes[1] != nil {
+		t.Fatalf("got %#v", d.ArgTypes)
+	}
+	if _, ok := d.ArgTypes[0].(*IntType); !ok {
+		t.Fatalf("got %#v", d.ArgTypes[0])
+	}
+	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"DeferStmt","call":{"kind":"Call","fun":{"kind":"Ident","name":"f"}},"argTypes":[{"kind":"Nope"}]}`)); err == nil {
+		t.Fatal("bad arg type accepted")
+	}
+}
+
 // TestGoStmtMissingCall mirrors the DeferStmt guard for GoStmt — a
 // `go` with no callee is rejected at unmarshal time so the emit
 // layer never sees a nil Call.

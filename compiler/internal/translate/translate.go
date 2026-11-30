@@ -648,13 +648,25 @@ func (tr *translator) transDefer(s *ast.DeferStmt) (*ir.DeferStmt, error) {
 	if b, ok, err := tr.tryBuiltinCall(s.Call); err != nil {
 		return nil, err
 	} else if ok {
-		return &ir.DeferStmt{Call: b}, nil
+		return &ir.DeferStmt{Call: b, ArgTypes: tr.argTypes(s.Call)}, nil
 	}
 	c, err := tr.transCall(s.Call)
 	if err != nil {
 		return nil, err
 	}
-	return &ir.DeferStmt{Call: c}, nil
+	return &ir.DeferStmt{Call: c, ArgTypes: tr.argTypes(s.Call)}, nil
+}
+
+// argTypes is the IR type of each argument of c (nil without info).
+func (tr *translator) argTypes(c *ast.CallExpr) []ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	out := make([]ir.Type, len(c.Args))
+	for i, a := range c.Args {
+		out[i] = tr.typeOf(a)
+	}
+	return out
 }
 
 // transGo handles `go f(args)`. Mirrors transDefer — the Go AST's

@@ -693,3 +693,44 @@ func main() {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestEmitDeferArmsAndCapturesArguments: a defer statement evaluates
+// its arguments into captures and arms its site; the closure runs the
+// call only when armed (review-tranche1, finding 8).
+func TestEmitDeferArmsAndCapturesArguments(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func k(flag int) {
+	fmt.Println("start")
+	x := 1
+	if flag > 0 {
+		defer fmt.Println("taken", x)
+	}
+	x = 2
+}
+func main() { k(1) }`)
+	wantInOrder(t, out,
+		"Gada_Defer_Armed_1 : Boolean := False;",
+		"Gada_Defer_Arg_1 : Integer;",
+		"procedure Gada_Defer_Closure_1 is",
+		"if Gada_Defer_Armed_1 then",
+		"Print (Gada_Defer_Arg_1);",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"X : Integer := 1;",
+		"if Flag > 0 then",
+		"Gada_Defer_Arg_1 := X;",
+		"Gada_Defer_Armed_1 := True;",
+		"X := 2;")
+}
+
+func TestEmitDeferUnknownArgTypeRejected(t *testing.T) {
+	t.Parallel()
+	pkg := wrapPkg(&ir.Function{Name: "f", Body: []ir.Stmt{
+		&ir.DeferStmt{Call: &ir.Call{Fun: idn("g"), Args: []ir.Expr{idn("x")}}},
+	}})
+	_, err := PackageFiles(pkg)
+	if err == nil || !strings.Contains(err.Error(), "defer: the type of argument 1 is unknown") {
+		t.Fatalf("got %v", err)
+	}
+}

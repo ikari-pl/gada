@@ -2655,9 +2655,8 @@ func TestDeferInNestedBlocks(t *testing.T) {
 				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("a")}}},
 				Else: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("b")}}},
 			},
-			&ir.For{
-				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}},
-			},
+			&ir.SelectStmt{Cases: []*ir.SelectCase{{Kind: ir.SelectCaseDefault,
+				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
 		},
 	})
 	var buf bytes.Buffer
@@ -2665,9 +2664,30 @@ func TestDeferInNestedBlocks(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Gada_Defer_Closure_1", "Gada_Defer_Closure_2", "Gada_Defer_Closure_3"} {
+	for _, want := range []string{"Gada_Defer_Closure_1", "Gada_Defer_Closure_2", "Gada_Defer_Closure_3",
+		"if Gada_Defer_Armed_1 then", "Gada_Defer_Armed_3 := True;"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %s, got:\n%s", want, out)
+		}
+	}
+}
+
+// TestDeferInLoopRejected: a defer that runs once per iteration needs a
+// dynamic list of deferred calls (closures item); it is rejected rather
+// than run once at exit.
+func TestDeferInLoopRejected(t *testing.T) {
+	t.Parallel()
+	for _, loop := range []ir.Stmt{
+		&ir.For{Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}},
+		&ir.RangeStmt{KeyName: "_", X: idn("s"), XType: &ir.SliceType{Elem: &ir.IntType{}},
+			Body: []ir.Stmt{&ir.If{Cond: &ir.Lit{Kind: ir.LitBool, Value: "true"},
+				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
+	} {
+		pkg := wrapPkg(&ir.Function{Name: "f", Body: []ir.Stmt{loop}})
+		var buf bytes.Buffer
+		err := Package(pkg, &buf)
+		if err == nil || !strings.Contains(err.Error(), "defer inside a loop is not supported yet") {
+			t.Fatalf("got %v", err)
 		}
 	}
 }

@@ -187,29 +187,30 @@ type emitter struct {
 	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoClosuresAndDecl` (closure name) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
 	funcByName           map[string]*ir.Function // file-wide name → top-level Function decl, so a `go f(x, y)` site can resolve f's parameter names + declared types to build the matching Go_Closure_<n> record and unpack it into correctly-named locals. Populated alongside collectSliceElems.
 	structByName         map[string]*ir.StructType
-	localTypeNames       map[string]bool       // file-wide type name → its struct definition, so emitStructLit can consult the declared field set: an Ada record aggregate must supply a value for every component (RM 4.3.1), so a literal that omits fields, names a non-struct type, or has a single positional field needs the declared fields to lower correctly (or to be rejected loudly). Populated alongside funcByName.
-	interfaceNames       map[string]bool       // file-wide set of interface type names, so typeName renders a NamedType referring to an interface as the class-wide `Name'Class` view (which dispatches) rather than a plain type name. Populated alongside structByName.
-	dispatchMethodNames  map[string]bool       // file-wide set of interface method names — the only methods with an emitted subprogram (5b-i abstract op + 5c overriding body) and hence the only callable ones. A method-call selector whose name is absent would emit a dangling `X.M`, so emitCallStmt rejects it. Populated alongside interfaceNames.
-	emptyInterfaceNames  map[string]bool       // file-wide set of method-less interface names (Go's `any`, or a named `interface{}`). No concrete type derives an empty interface (5b), so a type assertion `x.(T)` whose operand is one has no legal Ada view conversion; emitTypeAssert rejects it. Populated alongside interfaceNames.
-	needsHandlerAccess   bool                  // a http.HandleFunc(p, fn) call takes fn'Address as a library-level access value, so package main must use the three-unit Main_Types layout (siblings at library level), not nest them in procedure Main
-	needsHTTPServerStop  bool                  // a http.ListenAndServe call is live at exit; emit Gada.Std.Http.Stop_Server before Scheduler.Shutdown so the blocked accept loop can finish and Drain cannot hang
-	stdlibImports        map[string]string     // Go local import name → Ada package (e.g. "strings" → "Gada.Std.Strings"), from StdlibPackages. Drives the `with Gada.Std.*;` clauses and the qualified-call lowering of `strings.ToUpper(x)` → `Gada.Std.Strings.To_Upper (X)`.
-	needsUnbounded       bool                  // a []string ([]string → String_Vectors of Unbounded_String) is used → `with Ada.Strings.Unbounded;`
-	needsStdErrors       bool                  // an error-typed value (e.g. os.ReadFile's err) is used → `with Gada.Std.Errors;`
-	needsStdBytes        bool                  // a []byte value (os.ReadFile result, string([]byte)) is used → `with Gada.Std.Bytes;`
-	needsStdStrings      bool                  // len(os.Args) lowers through Gada.Std.Strings.String_Vectors
-	needsTimeDurationOps bool                  // Duration arithmetic/unit constant used → `use type Gada.Std.Time.Duration;`
-	pendingHead          []pendingHeadInit     // per-subprogram queue of head-of-body defines whose *initialisation* must run at the top of the body in source order (2-LHS stdlib out-calls, and any := whose RHS references an out-call result — Go evaluates RHS at the := point, but Ada declarative initialisers run before the body, so these are declared bare and initialised in the body). Drained by emitPendingHead at body top. Reset per subprogram.
-	deferredDecls        map[string]bool       // names whose decl initialiser was deferred to the body (out-call targets and anything referencing them).
-	unboundedStrings     map[string]bool       // local string vars, declared as Unbounded_String (Ada String objects are bound-constrained; Go strings are variable-length).
-	discardSeq           int                   // numbering for the Discard_N locals that stand in for `_` in stdlib out-call positions (unique per file)
-	curFn                *ir.Function          // the subprogram being emitted (results drive `return` lowering, multi.go)
-	forwards             map[*ir.Call][]string // hoisted multi-value calls forwarded as an argument list (`g(f())`) -> the Go names of the temps holding their results (multi.go)
-	inMainExitLoop       bool                  // emitting main\'s body inside the Go_Main_Body loop: a bare `return` lowers to `exit Go_Main_Body;` so Exit_Main still runs (ADR-0011)
-	jsonStructOrder      []string              // Phase 7 item 2b: struct types needing generated Json_Marshal_T/Json_Unmarshal_T, in discovery order
-	jsonStructSeen       map[string]bool       // dedup set for jsonStructOrder
-	pendingRecvs         []pendingChanRecv     // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
-	pendingAsserts       []pendingTypeAssert   // per-subprogram queue of `v, ok := x.(T)` (comma-ok, item 6b) defines whose body-side membership-test + guarded-conversion block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order (same "RHS evaluates at the := point" rule). Reset at every emitSubprogram call.
+	localTypeNames       map[string]bool              // file-wide type name → its struct definition, so emitStructLit can consult the declared field set: an Ada record aggregate must supply a value for every component (RM 4.3.1), so a literal that omits fields, names a non-struct type, or has a single positional field needs the declared fields to lower correctly (or to be rejected loudly). Populated alongside funcByName.
+	interfaceNames       map[string]bool              // file-wide set of interface type names, so typeName renders a NamedType referring to an interface as the class-wide `Name'Class` view (which dispatches) rather than a plain type name. Populated alongside structByName.
+	dispatchMethodNames  map[string]bool              // file-wide set of interface method names — the only methods with an emitted subprogram (5b-i abstract op + 5c overriding body) and hence the only callable ones. A method-call selector whose name is absent would emit a dangling `X.M`, so emitCallStmt rejects it. Populated alongside interfaceNames.
+	emptyInterfaceNames  map[string]bool              // file-wide set of method-less interface names (Go's `any`, or a named `interface{}`). No concrete type derives an empty interface (5b), so a type assertion `x.(T)` whose operand is one has no legal Ada view conversion; emitTypeAssert rejects it. Populated alongside interfaceNames.
+	needsHandlerAccess   bool                         // a http.HandleFunc(p, fn) call takes fn'Address as a library-level access value, so package main must use the three-unit Main_Types layout (siblings at library level), not nest them in procedure Main
+	needsHTTPServerStop  bool                         // a http.ListenAndServe call is live at exit; emit Gada.Std.Http.Stop_Server before Scheduler.Shutdown so the blocked accept loop can finish and Drain cannot hang
+	stdlibImports        map[string]string            // Go local import name → Ada package (e.g. "strings" → "Gada.Std.Strings"), from StdlibPackages. Drives the `with Gada.Std.*;` clauses and the qualified-call lowering of `strings.ToUpper(x)` → `Gada.Std.Strings.To_Upper (X)`.
+	needsUnbounded       bool                         // a []string ([]string → String_Vectors of Unbounded_String) is used → `with Ada.Strings.Unbounded;`
+	needsStdErrors       bool                         // an error-typed value (e.g. os.ReadFile's err) is used → `with Gada.Std.Errors;`
+	needsStdBytes        bool                         // a []byte value (os.ReadFile result, string([]byte)) is used → `with Gada.Std.Bytes;`
+	needsStdStrings      bool                         // len(os.Args) lowers through Gada.Std.Strings.String_Vectors
+	needsTimeDurationOps bool                         // Duration arithmetic/unit constant used → `use type Gada.Std.Time.Duration;`
+	pendingHead          []pendingHeadInit            // per-subprogram queue of head-of-body defines whose *initialisation* must run at the top of the body in source order (2-LHS stdlib out-calls, and any := whose RHS references an out-call result — Go evaluates RHS at the := point, but Ada declarative initialisers run before the body, so these are declared bare and initialised in the body). Drained by emitPendingHead at body top. Reset per subprogram.
+	deferredDecls        map[string]bool              // names whose decl initialiser was deferred to the body (out-call targets and anything referencing them).
+	unboundedStrings     map[string]bool              // local string vars, declared as Unbounded_String (Ada String objects are bound-constrained; Go strings are variable-length).
+	discardSeq           int                          // numbering for the Discard_N locals that stand in for `_` in stdlib out-call positions (unique per file)
+	curFn                *ir.Function                 // the subprogram being emitted (results drive `return` lowering, multi.go)
+	deferSites           map[*ir.DeferStmt]*deferSite // hoisted defer sites, armed by their defer statement (defer.go)
+	forwards             map[*ir.Call][]string        // hoisted multi-value calls forwarded as an argument list (`g(f())`) -> the Go names of the temps holding their results (multi.go)
+	inMainExitLoop       bool                         // emitting main\'s body inside the Go_Main_Body loop: a bare `return` lowers to `exit Go_Main_Body;` so Exit_Main still runs (ADR-0011)
+	jsonStructOrder      []string                     // Phase 7 item 2b: struct types needing generated Json_Marshal_T/Json_Unmarshal_T, in discovery order
+	jsonStructSeen       map[string]bool              // dedup set for jsonStructOrder
+	pendingRecvs         []pendingChanRecv            // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
+	pendingAsserts       []pendingTypeAssert          // per-subprogram queue of `v, ok := x.(T)` (comma-ok, item 6b) defines whose body-side membership-test + guarded-conversion block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order (same "RHS evaluates at the := point" rule). Reset at every emitSubprogram call.
 	err                  error
 }
 
@@ -2954,8 +2955,17 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 // current indent. Used in two places: the function declarative region
 // (no-panic case) and the inner declare scope (defer + panic case).
 func (e *emitter) emitDeferClosuresAndBlocks(defers []*ir.DeferStmt) {
+	var body []ir.Stmt
+	if e.curFn != nil {
+		body = e.curFn.Body
+	}
+	inLoop := loopDefers(body)
 	for i, d := range defers {
-		e.emitDeferClosure(i+1, d)
+		if inLoop[d] {
+			e.fail(fmt.Errorf("emit: defer inside a loop is not supported yet: each iteration must push its own deferred call, which needs the closure representation (roadmap/09-language-completeness.md, closures item; docs/imperfections.md)"))
+			return
+		}
+		e.emitDeferSite(i+1, d)
 	}
 	for i := range defers {
 		n := i + 1
@@ -2988,6 +2998,10 @@ func collectDefers(body []ir.Stmt) []*ir.DeferStmt {
 			case *ir.RangeStmt:
 				walk(s.Body)
 			case *ir.TypeSwitch:
+				for _, c := range s.Cases {
+					walk(c.Body)
+				}
+			case *ir.SelectStmt:
 				for _, c := range s.Cases {
 					walk(c.Body)
 				}
@@ -3185,26 +3199,6 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 		}
 	}
 	return false
-}
-
-// emitDeferClosure writes one nested parameterless procedure that the
-// matching Defer_Block's Op formal will call at scope exit. n is the
-// 1-based source-order index of the defer site within the enclosing
-// function.
-func (e *emitter) emitDeferClosure(n int, d *ir.DeferStmt) {
-	e.println(fmt.Sprintf("procedure Gada_Defer_Closure_%d is", n))
-	e.println("begin")
-	e.indent++
-	switch c := d.Call.(type) {
-	case *ir.Call:
-		e.emitCallStmt(c)
-	case *ir.BuiltinCall:
-		e.emitBuiltinStmt(c)
-	default:
-		e.fail(fmt.Errorf("emit: defer holds unexpected stmt %T", d.Call))
-	}
-	e.indent--
-	e.println(fmt.Sprintf("end Gada_Defer_Closure_%d;", n))
 }
 
 // emitGoClosuresAndDecl writes the closure procedures for every
@@ -4060,9 +4054,7 @@ func (e *emitter) emitStmtSeq(stmts []ir.Stmt) bool {
 			e.emitScopedDefines(stmts[i:])
 			return true
 		}
-		if _, isDefer := s.(*ir.DeferStmt); !isDefer {
-			emitted = true
-		}
+		emitted = true
 		e.emitStmt(s)
 	}
 	return emitted
@@ -4253,11 +4245,10 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 	case *ir.Branch:
 		e.emitBranch(s)
 	case *ir.DeferStmt:
-		// Hoisted to the declarative region by emitSubprogram (one
-		// closure + one Defer_Block per site, declared in source
-		// order). The body walk reaches here only if a DeferStmt is
-		// encountered outside the head of a function body — which
-		// emitSubprogram should have already collected. Skip silently.
+		// The closure and its Defer_Block were hoisted to the
+		// declarative region (defer.go); here the defer statement
+		// runs: it evaluates the arguments and arms the site.
+		e.emitDeferArm(s)
 	case *ir.GoStmt:
 		// The closure scaffolding was hoisted to the declarative region
 		// by emitSubprogram; the inline Spawn assignment must remain at

@@ -232,6 +232,23 @@ a numbered phase.
       returned by value, so `return x` must assign it before the defers
       run (case `lang_defer_named_result`).
 
+  - [ ] **`defer` inside a loop**
+        *Files:* `compiler/internal/emit/defer.go`, `runtime/src/gada-core-defer.*`, case `lang_defer_loop`
+        *Verify:* `make conformance CASE=lang_defer_loop`
+        *Done when:* `for i := range 3 { defer fmt.Println(i) }` (and a
+        defer in a `for cond {}` body) registers one deferred call per
+        executed iteration, each with the arguments of its iteration,
+        and they run in LIFO order at function exit, matching `go run`;
+        the "defer inside a loop is not supported yet" diagnostic is
+        removed. Found fixing review finding 8 (2026-11-30): defer
+        sites are static `Defer_Block`s of the function's declarative
+        region, armed by their defer statement with the arguments
+        captured there (`compiler/internal/emit/defer.go`), which models
+        every defer that executes at most once per call; a per-iteration
+        defer needs a dynamic list of deferred closures over captured
+        environments, i.e. this item's representation. Until then the
+        compiler rejects it rather than run it once at exit.
+
 - [ ] **Strings and composites as data: `string` fields, `map[string]V`, `[]string{…}`, elided/nested literals, slice-of-slice**
       *Files:* `compiler/internal/emit/{emit,struct}.go`, `runtime/src/gada-core-maps.*`, `runtime/src/gada-core-hash.*` (SipHash-1-3 `Hash_String`), cases `lang_struct_string`, `lang_map_string`, `lang_composite_lits`, `lang_slice_of_slice`
       *Verify:* `make conformance CASE=lang_struct_string,lang_map_string,lang_composite_lits,lang_slice_of_slice`

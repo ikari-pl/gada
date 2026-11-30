@@ -457,8 +457,14 @@ func (*Branch) NodeKind() string { return "Branch" }
 // fires — Ada finalises in reverse declaration order at scope exit
 // *including under exception unwind*, which is exactly Go's LIFO
 // defer-during-panic semantics with no defer-chain bookkeeping.
+//
+// ArgTypes is the Go type of each argument of Call, as *types.Info
+// gives it (an entry is nil for a type the IR does not model, and the
+// slice is nil without type info). The emitter evaluates the arguments
+// into captures of these types when the defer statement runs.
 type DeferStmt struct {
-	Call Stmt
+	Call     Stmt
+	ArgTypes []Type
 }
 
 func (*DeferStmt) irStmt()          {}
@@ -2412,14 +2418,16 @@ func (s *Branch) UnmarshalJSON(b []byte) error {
 
 func (s *DeferStmt) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		Call Stmt   `json:"call"`
-	}{"DeferStmt", s.Call})
+		Kind     string `json:"kind"`
+		Call     Stmt   `json:"call"`
+		ArgTypes []Type `json:"argTypes,omitempty"`
+	}{"DeferStmt", s.Call, s.ArgTypes})
 }
 
 func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Call json.RawMessage `json:"call"`
+		Call     json.RawMessage   `json:"call"`
+		ArgTypes []json.RawMessage `json:"argTypes"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
@@ -2432,6 +2440,17 @@ func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	s.Call = c
+	for _, raw := range aux.ArgTypes {
+		if string(raw) == "null" {
+			s.ArgTypes = append(s.ArgTypes, nil)
+			continue
+		}
+		t, err := unmarshalType(raw)
+		if err != nil {
+			return err
+		}
+		s.ArgTypes = append(s.ArgTypes, t)
+	}
 	return nil
 }
 

@@ -208,6 +208,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* ADR 0012 accepted; `int` maps to a 64-bit type with Go's wrap-around semantics, and the conformance case `lang_overflow` matches `go run`.
 *Tracker:* `roadmap/09-language-completeness.md` "ADR + numeric types" item.
 
+### `defer` inside a loop is rejected
+*Where:* `compiler/internal/emit/defer.go`. Each defer site is a static `Gada.Core.Defer.Defer_Block` in the function's declarative region, armed by its defer statement, with the arguments evaluated into captures there. That gives Go's semantics for every defer statement that executes at most once per call (conditional defers, arguments evaluated at the defer statement, locals declared mid-body), but a defer in a loop body pushes one deferred call per iteration, which a static block cannot represent. The compiler rejects it ("defer inside a loop is not supported yet") rather than run the call once at exit. Before review finding 8 (2026-11-30) such a defer, and a defer in an untaken branch, silently ran exactly once with its arguments evaluated at exit.
+*Why not fixed yet:* needs a dynamic, per-call list of deferred closures over captured environments, which is the closure representation the closures ADR (0013) settles.
+*What "fixed" looks like:* the conformance case `lang_defer_loop` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md` closures item, sub-item "`defer` inside a loop".
+
 ### Ranging over a `[]string` / `[]byte` snapshots the elements
 *Where:* `compiler/internal/emit/range.go` (`emitRangeSlice`). Go's `for i, v := range s` evaluates `s` once but reads `s[i]` from the shared backing array each iteration, so a write to a later element during the loop is seen. `[]int`-style slices (`Gada.Core.Slices`) share their backing array and behave like Go; `[]string` and `[]byte` are `Ada.Containers.Vectors`, which copy by value, so the loop's snapshot does not see element writes made during the loop.
 *Why not fixed yet:* the vector-backed slices have no shared-backing representation; giving them one is the composites item's `[]string{...}` work.

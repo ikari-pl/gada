@@ -792,12 +792,10 @@ func TestSliceElementAssignment(t *testing.T) {
 	}
 }
 
-// TestRangeAssignFormRejected pins the Phase 2 emit guard that
-// rejects `for k, v = range m` (Tok=ASSIGN). Define=false would
-// otherwise silently emit an inner `K : T := …` shadow that
-// diverges from Go's "write back to outer k/v each iteration"
-// semantics. Phase 4 widens this to honour the assignment form.
-func TestRangeAssignFormRejected(t *testing.T) {
+// TestRangeAssignForm pins `for k, v = range m` (Tok=ASSIGN): each
+// iteration writes the existing k/v (Go keeps their last values after
+// the loop) instead of declaring an inner shadow.
+func TestRangeAssignForm(t *testing.T) {
 	t.Parallel()
 	pkg := wrapPkg(&ir.Function{
 		Name: "f",
@@ -811,12 +809,20 @@ func TestRangeAssignFormRejected(t *testing.T) {
 		}},
 	})
 	var buf bytes.Buffer
-	err := Package(pkg, &buf)
-	if err == nil {
-		t.Fatalf("expected error, got success:\n%s", buf.String())
+	if err := Package(pkg, &buf); err != nil {
+		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "range with `=`") {
-		t.Fatalf("wrong error: %v", err)
+	out := buf.String()
+	for _, want := range []string{
+		"K := Maps_Of_Integer_To_Integer.Key (M, Cursor_1);",
+		"V := Maps_Of_Integer_To_Integer.Value (M, Cursor_1);",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "declare\n            K") {
+		t.Fatalf("`=` form must assign, not declare:\n%s", out)
 	}
 }
 
@@ -2251,7 +2257,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 		{
 			name: "range over unknown ident",
@@ -2265,7 +2271,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 	}
 	for _, tc := range cases {

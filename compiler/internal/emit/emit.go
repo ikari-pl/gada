@@ -145,6 +145,7 @@ type emitter struct {
 	needsCoreIO         bool
 	needsCoreDefer      bool // any DeferStmt seen → emit `with Gada.Core.Defer;`
 	needsCoreBits       bool // any integer bitwise/shift op seen → emit `with Gada.Core.Bits;`
+	needsCoreUTF8       bool // a range over a string → emit `with Gada.Core.UTF8;`
 	needsCorePanic      bool // any panic/recover BuiltinCall seen → emit `with Gada.Core.Panic;` and `package Panic_Of_Integer is new ...`
 	needsAsyncScheduler bool // any GoStmt seen → emit `with Gada.Async.Scheduler;` and the per-subprogram closure-and-Unused_G scaffolding
 	needsGoArgs         bool // any `go f(args)` with a non-empty arg list → emit `with Ada.Unchecked_Conversion;` / `with Ada.Unchecked_Deallocation;` / `with System;` for the per-spawn Go_Closure_<n> record + Allocate_Closure_<n> + Go_Worker_<n> scaffolding
@@ -180,6 +181,8 @@ type emitter struct {
 	globalUnbounded      map[string]bool    // package-level string vars (Unbounded_String); seeds unboundedStrings
 	globalInits          []*ir.VarDecl      // package-level vars whose initialiser calls a function: assigned at program start
 	rangeCounter         int
+	loopCounter          int                     // file-wide numbering of emitted Go loops (Loop_N / Continue_N)
+	loopStack            []*loopFrame            // enclosing Go loops (nil: a select or type switch) for break/continue
 	selectCounter        int                     // file-wide 1..N numbering for each emitted select site; suffixes Sel_Cases_<n> / Sel_Idx_<n> / V_<n>_<i> / OK_<n>_<i> to keep nested selects from shadowing each other's locals (Ada would shadow legally, but unique names keep gprbuild diagnostics actionable).
 	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoClosuresAndDecl` (closure name) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
 	funcByName           map[string]*ir.Function // file-wide name → top-level Function decl, so a `go f(x, y)` site can resolve f's parameter names + declared types to build the matching Go_Closure_<n> record and unpack it into correctly-named locals. Populated alongside collectSliceElems.
@@ -1004,6 +1007,9 @@ func (e *emitter) collectWiths() []string {
 	}
 	if e.needsCoreBits {
 		add("with Gada.Core.Bits;")
+	}
+	if e.needsCoreUTF8 {
+		add("with Gada.Core.UTF8;")
 	}
 	if e.needsCorePanic {
 		add("with Gada.Core.Panic;")
@@ -2372,6 +2378,7 @@ func (e *emitter) prescanDefines(stmts []ir.Stmt) {
 		case *ir.For:
 			e.prescanDefines(s.Body)
 		case *ir.RangeStmt:
+			e.noteRangeNeeds(s)
 			e.prescanDefines(s.Body)
 		case *ir.TypeSwitch:
 			for _, c := range s.Cases {
@@ -3846,6 +3853,8 @@ func (e *emitter) emitTypeAssertBlock(pa pendingTypeAssert) {
 // so an interface/scalar target or a method-less-interface operand is a
 // loud error, never invalid Ada.
 func (e *emitter) emitTypeSwitch(s *ir.TypeSwitch) {
+	e.openSwitch()
+	defer e.closeLoop()
 	// A blank binding (`switch _ := x.(type)`) discards the variable;
 	// translate already normalises it to "", but hand-built IR may not.
 	v := s.Var
@@ -4194,6 +4203,8 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 		e.emitBuiltinStmt(s)
 	case *ir.RangeStmt:
 		e.emitRangeStmt(s)
+	case *ir.Branch:
+		e.emitBranch(s)
 	case *ir.DeferStmt:
 		// Hoisted to the declarative region by emitSubprogram (one
 		// closure + one Defer_Block per site, declared in source
@@ -4506,164 +4517,33 @@ func (e *emitter) emitReturn(r *ir.Return) {
 func (e *emitter) emitFor(f *ir.For) {
 	// Bare `for { ... }`.
 	if f.Init == nil && f.Cond == nil && f.Post == nil {
-		e.println("loop")
+		lf := e.openLoop(f.Body)
+		defer e.closeLoop()
+		e.println(lf.head() + "loop")
 		e.indent++
 		e.emitStmtListOrNull(f.Body)
+		e.emitContinueLabel(lf)
 		e.indent--
-		e.println("end loop;")
+		e.println(lf.end())
 		return
 	}
 	// Trivial integer for: `for V := S; V < E; V = V + 1 { ... }`.
 	if v, start, end, ok := matchTrivialFor(f); ok {
-		header := "for " + adaIdent(v) +
+		lf := e.openLoop(f.Body)
+		defer e.closeLoop()
+		header := lf.head() + "for " + adaIdent(v) +
 			" in " + e.emitExpr(start) +
 			" .. " + e.emitBinOperand(end) +
 			" - 1 loop"
 		e.println(header)
 		e.indent++
 		e.emitStmtListOrNull(f.Body)
+		e.emitContinueLabel(lf)
 		e.indent--
-		e.println("end loop;")
+		e.println(lf.end())
 		return
 	}
 	e.fail(fmt.Errorf("emit: only trivial integer for-loops and bare for {} are supported in Phase 1"))
-}
-
-// emitRangeStmt lowers `for k, v := range m` over a map to the
-// runtime cursor protocol:
-//
-//	declare
-//	   C : Maps_Of_<K>_To_<V>.Cursor := Maps_Of_<K>_To_<V>.First (M);
-//	begin
-//	   while Maps_Of_<K>_To_<V>.Has_Element (M, C) loop
-//	      declare
-//	         <k> : <K> := Maps_Of_<K>_To_<V>.Key   (M, C);
-//	         <v> : <V> := Maps_Of_<K>_To_<V>.Value (M, C);
-//	      begin
-//	         <body>;
-//	      end;
-//	      C := Maps_Of_<K>_To_<V>.Next (M, C);
-//	   end loop;
-//	end;
-//
-// The outer declare scopes the cursor; the inner declare scopes the
-// rebound k/v so the loop body sees fresh bindings each iteration
-// (matching Go's `for k, v := range` rebind semantics). When KeyName
-// or ValueName is empty (Go's blank identifier or absent), the
-// corresponding inner decl is omitted.
-//
-// Range over slices is *not* yet supported — Phase 2 only lifts the
-// map shape because the slice path needs distinct integer-index
-// machinery. Range-over-int (`for i := range n`) and range-over-
-// channel arrive in their respective phases.
-func (e *emitter) emitRangeStmt(s *ir.RangeStmt) {
-	pkg, ok := e.mapPkgForExpr(s.X)
-	if !ok {
-		e.fail(fmt.Errorf("emit: range supports only map values in Phase 2 (got non-Ident or non-map type)"))
-		return
-	}
-	// Phase 2 only emits the `for k, v := range m` shape. The `=`
-	// form (`for k, v = range m`) requires writing back to the
-	// caller's k/v after each iteration; that needs translator
-	// support to confirm k/v exist in the enclosing declarative
-	// region with the right types, and the necessary l-value
-	// machinery isn't wired up here yet. Reject explicitly rather
-	// than silently emitting an inner shadow that would diverge
-	// from Go semantics on mutation.
-	if !s.Define && (s.KeyName != "" || s.ValueName != "") {
-		e.fail(fmt.Errorf("emit: range with `=` (assignment to pre-declared k/v) is Phase 4; use `:=` in Phase 2"))
-		return
-	}
-	m := e.emitExpr(s.X)
-
-	mt, ok := e.localTypes[s.X.(*ir.Ident).Name].(*ir.MapType)
-	if !ok {
-		// Should be impossible if mapPkgForExpr returned true, but
-		// guard anyway so a future refactor doesn't strand a nil deref.
-		e.fail(fmt.Errorf("emit: internal — range X resolved to non-MapType"))
-		return
-	}
-	kAdaName, _ := mapKeyBaseName(mt.Key)
-	vAdaName, _ := mapValueBaseName(mt.Value)
-
-	e.rangeCounter++
-	cur := fmt.Sprintf("Cursor_%d", e.rangeCounter)
-
-	// Register the loop-bound names in localTypes so any nested
-	// reference to k/v (e.g. `_ = k`, `total + v`) types correctly
-	// for downstream dispatch — but only for the lexical scope of
-	// the loop body. After the range completes, restore whatever
-	// type (if any) was bound to the same name in the enclosing
-	// scope; otherwise a later `len(k)`/`append(v, ...)` against a
-	// re-bound `k`/`v` of a different type would dispatch wrong.
-	saved := map[string]struct {
-		t  ir.Type
-		ok bool
-	}{}
-	bind := func(name string, t ir.Type) {
-		if name == "" {
-			return
-		}
-		prev, had := e.localTypes[name]
-		saved[name] = struct {
-			t  ir.Type
-			ok bool
-		}{prev, had}
-		e.localTypes[name] = t
-	}
-	bind(s.KeyName, mt.Key)
-	bind(s.ValueName, mt.Value)
-	defer func() {
-		for name, prev := range saved {
-			if prev.ok {
-				e.localTypes[name] = prev.t
-			} else {
-				delete(e.localTypes, name)
-			}
-		}
-	}()
-
-	e.println("declare")
-	e.indent++
-	e.println(cur + " : " + pkg + ".Cursor := " + pkg + ".First (" + m + ");")
-	e.indent--
-	e.println("begin")
-	e.indent++
-	e.println("while " + pkg + ".Has_Element (" + m + ", " + cur + ") loop")
-	e.indent++
-	hasInnerDecls := s.KeyName != "" || s.ValueName != ""
-	if hasInnerDecls {
-		e.println("declare")
-		e.indent++
-		// Loop variables are *not* `constant`: Go allows mutating the
-		// range-bound k/v inside the body (Go 1.22+ also gives them
-		// per-iteration freshness, which the inner declare-block
-		// already provides — every iteration declares new K/V from
-		// the current cursor before running the body). Marking them
-		// `constant` would make `k := k + 1` (legal Go) fail to
-		// compile on the Ada side.
-		if s.KeyName != "" {
-			e.println(adaIdent(s.KeyName) + " : " + kAdaName +
-				" := " + pkg + ".Key (" + m + ", " + cur + ");")
-		}
-		if s.ValueName != "" {
-			e.println(adaIdent(s.ValueName) + " : " + vAdaName +
-				" := " + pkg + ".Value (" + m + ", " + cur + ");")
-		}
-		e.indent--
-		e.println("begin")
-		e.indent++
-	}
-	e.emitStmtListOrNull(s.Body)
-	if hasInnerDecls {
-		e.indent--
-		e.println("end;")
-	}
-	e.println(cur + " := " + pkg + ".Next (" + m + ", " + cur + ");")
-	e.indent--
-	e.println("end loop;")
-	e.indent--
-	e.println("end;")
 }
 
 // matchTrivialFor recognises the `for V := <start>; V < <end>; V = V
@@ -5747,6 +5627,8 @@ func (e *emitter) emitChanRecvBlock(pr pendingChanRecv) {
 // the default body inline since `Select_One` is unnecessary when
 // no case can ever block.
 func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
+	e.openSwitch()
+	defer e.closeLoop()
 	if len(s.Cases) == 0 {
 		// Empty `select {}` is Go's deadlock-forever shape.
 		// Translate may produce this from `select {}`; the runtime

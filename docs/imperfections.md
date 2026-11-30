@@ -202,6 +202,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* either CI fails a PR whose *any* commit drops below threshold, or exclusions anchor to symbols instead of line numbers so they survive shifts.
 *Tracker:* `tools/coverage_gate.sh`; PR #45.
 
+### Ranging over a `[]string` / `[]byte` snapshots the elements
+*Where:* `compiler/internal/emit/range.go` (`emitRangeSlice`). Go's `for i, v := range s` evaluates `s` once but reads `s[i]` from the shared backing array each iteration, so a write to a later element during the loop is seen. `[]int`-style slices (`Gada.Core.Slices`) share their backing array and behave like Go; `[]string` and `[]byte` are `Ada.Containers.Vectors`, which copy by value, so the loop's snapshot does not see element writes made during the loop.
+*Why not fixed yet:* the vector-backed slices have no shared-backing representation; giving them one is the composites item's `[]string{...}` work.
+*What "fixed" looks like:* `[]string`/`[]byte` slices share backing storage like every other slice, and the range snapshot is a header copy.
+*Tracker:* `roadmap/09-language-completeness.md` "Strings and composites as data" item.
+
 ## Resolved
 
 ### `_ = expr` as a statement emits an illegal Ada `_` identifier

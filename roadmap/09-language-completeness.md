@@ -116,6 +116,10 @@ a numbered phase.
       the statements item: none of these had a lowering or a roadmap
       item (only the counting loop `for i := a; i < b; i++` and bare
       `for {}` are emitted).
+      Bare `break`/`continue` in loops shipped with the range item
+      (`ir.Branch`, `compiler/internal/emit/range.go`); this item adds
+      labels, `break` out of a `select`/`switch`, and the new loop
+      shapes on the same loop-frame stack.
 
 - [ ] **ADR + numeric types: sized/unsigned integers, `float32`, rune/char literals, overflow semantics**
       *Files:* `docs/adr/00NN-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
@@ -133,6 +137,50 @@ a numbered phase.
       *Done when:* all `for k, v := range x` shapes match Go, including
       UTF-8 rune decoding with byte offsets for strings and Go 1.22
       per-iteration loop variables.
+      *Decomposed (2026-11-30):* arrays turned out to have no
+      representation at all (`[N]T` is rejected by the translator), so
+      ranging over them waits on a sub-item that adds the type itself.
+
+  - [x] **Range over slices, strings, `int` and channels; bare `break`/`continue`**
+        *Files:* `compiler/internal/{ir,translate}`, `compiler/internal/emit/range.go`, `runtime/src/gada-core-utf8.*`, cases `lang_range_slice`, `lang_range_string`, `lang_range_int`, `lang_range_chan`
+        *Verify:* `make conformance CASE=lang_range_slice,lang_range_string,lang_range_int,lang_range_chan`
+        *Done when:* every `for k, v := range` / `for k := range` /
+        `for range` shape and the `=` form match `go run` over those four
+        kinds, with break/continue.
+        *Done (2026-11-30):* the translator records the range
+        expression's type (`ir.RangeStmt.XType`); every shape lowers to
+        a hidden once-evaluated range value, a hidden cursor and an inner
+        per-iteration `declare` of the Go variables, which gives Go 1.22
+        per-iteration variables and keeps body assignments to k/v from
+        moving the iteration. Strings decode by rune through the new
+        `Gada.Core.UTF8.Decode_Rune` (byte offsets; invalid bytes →
+        U+FFFD, width 1; AUnit suite `core.utf8`). The `=` form assigns
+        the existing variables (maps included). Bare `break`/`continue`
+        (new `ir.Branch`) lower for every emitted loop, range and `for`:
+        a named-loop `exit` and a `goto` to a label before the cursor
+        advance. The seed cases `lang_runes` and `lang_slice_lit` now
+        pass. Deliberate gaps: the rune value is an `Integer` and rune
+        literals (`'b'`) are not accepted — the numeric-types item adds
+        `rune`; the per-iteration freshness is only observable through
+        closures or `&v`, which the closures/methods items bring (no
+        case can observe it yet); a `break` inside a `select` or type
+        switch, labelled forms, `goto`/`fallthrough` are the
+        control-flow item's; ranging over a `[]string`/`[]byte` vector
+        snapshots its elements (new `docs/imperfections.md` entry, the
+        composites item); a range over a map still needs a map
+        variable.
+
+  - [ ] **Fixed-size arrays `[N]T`, and range over them**
+        *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_arrays`, `lang_range_array`
+        *Verify:* `make conformance CASE=lang_arrays,lang_range_array`
+        *Done when:* `[N]T` and `[...]T{…}` locals, parameters, results
+        and struct fields, zero values (`var a [3]int`), indexing (read
+        and write), `len(a)`, value-copy assignment and `==`, and
+        `for i, v := range a` (which ranges over a copy of the array, so
+        writes during the loop are not seen; `range &a` / `range a[:]`
+        see them) match Go. Removes the "fixed-size array types not
+        supported in Phase 2" diagnostic. The `[N]byte` results of the
+        crypto ports keep mapping to `[]byte` until this lands.
 
 - [x] **User multi-value returns, named results, blank identifiers**
       *Files:* `compiler/internal/emit/emit.go`, cases `lang_multi_return`, `lang_named_results`, `lang_blank`

@@ -67,6 +67,9 @@ a numbered phase.
       the case dir) and now reads its own source. Only verified on
       macOS arm64 locally; a Linux-only divergence would surface as a
       red `conformance` CI job on first push.
+      *Review fix (2026-11-30):* each `KNOWN_FAILURES` line also records
+      the stage it fails at (`build` | `run` | `diff`); a listed case
+      failing at another stage fails the gate (`STAGE` verdict).
 
 - [x] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
       *Files:* `compiler/internal/translate/translate.go`, `compiler/internal/emit/emit.go`, conformance cases `lang_incdec`, `lang_compound_assign`, `lang_define_anywhere`, `lang_pkg_vars`
@@ -103,6 +106,23 @@ a numbered phase.
       its init statement), non-counting `for` loops and
       `break`/`continue` have no lowering at all; they are scheduled as
       the control-flow item below.
+      *Review fixes (2026-11-30):* the done-note above overstated four
+      things, now true: a self-referential shadowing `:=` (`x := x + 1`,
+      `v := v`, `if x := x*2`) compiled to an Ada self-reference — it
+      now declares a hidden object and renames it (`emit/shadow.go`);
+      `Gada.Core.Bits` shifts wrapped at 32 bits — they now compute
+      Go's 64-bit result and raise when it does not fit GADA's 32-bit
+      `int` (`docs/imperfections.md`); only constant identifiers were
+      inlined — constant expressions are now folded from go/types'
+      exact values; `f += 2` on a float64 and `++`/`op=` on `[]byte`
+      elements did not compile — they do (byte arithmetic wraps modulo
+      256). `defer` now evaluates its arguments at the defer statement
+      and runs only if reached (`emit/defer.go`); a defer inside a loop
+      is rejected (closures sub-item). Cases `lang_shadow_define`,
+      `lang_shift_width`, `lang_const_fold`, `lang_compound_float_byte`,
+      `lang_defer_semantics`. Remaining gap: a shadowing `:=` that
+      changes a name between `string` and another type fails to compile
+      (the emitter's per-function type tables are keyed by Go name).
 
 - [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
       *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`
@@ -169,6 +189,10 @@ a numbered phase.
         snapshots its elements (new `docs/imperfections.md` entry, the
         composites item); a range over a map still needs a map
         variable.
+        *Review fix (2026-11-30):* the hidden range state (`Index_N`,
+        `Count_N`, …) could capture a user identifier of the same name;
+        every emitter-invented name is now `Gada_<Kind>_N`, a namespace
+        no Go identifier maps to (`adaIdent`, case `lang_hidden_names`).
 
   - [ ] **Fixed-size arrays `[N]T`, and range over them**
         *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_arrays`, `lang_range_array`
@@ -216,6 +240,14 @@ a numbered phase.
       to a *single* named result after `return x` is lost (needs a
       deferred closure — closures item below; multi-result functions
       already get Go's order from out-parameter copy-back).
+      *Review fixes (2026-11-30):* "zeroed on entry" was false for
+      struct, slice, map and channel results (garbage, the caller's
+      value, or an alias of an argument); every named result now starts
+      at Go's zero, an out actual the call also reads (`v, ok = f(v)`)
+      or that is a package variable goes through a temp, and a tuple
+      assignment evaluates its targets' index operands before any store
+      (`i, a[i] = f()`). Cases `lang_named_results_zero`,
+      `lang_tuple_assign_order`.
 
 - [ ] **ADR + function literals and closures**
       *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`

@@ -126,7 +126,12 @@ a numbered phase.
       *Round 3:* a for-init that shadows the name it reads (`for y :=
       y; y < 5; y++`) failed in GNAT; its start now goes through a
       hidden object declared before the loop (case
-      `lang_shadow_for_init`).
+      `lang_shadow_for_init`). Names that differ only in case (`X :=
+      1; { x := X + 1 }`) printed wrong answers silently; the build now
+      rejects every pair that would meet in one Ada scope
+      (`compiler/internal/casefold`, cases `lang_case_names`,
+      `lang_case_collision`), and renaming them is the case-names item
+      below.
 
 - [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
       *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`
@@ -335,6 +340,19 @@ a numbered phase.
       `atomic.Pointer[T]`, `slices`/`maps`-style helpers). The ADR
       records the lowering (Ada generic instantiation per type-argument
       set vs. dictionary passing).
+
+- [ ] **Go names that differ only in case: rename instead of reject**
+      *Files:* `compiler/internal/{casefold,emit}`, cases `lang_case_collision`, `lang_case_names`
+      *Verify:* `make conformance CASE=lang_case_collision,lang_case_names`
+      *Done when:* two Go objects whose Ada names fold together and meet
+      in one Ada scope (`X`/`x` in nested blocks, `p := P{…}`,
+      `func (c *C)`) are renamed deterministically by the emitter
+      instead of rejected by `internal/casefold`, `lang_case_collision`
+      matches `go run` and leaves KNOWN_FAILURES, and `lang_ptr` /
+      `lang_method_ptr` are re-tagged to their next blocker. Found in
+      the round-3 review (2026-12-01): the nested-scope shape printed
+      wrong answers silently, so it is rejected until then
+      (`docs/imperfections.md`).
 
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`

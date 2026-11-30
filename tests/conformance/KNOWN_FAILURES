@@ -23,11 +23,12 @@ lang_closure              lang:closures         build  function literals (*ast.F
 lang_generics             lang:generics         build  type parameters not lowered (T is not a struct/interface)
 lang_goroutine_closure    lang:closures         build  `go func(){...}()` needs function literals
 lang_map_str              lang:composites       build  `map[string]int` (string map keys)
-lang_method_ptr           lang:methods          build  `&C{}`: pointer to a user struct type
+lang_method_ptr           lang:names            build  receiver/local `c` and type `C` fold to one Ada identifier (rejected); then `&C{}`: pointer to a user struct type (methods item)
 lang_panic_str            lang:closures         build  `defer func(){ recover() }()` needs function literals
 lang_defer_loop           lang:closures         build  defer inside a loop (one deferred call per iteration) is rejected
 lang_param_mut            lang:slices           build  len() of a non-identifier slice expression
-lang_ptr                  lang:methods          build  `&P{}` / `*P` parameter: pointer to a user struct type
+lang_ptr                  lang:names            build  param/local `p` and type `P` fold to one Ada identifier (rejected); then `&P{}` / `*P` parameter: pointer to a user struct type (methods item)
+lang_case_collision       lang:names            build  `X` and `x` in one scope chain fold to one Ada identifier; rejected until the emitter renames one side
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 std_bufio_NewReader       lang:numeric          build  rune literal 'x' (CHAR) unsupported

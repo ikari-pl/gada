@@ -6208,6 +6208,11 @@ func (e *emitter) emitSelector(s *ir.Selector) string {
 
 // --- identifiers ----------------------------------------------------------
 
+// AdaIdent is the Ada identifier the emitter spells for the Go
+// identifier s (see adaIdent). The build driver uses it to reject Go
+// names that fold onto one Ada identifier (internal/casefold).
+func AdaIdent(s string) string { return adaIdent(s) }
+
 // adaIdent capitalises the first rune of a Go identifier and appends
 // `_K` if its lowercase form collides with an Ada reserved word.
 // Unlike a trailing underscore (which Ada disallows in identifiers),

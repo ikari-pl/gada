@@ -33,6 +33,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/gada-lang/gada/compiler/internal/casefold"
 	"github.com/gada-lang/gada/compiler/internal/emit"
 	"github.com/gada-lang/gada/compiler/internal/translate"
 	"golang.org/x/tools/go/packages"
@@ -118,6 +119,9 @@ func buildPackage(pkgPath string, stdout, stderr io.Writer) error {
 			fmt.Errorf("phase 1 supports a single .go file per package, got %d", len(p.Syntax)))
 	}
 
+	if err := casefold.Error(p.Fset, p.Syntax, p.TypesInfo, emit.AdaIdent); err != nil {
+		return failStage("translate", err)
+	}
 	irPkg, err := translate.File(p.Syntax[0], p.TypesInfo)
 	if err != nil {
 		return failStage("translate", err)

@@ -56,6 +56,7 @@ func TestNodeKind(t *testing.T) {
 		{"MapLit", &MapLit{}, "MapLit"},
 		{"StructLit", &StructLit{}, "StructLit"},
 		{"RangeStmt", &RangeStmt{}, "RangeStmt"},
+		{"Branch", &Branch{}, "Branch"},
 		{"DeferStmt", &DeferStmt{}, "DeferStmt"},
 		{"GoStmt", &GoStmt{}, "GoStmt"},
 		{"ChanType", &ChanType{}, "ChanType"},
@@ -100,6 +101,7 @@ func TestSealedInterfaces(t *testing.T) {
 	var _ Stmt = &ExprStmt{}
 	var _ Stmt = &BuiltinCall{} // panic(x) at statement position
 	var _ Stmt = &RangeStmt{}
+	var _ Stmt = &Branch{}
 	var _ Stmt = &DeferStmt{}
 	var _ Stmt = &GoStmt{}
 	var _ Stmt = &ChanSend{}
@@ -256,6 +258,19 @@ func TestRoundTripMapCorpus(t *testing.T) {
 							Body: []Stmt{
 								&ExprStmt{X: &Ident{Name: "k"}},
 								&ExprStmt{X: &Ident{Name: "v"}},
+							},
+						},
+						// `for i, r := range s { continue; break }` with the
+						// range expression's type recorded.
+						&RangeStmt{
+							KeyName:   "i",
+							ValueName: "r",
+							Define:    true,
+							X:         &Ident{Name: "s"},
+							XType:     &StringType{},
+							Body: []Stmt{
+								&Branch{Tok: "continue"},
+								&Branch{Tok: "break", Label: "Outer"},
 							},
 						},
 						// `for range m {}` — both names absent, nil X allowed by the
@@ -890,6 +905,7 @@ func TestSentinels(t *testing.T) {
 	(&MapLit{}).irExpr()
 	(&MakeChan{}).irExpr()
 	(&RangeStmt{}).irStmt()
+	(&Branch{}).irStmt()
 	(&DeferStmt{}).irStmt()
 	(&GoStmt{}).irStmt()
 	(&ChanSend{}).irStmt()
@@ -982,6 +998,8 @@ func TestPropagatedDecodeErrors(t *testing.T) {
 		{"BuiltinCall stmt", `{"kind":"BuiltinCall","args":"not-array"}`, stmtErr},
 		{"MapLit", `{"kind":"MapLit","entries":"not-array"}`, exprErr},
 		{"RangeStmt", `{"kind":"RangeStmt","body":"not-array"}`, stmtErr},
+		{"Branch", `{"kind":"Branch","tok":42}`, stmtErr},
+		{"Branch tok", `{"kind":"Branch","tok":"goto"}`, stmtErr},
 		{"DeferStmt", `{"kind":"DeferStmt","call":42}`, stmtErr},
 		{"GoStmt", `{"kind":"GoStmt","call":42}`, stmtErr},
 		{"MakeChan", `{"kind":"MakeChan","elem":{"kind":"IntType"},"capacity":42}`, exprErr},
@@ -1053,6 +1071,7 @@ func TestPropagatedChildErrors(t *testing.T) {
 		{"MapLit.Entries[0].Value bad child", `{"kind":"MapLit","key":{"kind":"IntType"},"value":{"kind":"IntType"},"entries":[{"value":` + bad + `}]}`, exprErr},
 		{"RangeStmt.X bad child", `{"kind":"RangeStmt","x":` + bad + `}`, stmtErr},
 		{"RangeStmt.Body bad child", `{"kind":"RangeStmt","body":[` + bad + `]}`, stmtErr},
+		{"RangeStmt.XType bad type", `{"kind":"RangeStmt","xType":` + bad + `}`, stmtErr},
 		{"DeferStmt.Call bad child", `{"kind":"DeferStmt","call":` + bad + `}`, stmtErr},
 		{"GoStmt.Call bad child", `{"kind":"GoStmt","call":` + bad + `}`, stmtErr},
 		{"ChanType.Elem bad type", `{"kind":"ChanType","elem":` + bad + `}`, func(b json.RawMessage) error { _, err := unmarshalType(b); return err }},

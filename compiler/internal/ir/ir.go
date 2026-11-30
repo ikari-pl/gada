@@ -412,18 +412,34 @@ func (*StructLit) NodeKind() string { return "StructLit" }
 // means the corresponding bound was absent or blank-identifier in
 // the source). Define discriminates `:=` (true) from `=` (false).
 //
-// Phase 2 emits range-over-map; range-over-slice arrives when the
-// emitter learns the integer-index iteration shape.
+// XType is the Go type of the range expression (from *types.Info:
+// a MapType, SliceType, StringType, IntType for Go 1.22 range-over-int,
+// or ChanType). It selects the iteration shape and types the bound
+// names; nil without type information, when the emitter falls back to
+// the type it tracks for an identifier X.
 type RangeStmt struct {
 	KeyName   string
 	ValueName string
 	Define    bool
 	X         Expr
+	XType     Type
 	Body      []Stmt
 }
 
 func (*RangeStmt) irStmt()          {}
 func (*RangeStmt) NodeKind() string { return "RangeStmt" }
+
+// Branch is Go `break` or `continue` (Tok "break" / "continue") inside
+// a loop. Label is the target loop's label; empty for the bare form.
+type Branch struct {
+	Tok   string
+	Label string
+}
+
+func (*Branch) irStmt() {}
+
+// NodeKind returns the JSON envelope tag for Branch.
+func (*Branch) NodeKind() string { return "Branch" }
 
 // DeferStmt is Go `defer f(args)`. Call captures the receiver and
 // arguments at the defer site (Go's defer evaluates the call's
@@ -892,6 +908,12 @@ func unmarshalStmt(raw json.RawMessage) (Stmt, error) {
 		return &n, nil
 	case "RangeStmt":
 		var n RangeStmt
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
+	case "Branch":
+		var n Branch
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, err
 		}
@@ -2322,8 +2344,9 @@ func (s *RangeStmt) MarshalJSON() ([]byte, error) {
 		ValueName string `json:"valueName"`
 		Define    bool   `json:"define"`
 		X         Expr   `json:"x"`
+		XType     Type   `json:"xType,omitempty"`
 		Body      []Stmt `json:"body"`
-	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.Body})
+	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.XType, s.Body})
 }
 
 func (s *RangeStmt) UnmarshalJSON(b []byte) error {
@@ -2332,10 +2355,18 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 		ValueName string            `json:"valueName"`
 		Define    bool              `json:"define"`
 		X         json.RawMessage   `json:"x"`
+		XType     json.RawMessage   `json:"xType"`
 		Body      []json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
+	}
+	if len(aux.XType) != 0 && string(aux.XType) != "null" {
+		t, err := unmarshalType(aux.XType)
+		if err != nil {
+			return err
+		}
+		s.XType = t
 	}
 	s.KeyName = aux.KeyName
 	s.ValueName = aux.ValueName
@@ -2350,6 +2381,32 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	s.Body = body
+	return nil
+}
+
+// MarshalJSON encodes a Branch with its kind envelope.
+func (s *Branch) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind  string `json:"kind"`
+		Tok   string `json:"tok"`
+		Label string `json:"label,omitempty"`
+	}{"Branch", s.Tok, s.Label})
+}
+
+// UnmarshalJSON decodes a Branch, rejecting a tok other than break or
+// continue.
+func (s *Branch) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Tok   string `json:"tok"`
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.Tok != "break" && aux.Tok != "continue" {
+		return fmt.Errorf("ir: Branch tok %q is not break or continue", aux.Tok)
+	}
+	s.Tok, s.Label = aux.Tok, aux.Label
 	return nil
 }
 

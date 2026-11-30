@@ -34,6 +34,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* `make conformance` (Go-vs-GADA differential corpus) passes with no `lang:` known failures, and no compiler diagnostic defers to a numbered phase. This entry absorbs the narrower entries below on slice-of-slice, string-keyed maps, the Integer-only panic payload, parameter mutation, and `_ = expr`.
 *Tracker:* [`roadmap/09-language-completeness.md`](../roadmap/09-language-completeness.md).
 
+### Go names that differ only in case collide in Ada
+*Where:* `compiler/internal/emit` — `adaIdent` keeps a Go identifier's spelling, and Ada identifiers are case-insensitive. Found closing the Phase 9 statements item: `p := P{X: 1}` emits `P : P := P'(…)`, which GNAT rejects ("object "P" cannot be used before end of its declaration"); the same holds for any two Go names in one Ada scope that differ only in case (`n` and `N`, a local and a function). Method parameters already reject this shape with a diagnostic (Phase 4); locals, types and functions do not, so the error surfaces from gprbuild.
+*Why not fixed yet:* needs a scope-aware renaming scheme (and a decision on how renamed names stay readable for Ada callers of exported Go API), which is larger than the statements item that found it.
+*What "fixed" looks like:* the emitter detects case-insensitive collisions per Ada scope and renames one side deterministically (e.g. a `_V` suffix for variables), with a conformance case `lang_case_collision` (`p := P{…}`, `n`/`N` locals) matching `go run`.
+*Tracker:* none yet — needs a roadmap item.
+
 ### "Ported" stdlib packages are partial — 21% of the claimed Go API
 *Where:* `runtime/src/gada-std-*.ads` and `compiler/internal/ir/stdlib.go`. A name-level audit (2026-11-30) found 261 of 1,234 exported funcs+methods of the 30 claimed packages present in the Ada specs; per-package figures range from 100% (`crypto/hmac`, `md5`, `sha1`) to ~0% (`encoding/base64`, whose codec exists but is unreachable as `base64.StdEncoding.…`). Reachability from Go is lower still: 15 of 40 single-call Go probes matched `go run`. Missing examples: `strings.Builder`/`Reader`, `bytes.Buffer`, `strconv.ParseInt`/`FormatInt`, `fmt.Sprintf` from Go, `os.Getenv`/`WriteFile`/`Remove`/`Exit`, `time.Format`/`Parse`, `sync.Map`/`Pool`, `json.Encoder`/`Decoder`.
 *Why not fixed yet:* each stdlib item's "Done when" listed a hand-picked subset, and the verify commands were Ada-side only; no gate compared against the Go API.

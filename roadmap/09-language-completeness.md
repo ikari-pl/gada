@@ -77,6 +77,19 @@ a numbered phase.
       `var`/`const` blocks all match `go run`. The `_ = expr` statement
       lowers to evaluate-and-discard (closes the imperfection).
 
+- [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
+      *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`
+      *Verify:* `make conformance CASE=lang_switch,lang_for_general,lang_break_continue`
+      *Done when:* `switch x {…}`, tagless `switch {…}`, `switch v :=
+      f(); v {…}` (init statement), multi-value cases, `fallthrough`
+      and `default`; `for cond {}`, `for i := 0; i < n; i += 2`,
+      `for ; ; i++`, loops whose body mutates the counter, and
+      `break`/`continue` (bare and labelled, also out of a `switch` or
+      `select` inside a loop) all match `go run`. Found while closing
+      the statements item: none of these had a lowering or a roadmap
+      item (only the counting loop `for i := a; i < b; i++` and bare
+      `for {}` are emitted).
+
 - [ ] **ADR + numeric types: sized/unsigned integers, `float32`, rune/char literals, overflow semantics**
       *Files:* `docs/adr/00NN-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
       *Verify:* `make conformance CASE=lang_unsigned,lang_sized_ints,lang_rune_literals,lang_overflow`

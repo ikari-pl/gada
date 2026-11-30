@@ -68,7 +68,7 @@ a numbered phase.
       macOS arm64 locally; a Linux-only divergence would surface as a
       red `conformance` CI job on first push.
 
-- [ ] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
+- [x] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
       *Files:* `compiler/internal/translate/translate.go`, `compiler/internal/emit/emit.go`, conformance cases `lang_incdec`, `lang_compound_assign`, `lang_define_anywhere`, `lang_pkg_vars`
       *Verify:* `make conformance CASE=lang_incdec,lang_compound_assign,lang_define_anywhere,lang_pkg_vars`
       *Done when:* `i++` (incl. on fields `p.X++` and index exprs), all
@@ -76,6 +76,33 @@ a numbered phase.
       `if`/`for` bodies and `if x := f(); …` heads), and top-level
       `var`/`const` blocks all match `go run`. The `_ = expr` statement
       lowers to evaluate-and-discard (closes the imperfection).
+      *Done (2026-11-30):* `x++`/`x--` and the eleven `op=` forms lower
+      to `x = x op y` (locals, fields, slice and map index exprs,
+      floats, string `+=`); the integer bitwise/shift operators call the
+      new `Gada.Core.Bits` runtime package (AUnit suite `core.bits`). A
+      `:=` anywhere opens an Ada `declare … begin <rest> end;` block;
+      if-init heads (also on `else if`) wrap the whole chain the same
+      way; `*types.Info` types a define whose RHS shape does not
+      (`ir.Assign.Types`, `ir.BinOp.Type`). Constants are inlined as
+      literals at each use (iota folded); package `var`s are declared
+      ahead of the subprograms, with call-initialised ones assigned at
+      program start. `_ = expr` lowers to a throw-away constant
+      (imperfection moved to Resolved). Fixed on the way: `%` was Ada
+      `mod` (now `rem`), hex/octal/binary literals were emitted
+      verbatim, `var s string` did not compile, negative constants after
+      an operator needed parentheses. All four cases plus the seeds
+      `lang_incdec_local`, `lang_compound_int`, `lang_forloop`,
+      `lang_blank_assign` match `go run`. Deliberate gaps: an `op=` /
+      `++` operand containing a call (`a[f()]++`) is rejected rather
+      than evaluated twice; package-var initialisation keeps source
+      order, not Go's dependency order (a forward reference fails to
+      compile); a `:=` re-declaring an existing name with others
+      (`a, err := f()` with `err` in scope) is the multi-return item's;
+      Go names that differ only in case (`p := P{…}`) collide in Ada
+      (new `docs/imperfections.md` entry). Expression `switch` (and so
+      its init statement), non-counting `for` loops and
+      `break`/`continue` have no lowering at all; they are scheduled as
+      the control-flow item below.
 
 - [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
       *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`

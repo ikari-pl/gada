@@ -18,7 +18,6 @@ lang_generics             lang:generics         type parameters not lowered (T i
 lang_goroutine_closure    lang:closures         `go func(){...}()` needs function literals
 lang_map_str              lang:composites       `map[string]int` (string map keys)
 lang_method_ptr           lang:methods          `&C{}`: pointer to a user struct type
-lang_multi_ret_err        lang:multi_return     user `func f() (int, error)` multi-value return
 lang_panic_str            lang:closures         `defer func(){ recover() }()` needs function literals
 lang_param_mut            lang:slices           len() of a non-identifier slice expression
 lang_ptr                  lang:methods          `&P{}` / `*P` parameter: pointer to a user struct type
@@ -32,7 +31,7 @@ std_idiom_strconv_basic   lang:numeric          rune literal 'x' (CHAR) unsuppor
 std_time_Duration         lang:methods          method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          direct (non-interface) method call resp.Body.Close
 std_idiom_sync_basic      lang:methods          direct (non-interface) method call wg.Done
-std_strconv_ParseInt      lang:multi_return     2-LHS out-call needs plain identifiers with known types
+std_strconv_ParseInt      lang:numeric          int64 result type unsupported
 std_idiom_json_struct     lang:composites       `string` struct field unsupported
 std_idiom_xml_marshal     lang:composites       `string` struct field unsupported
 std_json_Marshal_map      lang:composites       map[string]V keys unsupported
@@ -53,6 +52,7 @@ std_sync_WaitGroup        lang:methods          direct (non-interface) method ca
 # --- stdlib ---------------------------------------------------------------
 std_runtime_GOOS          std:runtime           runtime.GOOS missing from Gada.Std.Runtime
 std_idiom_net_dial        std:fmt               fmt.Println of an error value
+lang_multi_ret_err        std:fmt               fmt.Println of an error value
 std_idiom_time_basic      std:fmt               fmt.Println of bool arguments
 std_adler32_Checksum      std:adler32           adler32.Checksum not mapped (call result type unknown)
 std_bytes_ToUpper         std:bytes             bytes.ToUpper missing from Gada.Std.Bytes

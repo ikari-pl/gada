@@ -40,6 +40,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* the emitter detects case-insensitive collisions per Ada scope and renames one side deterministically (e.g. a `_V` suffix for variables), with a conformance case `lang_case_collision` (`p := P{…}`, `n`/`N` locals) matching `go run`.
 *Tracker:* none yet — needs a roadmap item.
 
+### Go's left-to-right order of calls inside one expression is not enforced
+*Where:* `compiler/internal/emit` — Go evaluates the calls of an expression in lexical left-to-right order; Ada leaves the evaluation order of operands and actual parameters unspecified, and the emitter renders `h() + k()` as `H + K`. Multi-value forwarding (`multi.go`) adds one more instance: in `x = h() + g(f())`, `f` is hoisted into a block that runs before the statement, so it runs before `h`. Found closing the Phase 9 multi-value item.
+*Why not fixed yet:* faithful ordering needs every call with a side effect lifted into a temp in source order (an ANF-style pass over expressions), which is a cross-cutting emitter change larger than the item that found it. Programs whose result depends on the order of two calls in one expression are rare; side-effect-free operands are unaffected.
+*What "fixed" looks like:* a conformance case `lang_eval_order` (two printing calls in one expression, a forwarded call beside another call) matching `go run`, produced by a lowering that sequences calls into temps whenever more than one operand has a call.
+*Tracker:* none yet — needs a roadmap item.
+
 ### "Ported" stdlib packages are partial — 21% of the claimed Go API
 *Where:* `runtime/src/gada-std-*.ads` and `compiler/internal/ir/stdlib.go`. A name-level audit (2026-11-30) found 261 of 1,234 exported funcs+methods of the 30 claimed packages present in the Ada specs; per-package figures range from 100% (`crypto/hmac`, `md5`, `sha1`) to ~0% (`encoding/base64`, whose codec exists but is unreachable as `base64.StdEncoding.…`). Reachability from Go is lower still: 15 of 40 single-call Go probes matched `go run`. Missing examples: `strings.Builder`/`Reader`, `bytes.Buffer`, `strconv.ParseInt`/`FormatInt`, `fmt.Sprintf` from Go, `os.Getenv`/`WriteFile`/`Remove`/`Exit`, `time.Format`/`Parse`, `sync.Map`/`Pool`, `json.Encoder`/`Decoder`.
 *Why not fixed yet:* each stdlib item's "Done when" listed a hand-picked subset, and the verify commands were Ada-side only; no gate compared against the Go API.

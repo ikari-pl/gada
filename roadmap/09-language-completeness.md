@@ -134,22 +134,55 @@ a numbered phase.
       UTF-8 rune decoding with byte offsets for strings and Go 1.22
       per-iteration loop variables.
 
-- [ ] **User multi-value returns, named results, blank identifiers**
+- [x] **User multi-value returns, named results, blank identifiers**
       *Files:* `compiler/internal/emit/emit.go`, cases `lang_multi_return`, `lang_named_results`, `lang_blank`
       *Verify:* `make conformance CASE=lang_multi_return,lang_named_results,lang_blank`
       *Done when:* `func f() (int, error)`, `return a, b`, `x, err := f()`,
       `_, err := f()`, named results with bare `return`, and
       multi-value forwarding `g(f())` match Go.
+      *Done (2026-11-30):* a function with two or more results lowers to
+      an Ada procedure with trailing `out` parameters — the shape the
+      stdlib (value, error) ports already have, so user and stdlib call
+      sites share one path (`compiler/internal/emit/multi.go` records
+      the choice). Named results are the out parameters (zeroed on
+      entry; bare `return`; `return b, a` goes through constants first),
+      a named single result is a local; string results are
+      `Unbounded_String` out parameters. Call sites: `x, err := f()`
+      (any arity, `_` as a Discard local, and a redeclared name —
+      `n, err := g()` with `err` in scope, new `ir.Assign.Redeclared` —
+      writes the existing variable), `x, err = f()` (non-variable
+      targets via temps), a discarded `f()` statement, `return f()`
+      straight into the out parameters, and forwarding `g(f())` /
+      `fmt.Println(f())` hoisted into a block of temps (statement heads,
+      define RHS, if conditions and if-init; not folded into `elsif`).
+      Also: parallel `x, y := a, b` and `x, y = y, x`, blank parameters,
+      and package-level `var _ = f()`. All three cases match `go run`;
+      the seed `lang_multi_ret_err` now builds and is re-tagged
+      `std:fmt` (`fmt.Println` of an error), `std_strconv_ParseInt`
+      `lang:numeric` (int64 result). Deliberate gaps: methods with
+      multiple results (methods item); a forward inside a loop
+      condition is rejected; a parallel `:=` re-assigning an existing
+      name is rejected; package-level `var a, b = f()` stays rejected;
+      a hoisted forward runs before the statement's other calls (new
+      `docs/imperfections.md` entry on Go call order); a deferred write
+      to a *single* named result after `return x` is lost (needs a
+      deferred closure — closures item below; multi-result functions
+      already get Go's order from out-parameter copy-back).
 
 - [ ] **ADR + function literals and closures**
-      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`
-      *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure`
+      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`
+      *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure,lang_defer_named_result`
       *Done when:* `func(){…}` literals capture by reference, may escape
       (returned, stored, passed to goroutines), and the idioms
       `defer func(){ if r := recover(); r != nil {…} }()` and
       `go func(){…}()` match Go. The ADR records the capture
       representation (GC-allocated environment records) and its
-      Ravenscar/SPARK-mode implications.
+      Ravenscar/SPARK-mode implications. Includes `defer func(){ err = … }()`
+      modifying named results: multi-result functions already lower to
+      out-parameter procedures whose defers run before copy-back
+      (multi-value item); a single named result is an Ada function local
+      returned by value, so `return x` must assign it before the defers
+      run (case `lang_defer_named_result`).
 
 - [ ] **Strings and composites as data: `string` fields, `map[string]V`, `[]string{…}`, elided/nested literals, slice-of-slice**
       *Files:* `compiler/internal/emit/{emit,struct}.go`, `runtime/src/gada-core-maps.*`, `runtime/src/gada-core-hash.*` (SipHash-1-3 `Hash_String`), cases `lang_struct_string`, `lang_map_string`, `lang_composite_lits`, `lang_slice_of_slice`

@@ -104,9 +104,21 @@ package body Process_Suite is
          when Exit_Called =>
             null;
       end;
-      Process.Set_Exit_Handler (null);
       Assert (Last_Code = Process.Panic_Exit_Status,
               "unrecovered panic exits 2");
+      --  With a handler that returns, Unhandled_Panic returns too
+      --  (only the OS_Exit default never returns).
+      Process.Set_Exit_Handler (Record_Only'Access);
+      Last_Code := -1;
+      begin
+         raise Go_Panic with "7";
+      exception
+         when E : Go_Panic =>
+            Process.Unhandled_Panic (E);
+      end;
+      Process.Set_Exit_Handler (null);
+      Assert (Last_Code = Process.Panic_Exit_Status,
+              "returning handler still sees exit 2");
    end Test_Unhandled_Panic;
 
    procedure Test_Finish_Code (T : in out

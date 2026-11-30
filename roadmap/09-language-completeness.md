@@ -42,7 +42,7 @@ a numbered phase.
 
 ## Items
 
-- [ ] **Conformance harness: Go-vs-GADA differential tests**
+- [x] **Conformance harness: Go-vs-GADA differential tests**
       *Files:* `tests/conformance/` (one Go module, one `package main`
       per case dir), `tests/conformance/KNOWN_FAILURES`,
       `tools/conformance.sh`, `Makefile` (`conformance` target),
@@ -58,6 +58,15 @@ a numbered phase.
       up the toolchain the same way locally and in CI, including the
       macOS 26+ `MACOSX_DEPLOYMENT_TARGET` pin and the Homebrew libgc
       `LIBRARY_PATH` that a bare `gada build` currently needs. Runs in CI.
+      *Done (2026-11-30):* `tools/conformance.sh` + `make conformance
+      [CASE=a,b]` (parallel cases, per-case logs and `summary.tsv` under
+      `build/conformance/`, 60 s run timeout); the `conformance` CI job
+      uploads those logs. First run: 82 cases, 16 pass, 66 listed in
+      `KNOWN_FAILURES` (43 `lang:`, 23 `std:`), matching the baseline
+      TSV. `std_os_ReadFile` was vacuous (read a `go.mod` that is not in
+      the case dir) and now reads its own source. Only verified on
+      macOS arm64 locally; a Linux-only divergence would surface as a
+      red `conformance` CI job on first push.
 
 - [ ] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
       *Files:* `compiler/internal/translate/translate.go`, `compiler/internal/emit/emit.go`, conformance cases `lang_incdec`, `lang_compound_assign`, `lang_define_anywhere`, `lang_pkg_vars`

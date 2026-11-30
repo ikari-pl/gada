@@ -17,6 +17,9 @@ import (
 type translator struct {
 	imports map[string]string // local import name → import path
 	info    *types.Info
+	// blankVars numbers the synthetic variables standing in for
+	// package-level `var _ = expr`.
+	blankVars int
 }
 
 // newTranslator builds the context for one file (the driver loads

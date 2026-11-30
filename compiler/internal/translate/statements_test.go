@@ -383,8 +383,6 @@ func TestPkgVarsRejected(t *testing.T) {
 		{"multi-value", `package p
 func g() (int, int) { return 1, 2 }
 var a, b = g()`, "multi-value"},
-		{"blank", `package p
-var _ = 1`, "var _"},
 		{"unsupported type", `package p
 var z complex128`, "unsupported type"},
 		{"bad initialiser", `package p
@@ -417,5 +415,70 @@ var z = func() int { return 1 }()`, "unsupported expr"},
 	gd := &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{Names: []*ast.Ident{ast.NewIdent("q")}}}}
 	if _, err := tr.transPkgVars(gd); err == nil || !strings.Contains(err.Error(), "no type information") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDefineMarksRedeclaredNames(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+func g() (int, error) { return 0, nil }
+func f() (err error) {
+	n, err := g()
+	m, k := 1, 2
+	_, _ = n, m+k
+	return
+}`)
+	body := funcBody(t, f)
+	a := body[0].(*ir.Assign)
+	if len(a.Redeclared) != 2 || a.Redeclared[0] || !a.Redeclared[1] {
+		t.Errorf("n, err := g(): Redeclared = %v, want [false true]", a.Redeclared)
+	}
+	if b := body[1].(*ir.Assign); b.Redeclared != nil {
+		t.Errorf("m, k := 1, 2: Redeclared = %v, want nil", b.Redeclared)
+	}
+	if got := (&translator{}).redeclared([]ast.Expr{ast.NewIdent("x")}); got != nil {
+		t.Errorf("redeclared without info = %v, want nil", got)
+	}
+}
+
+func TestParallelAssignCarriesOperandTypes(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+func f(s string) {
+	x, y := 1, 2
+	x, s = y, "a"
+	_, _ = x, s
+}`)
+	a := funcBody(t, f)[1].(*ir.Assign)
+	if len(a.Types) != 2 {
+		t.Fatalf("x, s = y, \"a\": Types = %#v", a.Types)
+	}
+	if _, ok := a.Types[0].(*ir.IntType); !ok {
+		t.Errorf("Types[0] = %#v, want IntType", a.Types[0])
+	}
+	if _, ok := a.Types[1].(*ir.StringType); !ok {
+		t.Errorf("Types[1] = %#v, want StringType", a.Types[1])
+	}
+}
+
+func TestPkgBlankVarsBecomeSyntheticVars(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+func g() int { return 1 }
+var _ = g()
+var _ int
+var _, keep = g(), 2`)
+	var names []string
+	for _, d := range f.Decls {
+		if vd, ok := d.(*ir.VarDecl); ok {
+			names = append(names, vd.Name)
+			if vd.Name != "keep" && vd.Value == nil {
+				t.Errorf("%s: blank var lost its initialiser", vd.Name)
+			}
+		}
+	}
+	want := "gada_Blank_1 gada_Blank_2 keep"
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("package vars = %q, want %q (`var _ T` declares nothing)", got, want)
 	}
 }

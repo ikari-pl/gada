@@ -133,8 +133,15 @@ func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
 			return nil, fmt.Errorf("translate: package-level var initialised from a multi-value expression is not supported")
 		}
 		for i, name := range vs.Names {
-			if name.Name == "_" {
-				return nil, fmt.Errorf("translate: package-level `var _ = …` is not supported")
+			goName := name.Name
+			if goName == "_" {
+				if len(vs.Values) == 0 {
+					continue // `var _ T`: nothing to evaluate
+				}
+				// `var _ = f()` runs f at package init for its effect:
+				// a synthetic, never-read variable carries it.
+				tr.blankVars++
+				goName = fmt.Sprintf("gada_Blank_%d", tr.blankVars)
 			}
 			obj := tr.info.Defs[name]
 			if obj == nil {
@@ -144,7 +151,7 @@ func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
 			if t == nil {
 				return nil, fmt.Errorf("translate: package-level var %s: unsupported type %s", name.Name, obj.Type())
 			}
-			vd := &ir.VarDecl{Name: name.Name, Type: t}
+			vd := &ir.VarDecl{Name: goName, Type: t}
 			if len(vs.Values) != 0 {
 				v, err := tr.transExpr(vs.Values[i])
 				if err != nil {
@@ -887,6 +894,27 @@ func (tr *translator) defineTypes(lhs []ast.Expr) []ir.Type {
 	return out
 }
 
+// redeclared marks the targets of a `:=` that re-assign an existing
+// variable instead of declaring one (*types.Info records no
+// definition for them). Nil when there is none or info is absent.
+func (tr *translator) redeclared(lhs []ast.Expr) []bool {
+	if tr.info == nil {
+		return nil
+	}
+	var out []bool
+	for i, l := range lhs {
+		id, ok := l.(*ast.Ident)
+		if !ok || id.Name == "_" || tr.info.Defs[id] != nil {
+			continue
+		}
+		if out == nil {
+			out = make([]bool, len(lhs))
+		}
+		out[i] = true
+	}
+	return out
+}
+
 // isBlank reports whether e is the blank identifier `_`.
 func isBlank(e ast.Expr) bool {
 	id, ok := e.(*ast.Ident)
@@ -958,11 +986,19 @@ func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
 	a := &ir.Assign{LHS: lhs, Define: s.Tok == token.DEFINE, RHS: rhs}
 	if a.Define {
 		a.Types = tr.defineTypes(s.Lhs)
+		a.Redeclared = tr.redeclared(s.Lhs)
 	} else if len(s.Lhs) == 1 && len(s.Rhs) == 1 && isBlank(s.Lhs[0]) {
 		// `_ = expr`: the emitter declares a throw-away object of the
 		// value's type to evaluate expr.
 		if t := tr.typeOf(s.Rhs[0]); t != nil {
 			a.Types = []ir.Type{t}
+		}
+	} else if len(s.Lhs) > 1 && len(s.Lhs) == len(s.Rhs) {
+		// Parallel `x, y = a, b`: the emitter evaluates every operand
+		// into a temp of the operand's type before assigning.
+		a.Types = make([]ir.Type, len(s.Rhs))
+		for i, r := range s.Rhs {
+			a.Types[i] = tr.typeOf(r)
 		}
 	}
 	return a, nil

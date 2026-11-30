@@ -140,6 +140,11 @@ type Assign struct {
 	// holds expr's type (the emitter evaluates expr into a throw-away
 	// object of that type).
 	Types []Type
+	// Redeclared is parallel to LHS for a define: true for a name the
+	// `:=` re-assigns rather than declares (Go's redeclaration rule,
+	// `n, err := g()` with err already in the same scope — e.g. a
+	// named result). Nil without *types.Info.
+	Redeclared []bool
 }
 
 func (*Assign) irStmt()          {}
@@ -1334,12 +1339,13 @@ func (p *Param) UnmarshalJSON(b []byte) error {
 
 func (a *Assign) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind   string `json:"kind"`
-		LHS    []Expr `json:"lhs"`
-		Define bool   `json:"define"`
-		RHS    []Expr `json:"rhs"`
-		Types  []Type `json:"types,omitempty"`
-	}{"Assign", a.LHS, a.Define, a.RHS, a.Types})
+		Kind       string `json:"kind"`
+		LHS        []Expr `json:"lhs"`
+		Define     bool   `json:"define"`
+		RHS        []Expr `json:"rhs"`
+		Types      []Type `json:"types,omitempty"`
+		Redeclared []bool `json:"redeclared,omitempty"`
+	}{"Assign", a.LHS, a.Define, a.RHS, a.Types, a.Redeclared})
 }
 
 func (a *Assign) UnmarshalJSON(b []byte) error {
@@ -1348,11 +1354,13 @@ func (a *Assign) UnmarshalJSON(b []byte) error {
 		Define bool              `json:"define"`
 		RHS    []json.RawMessage `json:"rhs"`
 		Types  []json.RawMessage `json:"types"`
+		Redecl []bool            `json:"redeclared"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	a.Define = aux.Define
+	a.Redeclared = aux.Redecl
 	types, err := unmarshalNullableTypes(aux.Types)
 	if err != nil {
 		return err

@@ -1475,3 +1475,33 @@ func TestVarDeclMalformed(t *testing.T) {
 		}
 	}
 }
+
+// TestRoundTripRedeclaredDefine pins the JSON form of a `:=` that
+// re-assigns an existing name (`n, err := g()` with err in scope): the
+// emitter must pass the existing variable, not declare a shadow.
+func TestRoundTripRedeclaredDefine(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{
+		Name: "p",
+		Files: []*File{{
+			Name: "p.go",
+			Decls: []Decl{
+				&Function{
+					Name:    "f",
+					Results: []*Param{{Name: "err", Type: &ErrorType{}}},
+					Body: []Stmt{
+						&Assign{
+							LHS:        []Expr{&Ident{Name: "n"}, &Ident{Name: "err"}},
+							Define:     true,
+							RHS:        []Expr{&Call{Fun: &Ident{Name: "g"}}},
+							Types:      []Type{&IntType{}, nil},
+							Redeclared: []bool{false, true},
+						},
+						&Return{},
+					},
+				},
+			},
+		}},
+	}
+	roundTrip(t, pkg)
+}

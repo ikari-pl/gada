@@ -54,7 +54,7 @@ func resultGoName(fn *ir.Function, i int) string {
 	if n := fn.Results[i].Name; n != "" && n != "_" {
 		return n
 	}
-	return fmt.Sprintf("gada_Result_%d", i+1)
+	return hiddenGo("Result", i+1)
 }
 
 // hasNamedResults reports whether fn declares named results.
@@ -455,7 +455,7 @@ func (e *emitter) emitBlankDecl(a *ir.Assign) {
 		return
 	}
 	e.discardSeq++
-	name := fmt.Sprintf("Discard_%d", e.discardSeq)
+	name := fmt.Sprintf("Gada_Discard_%d", e.discardSeq)
 	e.println(name + " : constant " + typ + " := " + e.emitExpr(a.RHS[0]) + ";")
 	e.println("pragma Unreferenced (" + name + ");")
 }
@@ -471,7 +471,7 @@ type temp struct {
 // registers it. prefix names the kind ("Fwd", "Par", "Out").
 func (e *emitter) declareTemp(prefix string, t ir.Type, init string) (temp, bool) {
 	e.discardSeq++
-	tp := temp{goName: fmt.Sprintf("gada_%s_%d", prefix, e.discardSeq), typ: t}
+	tp := temp{goName: hiddenGo(prefix, e.discardSeq), typ: t}
 	name := adaIdent(tp.goName)
 	if _, isStr := t.(*ir.StringType); isStr {
 		e.unboundedStrings[tp.goName] = true

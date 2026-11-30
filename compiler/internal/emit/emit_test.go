@@ -814,8 +814,8 @@ func TestRangeAssignForm(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"K := Maps_Of_Integer_To_Integer.Key (M, Cursor_1);",
-		"V := Maps_Of_Integer_To_Integer.Value (M, Cursor_1);",
+		"K := Maps_Of_Integer_To_Integer.Key (M, Gada_Cursor_1);",
+		"V := Maps_Of_Integer_To_Integer.Value (M, Gada_Cursor_1);",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
@@ -1085,7 +1085,7 @@ func TestChanRecvUnsupportedShapes(t *testing.T) {
 // block per distinct element type the select references. Sub-item
 // (d) replaced the original `null;` body placeholder with the real
 // Case_Array build + Select_One call, so the assertions also check
-// for the Sel_Cases_1 declaration as a proxy for the body lowering
+// for the Gada_Sel_Cases_1 declaration as a proxy for the body lowering
 // having fired — the full body shape lives in select_basic.golden.adb.
 func TestSelectorInstantiationsPrelude(t *testing.T) {
 	t.Parallel()
@@ -1117,7 +1117,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 			"(Element_Type    => Integer,",
 			"Default_Element => 0,",
 			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Gada_Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -1166,7 +1166,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 			"(Element_Type    => Integer,",
 			"Default_Element => 0,",
 			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Gada_Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -2630,8 +2630,8 @@ func TestDeferAndPanicCombined(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Defer_Closure_1") {
-		t.Fatalf("expected Defer_Closure_1, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Defer_Closure_1") {
+		t.Fatalf("expected Gada_Defer_Closure_1, got:\n%s", out)
 	}
 	if !strings.Contains(out, "Panic_Of_Integer.Do_Panic (99);") {
 		t.Fatalf("expected Do_Panic (99), got:\n%s", out)
@@ -2665,7 +2665,7 @@ func TestDeferInNestedBlocks(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Defer_Closure_1", "Defer_Closure_2", "Defer_Closure_3"} {
+	for _, want := range []string{"Gada_Defer_Closure_1", "Gada_Defer_Closure_2", "Gada_Defer_Closure_3"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %s, got:\n%s", want, out)
 		}
@@ -2914,7 +2914,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	t.Parallel()
 	e := newEmitter("p", &ir.File{})
 
-	// Unnamed parameter -> Arg_1.
+	// Unnamed parameter -> Gada_Arg_1.
 	spec, err := e.interfaceMethodSpec("Writer", &ir.MethodSig{
 		Name:   "Write",
 		Params: []*ir.Param{{Type: &ir.IntType{}}},
@@ -2922,7 +2922,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "procedure Write (Self : Writer; Arg_1 : Integer) is abstract;"; spec != want {
+	if want := "procedure Write (Self : Writer; Gada_Arg_1 : Integer) is abstract;"; spec != want {
 		t.Fatalf("spec = %q, want %q", spec, want)
 	}
 
@@ -3231,11 +3231,11 @@ func TestGoArgsUnnamedParam(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Anon_1 : Integer;") {
-		t.Fatalf("expected synthetic Anon_1 component for unnamed param, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Anon_1 : Integer;") {
+		t.Fatalf("expected synthetic Gada_Anon_1 component for unnamed param, got:\n%s", out)
 	}
-	if !strings.Contains(out, "G (Anon_1);") {
-		t.Fatalf("expected call G (Anon_1), got:\n%s", out)
+	if !strings.Contains(out, "G (Gada_Anon_1);") {
+		t.Fatalf("expected call G (Gada_Anon_1), got:\n%s", out)
 	}
 }
 

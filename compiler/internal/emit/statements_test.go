@@ -299,13 +299,13 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"declare",
-		"Discard_1 : constant Integer := F;",
-		"pragma Unreferenced (Discard_1);",
+		"Gada_Discard_1 : constant Integer := F;",
+		"pragma Unreferenced (Gada_Discard_1);",
 		"begin",
 		"null;",
 		"end;",
 		"null;",
-		"Discard_2 : constant Integer := X + F;")
+		"Gada_Discard_2 : constant Integer := X + F;")
 }
 
 func TestEmitBlankAssignUnknownType(t *testing.T) {

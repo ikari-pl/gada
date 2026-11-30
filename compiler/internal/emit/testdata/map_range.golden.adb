@@ -13,17 +13,18 @@ package body P is
       Total : Integer := 0;
    begin
       declare
-         Cursor_1 : Maps_Of_Integer_To_Integer.Cursor :=
+         Gada_Cursor_1 : Maps_Of_Integer_To_Integer.Cursor :=
                Maps_Of_Integer_To_Integer.First (M);
       begin
-         while Maps_Of_Integer_To_Integer.Has_Element (M, Cursor_1) loop
+         while Maps_Of_Integer_To_Integer.Has_Element (M, Gada_Cursor_1) loop
             declare
-               K : Integer := Maps_Of_Integer_To_Integer.Key (M, Cursor_1);
-               V : Integer := Maps_Of_Integer_To_Integer.Value (M, Cursor_1);
+               K : Integer := Maps_Of_Integer_To_Integer.Key (M, Gada_Cursor_1);
+               V : Integer := Maps_Of_Integer_To_Integer.Value (M,
+                     Gada_Cursor_1);
             begin
                Total := (Total + K) + V;
             end;
-            Cursor_1 := Maps_Of_Integer_To_Integer.Next (M, Cursor_1);
+            Gada_Cursor_1 := Maps_Of_Integer_To_Integer.Next (M, Gada_Cursor_1);
          end loop;
       end;
       return Total;

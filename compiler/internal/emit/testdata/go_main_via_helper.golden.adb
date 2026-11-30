@@ -9,13 +9,14 @@ procedure Main is
    end Worker;
 
    procedure Helper is
-      procedure Go_Closure_1 is
+      procedure Gada_Go_Closure_1 is
       begin
          Worker;
-      end Go_Closure_1;
-      Unused_G : Gada.Async.Scheduler.Goroutine_Id;
+      end Gada_Go_Closure_1;
+      Gada_Unused_G : Gada.Async.Scheduler.Goroutine_Id;
    begin
-      Unused_G := Gada.Async.Scheduler.Spawn (Go_Closure_1'Unrestricted_Access);
+      Gada_Unused_G := Gada.Async.Scheduler.Spawn
+            (Gada_Go_Closure_1'Unrestricted_Access);
    end Helper;
 
 begin

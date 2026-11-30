@@ -83,3 +83,28 @@ func TestDefinesShadow(t *testing.T) {
 		}
 	}
 }
+
+// TestHiddenNamesCannotBeSpelledByGo pins the reserved namespace of
+// emitter-invented names (review-tranche1, finding 5): a user
+// identifier never renders as a Gada_<Kind>_<N> hidden name.
+func TestHiddenNamesCannotBeSpelledByGo(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"index_1":      "Index_1",
+		"gada_Index_1": "Gada_Index_1_K",
+		"GADA_out_2":   "GADA_out_2_K",
+		"gada":         "Gada_K",
+		"gadaX":        "GadaX",
+		"begin":        "Begin_K",
+	} {
+		if got := adaIdent(in); got != want {
+			t.Errorf("adaIdent(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := adaIdent(hiddenGo("Out", 3)); got != "Gada_Out_3" {
+		t.Errorf("hidden temp renders as %q", got)
+	}
+	if isReservedHiddenName(hiddenGo("Out", 3)) {
+		t.Error("a hidden Go key must not look like a user name")
+	}
+}

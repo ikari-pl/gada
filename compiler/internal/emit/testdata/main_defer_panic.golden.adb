@@ -24,12 +24,12 @@ procedure Main is
 
 begin
    declare
-      procedure Defer_Closure_1 is
+      procedure Gada_Defer_Closure_1 is
       begin
          Rescue;
-      end Defer_Closure_1;
-      Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
-            Defer_Closure_1'Unrestricted_Access);
+      end Gada_Defer_Closure_1;
+      Gada_Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
+            Gada_Defer_Closure_1'Unrestricted_Access);
    begin
       Panic_Of_Integer.Do_Panic (42);
    end;

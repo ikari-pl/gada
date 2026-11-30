@@ -25,13 +25,13 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Range_1 : constant Slices_Of_Integer.Slice := S;",
-		"for Index_1 in 0 .. Slices_Of_Integer.Len (Range_1) - 1 loop",
-		"I : Integer := Index_1;",
-		"V : Integer := Slices_Of_Integer.Element (Range_1, Index_1 + 1);",
+		"Gada_Range_1 : constant Slices_Of_Integer.Slice := S;",
+		"for Gada_Index_1 in 0 .. Slices_Of_Integer.Len (Gada_Range_1) - 1 loop",
+		"I : Integer := Gada_Index_1;",
+		"V : Integer := Slices_Of_Integer.Element (Gada_Range_1, Gada_Index_1 + 1);",
 		"end loop;",
 		// `for range s` declares no iteration variables.
-		"for Index_2 in 0 .. Slices_Of_Integer.Len (Range_2) - 1 loop", "null;", "end loop;")
+		"for Gada_Index_2 in 0 .. Slices_Of_Integer.Len (Gada_Range_2) - 1 loop", "null;", "end loop;")
 }
 
 func TestRangeVectorSlices(t *testing.T) {
@@ -52,13 +52,13 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"with Ada.Strings.Unbounded;",
-		"Range_1 : constant Gada.Std.Strings.String_Slice := Gada.Std.Strings.Fields (\"a b\");",
-		"for Index_1 in 0 .. Integer (Gada.Std.Strings.String_Vectors.Length (Range_1)) - 1 loop",
-		"W : Ada.Strings.Unbounded.Unbounded_String := Gada.Std.Strings.String_Vectors.Element (Range_1, Index_1 + 1);",
+		"Gada_Range_1 : constant Gada.Std.Strings.String_Slice := Gada.Std.Strings.Fields (\"a b\");",
+		"for Gada_Index_1 in 0 .. Integer (Gada.Std.Strings.String_Vectors.Length (Gada_Range_1)) - 1 loop",
+		"W : Ada.Strings.Unbounded.Unbounded_String := Gada.Std.Strings.String_Vectors.Element (Gada_Range_1, Gada_Index_1 + 1);",
 		"Print (Ada.Strings.Unbounded.To_String (W));",
-		"Range_2 : constant Gada.Std.Bytes.Byte_Slice := B;",
-		"Integer (Gada.Std.Bytes.Byte_Vectors.Length (Range_2)) - 1 loop",
-		"C : Character := Gada.Std.Bytes.Byte_Vectors.Element (Range_2, Index_2 + 1);")
+		"Gada_Range_2 : constant Gada.Std.Bytes.Byte_Slice := B;",
+		"Integer (Gada.Std.Bytes.Byte_Vectors.Length (Gada_Range_2)) - 1 loop",
+		"C : Character := Gada.Std.Bytes.Byte_Vectors.Element (Gada_Range_2, Gada_Index_2 + 1);")
 }
 
 func TestRangeStringShape(t *testing.T) {
@@ -72,13 +72,13 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"with Gada.Core.UTF8;",
-		"Str_1 : constant String := \"hé\";",
-		"Offset_1 : Natural := 0;",
-		"while Offset_1 < Str_1'Length loop",
-		"Gada.Core.UTF8.Decode_Rune (Str_1, Str_1'First + Offset_1, Rune_1, Width_1);",
-		"I : Integer := Offset_1;",
-		"R : Integer := Rune_1;",
-		"Offset_1 := Offset_1 + Width_1;",
+		"Gada_Str_1 : constant String := \"hé\";",
+		"Gada_Offset_1 : Natural := 0;",
+		"while Gada_Offset_1 < Gada_Str_1'Length loop",
+		"Gada.Core.UTF8.Decode_Rune (Gada_Str_1, Gada_Str_1'First + Gada_Offset_1, Gada_Rune_1, Gada_Width_1);",
+		"I : Integer := Gada_Offset_1;",
+		"R : Integer := Gada_Rune_1;",
+		"Gada_Offset_1 := Gada_Offset_1 + Gada_Width_1;",
 		"end loop;")
 }
 
@@ -97,15 +97,15 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Count_1 : constant Integer := 3;",
-		"for Index_1 in 0 .. Count_1 - 1 loop",
-		"I : Integer := Index_1;",
-		"Chan_2 : constant Channels_Of_Integer.Channel := C;",
-		"Value_2 : Integer;",
-		"OK_2 : Boolean;",
-		"Channels_Of_Integer.Receive (Chan_2, Value_2, OK_2);",
-		"exit when not OK_2;",
-		"V : Integer := Value_2;")
+		"Gada_Count_1 : constant Integer := 3;",
+		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
+		"I : Integer := Gada_Index_1;",
+		"Gada_Chan_2 : constant Channels_Of_Integer.Channel := C;",
+		"Gada_Value_2 : Integer;",
+		"Gada_OK_2 : Boolean;",
+		"Channels_Of_Integer.Receive (Gada_Chan_2, Gada_Value_2, Gada_OK_2);",
+		"exit when not Gada_OK_2;",
+		"V : Integer := Gada_Value_2;")
 }
 
 // TestRangeAssignForms: the `=` form assigns existing variables (and
@@ -128,8 +128,8 @@ func main() {
 	fmt.Println(k, w)
 }`)
 	wantInOrder(t, out,
-		"for Index_1 in 0 .. Count_1 - 1 loop", "K := Index_1;",
-		"K := Index_2;", "W := Gada.Std.Strings.String_Vectors.Element (Range_2, Index_2 + 1);")
+		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop", "K := Gada_Index_1;",
+		"K := Gada_Index_2;", "W := Gada.Std.Strings.String_Vectors.Element (Gada_Range_2, Gada_Index_2 + 1);")
 	// A non-unbounded String target (a parameter) gets To_String.
 	pkg := wrapPkg(&ir.Function{
 		Name:   "f",
@@ -140,7 +140,7 @@ func main() {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	wantInOrder(t, buf.String(), "W := Ada.Strings.Unbounded.To_String (Gada.Std.Strings.String_Vectors.Element (Range_1, Index_1 + 1));")
+	wantInOrder(t, buf.String(), "W := Ada.Strings.Unbounded.To_String (Gada.Std.Strings.String_Vectors.Element (Gada_Range_1, Gada_Index_1 + 1));")
 }
 
 // TestRangeScopedBindings: a range variable's type does not leak past
@@ -187,11 +187,11 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Loop_1 : for Index_1 in 0 .. Count_1 - 1 loop",
-		"goto Continue_1;", "exit Loop_1;", "<<Continue_1>>", "end loop Loop_1;",
-		"Loop_2 : loop", "exit Loop_2;", "end loop Loop_2;",
-		"for I in 0 .. 3 - 1 loop", "goto Continue_3;", "<<Continue_3>>", "end loop;",
-		"goto Continue_4;", "<<Continue_4>>", "Offset_2 := Offset_2 + Width_2;")
+		"Gada_Loop_1 : for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
+		"goto Gada_Continue_1;", "exit Gada_Loop_1;", "<<Gada_Continue_1>>", "end loop Gada_Loop_1;",
+		"Gada_Loop_2 : loop", "exit Gada_Loop_2;", "end loop Gada_Loop_2;",
+		"for I in 0 .. 3 - 1 loop", "goto Gada_Continue_3;", "<<Gada_Continue_3>>", "end loop;",
+		"goto Gada_Continue_4;", "<<Gada_Continue_4>>", "Gada_Offset_2 := Gada_Offset_2 + Gada_Width_2;")
 }
 
 // TestContinueThroughSwitch: continue inside a type switch or select
@@ -218,7 +218,7 @@ func main() {
 		}
 	}
 }`)
-	if !strings.Contains(out, "goto Continue_1;") || strings.Contains(out, "Loop_1 :") {
+	if !strings.Contains(out, "goto Gada_Continue_1;") || strings.Contains(out, "Gada_Loop_1 :") {
 		t.Fatalf("want a continue label and no loop name:\n%s", out)
 	}
 }
@@ -284,7 +284,7 @@ func main() {
 		break
 	}
 }`)
-	wantInOrder(t, out, "Chan_1 : constant Gada.Std.Time.Time_Channels.Channel := C;", "Value_1 : Boolean;")
+	wantInOrder(t, out, "Gada_Chan_1 : constant Gada.Std.Time.Time_Channels.Channel := C;", "Gada_Value_1 : Boolean;")
 	_, err := goToAda(t, `package main
 import "time"
 func main() {

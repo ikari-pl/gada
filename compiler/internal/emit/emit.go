@@ -2622,7 +2622,7 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 		blank := id.Name == "_"
 		if blank {
 			e.discardSeq++
-			name = fmt.Sprintf("Discard_%d", e.discardSeq)
+			name = fmt.Sprintf("Gada_Discard_%d", e.discardSeq)
 		}
 		if rt := c.ResultTypes[i]; rt != nil {
 			if _, isStr := rt.(*ir.StringType); isStr {
@@ -2964,7 +2964,7 @@ func (e *emitter) emitDeferClosuresAndBlocks(defers []*ir.DeferStmt) {
 		// closure is guaranteed to outlive the Defer_Block (both live
 		// in the same declarative region; the block's Finalize fires
 		// *before* the closure goes out of scope).
-		e.println(fmt.Sprintf("Defer_%d : Gada.Core.Defer.Defer_Block (Op => Defer_Closure_%d'Unrestricted_Access);", n, n))
+		e.println(fmt.Sprintf("Gada_Defer_%d : Gada.Core.Defer.Defer_Block (Op => Gada_Defer_Closure_%d'Unrestricted_Access);", n, n))
 	}
 }
 
@@ -3192,7 +3192,7 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 // 1-based source-order index of the defer site within the enclosing
 // function.
 func (e *emitter) emitDeferClosure(n int, d *ir.DeferStmt) {
-	e.println(fmt.Sprintf("procedure Defer_Closure_%d is", n))
+	e.println(fmt.Sprintf("procedure Gada_Defer_Closure_%d is", n))
 	e.println("begin")
 	e.indent++
 	switch c := d.Call.(type) {
@@ -3204,7 +3204,7 @@ func (e *emitter) emitDeferClosure(n int, d *ir.DeferStmt) {
 		e.fail(fmt.Errorf("emit: defer holds unexpected stmt %T", d.Call))
 	}
 	e.indent--
-	e.println(fmt.Sprintf("end Defer_Closure_%d;", n))
+	e.println(fmt.Sprintf("end Gada_Defer_Closure_%d;", n))
 }
 
 // emitGoClosuresAndDecl writes the closure procedures for every
@@ -3223,7 +3223,7 @@ func (e *emitter) emitGoClosuresAndDecl(gos []*ir.GoStmt) {
 	for _, g := range gos {
 		e.emitGoClosure(e.goIndex[g], g)
 	}
-	e.println("Unused_G : Gada.Async.Scheduler.Goroutine_Id;")
+	e.println("Gada_Unused_G : Gada.Async.Scheduler.Goroutine_Id;")
 }
 
 // goCallArgCount returns the positional-argument count of a go-stmt's
@@ -3254,7 +3254,7 @@ func (e *emitter) emitGoClosure(n int, g *ir.GoStmt) {
 		e.emitGoClosureWithArgs(n, g)
 		return
 	}
-	e.println(fmt.Sprintf("procedure Go_Closure_%d is", n))
+	e.println(fmt.Sprintf("procedure Gada_Go_Closure_%d is", n))
 	e.println("begin")
 	e.indent++
 	switch c := g.Call.(type) {
@@ -3266,7 +3266,7 @@ func (e *emitter) emitGoClosure(n int, g *ir.GoStmt) {
 		e.fail(fmt.Errorf("emit: go holds unexpected stmt %T", g.Call))
 	}
 	e.indent--
-	e.println(fmt.Sprintf("end Go_Closure_%d;", n))
+	e.println(fmt.Sprintf("end Gada_Go_Closure_%d;", n))
 }
 
 // emitGoClosureWithArgs lowers `go f(a, b, …)` with Go's snapshot
@@ -3323,14 +3323,14 @@ func (e *emitter) emitGoClosureWithArgs(n int, g *ir.GoStmt) {
 			// component name so the record/aggregate/call stay valid Ada
 			// rather than emitting an empty identifier. Positional at the
 			// spawn site, so the synthetic name is never user-visible.
-			names[i] = fmt.Sprintf("Anon_%d", i+1)
+			names[i] = fmt.Sprintf("Gada_Anon_%d", i+1)
 		} else {
 			names[i] = adaIdent(p.Name)
 		}
 		types[i] = t
 	}
 
-	rec := fmt.Sprintf("Go_Closure_%d", n)
+	rec := fmt.Sprintf("Gada_Go_Closure_%d", n)
 	acc := rec + "_Access"
 	// Per-call-site unique pointer-variable name. NOT `Go_C`: a Go
 	// parameter literally named `go_c` capitalises to `Go_C` and would
@@ -3349,13 +3349,13 @@ func (e *emitter) emitGoClosureWithArgs(n int, g *ir.GoStmt) {
 	e.println("end record;")
 	e.println(fmt.Sprintf("type %s is access %s;", acc, rec))
 	e.println(fmt.Sprintf(
-		"function To_%s is new Ada.Unchecked_Conversion (System.Address, %s);",
+		"function %s_From_Address is new Ada.Unchecked_Conversion (System.Address, %s);",
 		rec, acc))
 	e.println(fmt.Sprintf(
-		"function Closure_Addr_%d is new Ada.Unchecked_Conversion (%s, System.Address);",
+		"function Gada_Closure_Addr_%d is new Ada.Unchecked_Conversion (%s, System.Address);",
 		n, acc))
 	e.println(fmt.Sprintf(
-		"procedure Free_%s is new Ada.Unchecked_Deallocation (%s, %s);",
+		"procedure %s_Free is new Ada.Unchecked_Deallocation (%s, %s);",
 		rec, rec, acc))
 
 	// --- Allocate_Closure_<n>: snapshot the args at the spawn site ---
@@ -3366,23 +3366,23 @@ func (e *emitter) emitGoClosureWithArgs(n int, g *ir.GoStmt) {
 		assocs[i] = names[i] + " => " + names[i]
 	}
 	e.println(fmt.Sprintf(
-		"function Allocate_Closure_%d (%s) return System.Address is",
+		"function Gada_Allocate_Closure_%d (%s) return System.Address is",
 		n, strings.Join(params, "; ")))
 	e.println("begin")
 	e.indent++
 	// Allocate + address-convert in one expression — no named local, so
 	// nothing here can collide with a parameter named `go_c` etc.
 	e.println(fmt.Sprintf(
-		"return Closure_Addr_%d (new %s'(%s));",
+		"return Gada_Closure_Addr_%d (new %s'(%s));",
 		n, rec, strings.Join(assocs, ", ")))
 	e.indent--
-	e.println(fmt.Sprintf("end Allocate_Closure_%d;", n))
+	e.println(fmt.Sprintf("end Gada_Allocate_Closure_%d;", n))
 
 	// --- Go_Worker_<n>: unpack into locals, free the block, call f ---
-	e.println(fmt.Sprintf("procedure Go_Worker_%d is", n))
+	e.println(fmt.Sprintf("procedure Gada_Go_Worker_%d is", n))
 	e.indent++
 	e.println(fmt.Sprintf(
-		"%s : %s := To_%s (Gada.Async.Scheduler.Closure (Gada.Async.Scheduler.Current));",
+		"%s : %s := %s_From_Address (Gada.Async.Scheduler.Closure (Gada.Async.Scheduler.Current));",
 		objVar, acc, rec))
 	for i := range names {
 		e.println(fmt.Sprintf("%s : constant %s := %s.%s;", names[i], types[i], objVar, names[i]))
@@ -3390,10 +3390,10 @@ func (e *emitter) emitGoClosureWithArgs(n int, g *ir.GoStmt) {
 	e.indent--
 	e.println("begin")
 	e.indent++
-	e.println(fmt.Sprintf("Free_%s (%s);", rec, objVar))
+	e.println(fmt.Sprintf("%s_Free (%s);", rec, objVar))
 	e.println(fmt.Sprintf("%s (%s);", adaIdent(ident.Name), strings.Join(names, ", ")))
 	e.indent--
-	e.println(fmt.Sprintf("end Go_Worker_%d;", n))
+	e.println(fmt.Sprintf("end Gada_Go_Worker_%d;", n))
 }
 
 // zeroLiteralOf returns the Ada literal for the zero value of t. Used
@@ -4274,11 +4274,11 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 				args = append(args, e.emitExpr(a))
 			}
 			e.println(fmt.Sprintf(
-				"Unused_G := Gada.Async.Scheduler.Spawn (Go_Worker_%d'Unrestricted_Access, Allocate_Closure_%d (%s));",
+				"Gada_Unused_G := Gada.Async.Scheduler.Spawn (Gada_Go_Worker_%d'Unrestricted_Access, Gada_Allocate_Closure_%d (%s));",
 				n, n, strings.Join(args, ", ")))
 		} else {
 			e.println(fmt.Sprintf(
-				"Unused_G := Gada.Async.Scheduler.Spawn (Go_Closure_%d'Unrestricted_Access);",
+				"Gada_Unused_G := Gada.Async.Scheduler.Spawn (Gada_Go_Closure_%d'Unrestricted_Access);",
 				n))
 		}
 	case *ir.ChanSend:
@@ -4466,7 +4466,7 @@ func (e *emitter) emitBlankAssign(a *ir.Assign) {
 	}
 	rhs := e.emitExpr(a.RHS[0])
 	e.discardSeq++
-	name := fmt.Sprintf("Discard_%d", e.discardSeq)
+	name := fmt.Sprintf("Gada_Discard_%d", e.discardSeq)
 	e.println("declare")
 	e.indent++
 	e.println(name + " : constant " + typ + " := " + rhs + ";")
@@ -4649,14 +4649,14 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 		strings.HasPrefix(id.Name, "Json_Unmarshal_") {
 		e.println("declare")
 		e.indent++
-		e.println("Err : Gada.Std.Errors.Error_Access;")
+		e.println("Gada_Err : Gada.Std.Errors.Error_Access;")
 		e.println("begin")
 		e.indent++
 		args := make([]string, 0, len(c.Args)+1)
 		for _, a := range c.Args {
 			args = append(args, e.emitExpr(a))
 		}
-		args = append(args, "Err")
+		args = append(args, "Gada_Err")
 		e.println(e.emitExpr(c.Fun) + " (" + strings.Join(args, ", ") + ");")
 		e.indent--
 		e.println("end;")
@@ -4683,10 +4683,10 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 				if e.isJSONUnmarshal(c) {
 					e.println("declare")
 					e.indent++
-					e.println("Err : Gada.Std.Errors.Error_Access;")
+					e.println("Gada_Err : Gada.Std.Errors.Error_Access;")
 					e.println("begin")
 					e.indent++
-					args = append(args, "Err")
+					args = append(args, "Gada_Err")
 					e.println(fun + " (" + strings.Join(args, ", ") + ");")
 					e.indent--
 					e.println("end;")
@@ -4747,11 +4747,11 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 			if len(c.ResultTypes) == 2 {
 				e.println("declare")
 				e.indent++
-				e.println("N : Natural;")
-				e.println("Err : Gada.Std.Errors.Error_Access;")
+				e.println("Gada_N : Natural;")
+				e.println("Gada_Err : Gada.Std.Errors.Error_Access;")
 				e.println("begin")
 				e.indent++
-				args = append(args, "N", "Err")
+				args = append(args, "Gada_N", "Gada_Err")
 				e.println(httpFun + " (" + strings.Join(args, ", ") + ");")
 				e.indent--
 				e.println("end;")
@@ -4909,11 +4909,11 @@ func (e *emitter) emitExprStmt(s *ir.ExprStmt) {
 		}
 		e.println("declare")
 		e.indent++
-		e.println("V : " + tName + ";")
-		e.println("OK : Boolean;")
+		e.println("Gada_V : " + tName + ";")
+		e.println("Gada_OK : Boolean;")
 		e.println("begin")
 		e.indent++
-		e.println(pkg + ".Receive (" + e.emitExpr(x.Chan) + ", V, OK);")
+		e.println(pkg + ".Receive (" + e.emitExpr(x.Chan) + ", Gada_V, Gada_OK);")
 		e.indent--
 		e.println("end;")
 		e.indent--
@@ -5641,11 +5641,11 @@ func (e *emitter) emitChanRecvBlock(pr pendingChanRecv) {
 	}
 	e.println("declare")
 	e.indent++
-	e.println("Discard_OK : Boolean;")
+	e.println("Gada_Discard_OK : Boolean;")
 	e.indent--
 	e.println("begin")
 	e.indent++
-	e.println(pr.Pkg + ".Receive (" + c + ", " + adaIdent(pr.LHSName) + ", Discard_OK);")
+	e.println(pr.Pkg + ".Receive (" + c + ", " + adaIdent(pr.LHSName) + ", Gada_Discard_OK);")
 	e.indent--
 	e.println("end;")
 }
@@ -5748,8 +5748,8 @@ func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
 
 	e.selectCounter++
 	n := e.selectCounter
-	selCases := fmt.Sprintf("Sel_Cases_%d", n)
-	selIdx := fmt.Sprintf("Sel_Idx_%d", n)
+	selCases := fmt.Sprintf("Gada_Sel_Cases_%d", n)
+	selIdx := fmt.Sprintf("Gada_Sel_Idx_%d", n)
 
 	// Declarative region of the select's wrapping declare scope.
 	e.println("declare")
@@ -5768,11 +5768,11 @@ func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
 			continue
 		}
 		if c.ValueLHS != "" {
-			e.println(fmt.Sprintf("V_%d_%d : constant %s.Element_Ptr := new %s'(%s);",
+			e.println(fmt.Sprintf("Gada_V_%d_%d : constant %s.Element_Ptr := new %s'(%s);",
 				n, i+1, pkg, tName, zero))
 		}
 		if c.OKLHS != "" {
-			e.println(fmt.Sprintf("OK_%d_%d : constant %s.Boolean_Ptr := new Boolean'(False);",
+			e.println(fmt.Sprintf("Gada_OK_%d_%d : constant %s.Boolean_Ptr := new Boolean'(False);",
 				n, i+1, pkg))
 		}
 	}
@@ -5832,11 +5832,11 @@ func (e *emitter) emitSelectCaseAssign(selCases string, idx, n int, c *ir.Select
 		chExpr := e.emitExpr(c.Chan)
 		recvV := "null"
 		if c.ValueLHS != "" {
-			recvV = fmt.Sprintf("V_%d_%d", n, idx)
+			recvV = fmt.Sprintf("Gada_V_%d_%d", n, idx)
 		}
 		recvOK := "null"
 		if c.OKLHS != "" {
-			recvOK = fmt.Sprintf("OK_%d_%d", n, idx)
+			recvOK = fmt.Sprintf("Gada_OK_%d_%d", n, idx)
 		}
 		e.println(prefix + "Kind             => " + pkg + ".Recv_Op,")
 		e.println("                Chan             => " + chExpr + ",")
@@ -6156,12 +6156,48 @@ func (e *emitter) emitSelector(s *ir.Selector) string {
 // `_K` if its lowercase form collides with an Ada reserved word.
 // Unlike a trailing underscore (which Ada disallows in identifiers),
 // `_K` is always a valid identifier suffix.
+//
+// Hidden names. Every object, label and subprogram the emitter invents
+// (temps, loop cursors, defer closures, …) is spelled `Gada_<Kind>_<N>`
+// (or `Gada_<Kind>`): the reserved prefix `Gada_`, then a name that never
+// ends in `_K`. A Go identifier whose Ada form would start with the
+// reserved prefix — `gada_…` in any letter case, Ada being
+// case-insensitive — or that is `gada` itself (the runtime's root
+// package) gets the `_K` suffix too. So no Go identifier can map onto a
+// hidden name: either its Ada form does not start with `Gada_`, or it
+// ends in `_K`, which no hidden name does. Hidden objects that live in
+// the emitter's Go-name tables (localTypes, unboundedStrings) are keyed
+// by hiddenGo, which contains `·` (not a Go identifier character), so
+// they cannot be confused with a user variable there either.
 func adaIdent(s string) string {
+	if rest, ok := strings.CutPrefix(s, hiddenGoPrefix); ok {
+		return hiddenAdaPrefix + rest
+	}
 	caps := capitalize(s)
-	if isAdaReserved(s) {
+	if isAdaReserved(s) || isReservedHiddenName(s) {
 		return caps + "_K"
 	}
 	return caps
+}
+
+const (
+	// hiddenAdaPrefix starts every emitter-invented Ada name.
+	hiddenAdaPrefix = "Gada_"
+	// hiddenGoPrefix starts the Go-side key of a hidden object; `·` is
+	// not a letter, so no Go identifier has this prefix.
+	hiddenGoPrefix = "gada·"
+)
+
+// hiddenGo is the Go-side key of the hidden object Gada_<kind>_<n>.
+func hiddenGo(kind string, n int) string {
+	return fmt.Sprintf("%s%s_%d", hiddenGoPrefix, kind, n)
+}
+
+// isReservedHiddenName reports whether the Go identifier s would spell
+// a name in the emitter's reserved namespace (see adaIdent).
+func isReservedHiddenName(s string) bool {
+	l := strings.ToLower(s)
+	return l == "gada" || strings.HasPrefix(l, strings.ToLower(hiddenAdaPrefix))
 }
 
 func capitalize(s string) string {

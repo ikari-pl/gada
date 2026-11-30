@@ -57,10 +57,10 @@ func (e *emitter) openLoop(body []ir.Stmt) *loopFrame {
 	brk, cont := branchUses(body)
 	f := &loopFrame{}
 	if brk {
-		f.name = fmt.Sprintf("Loop_%d", e.loopCounter)
+		f.name = fmt.Sprintf("Gada_Loop_%d", e.loopCounter)
 	}
 	if cont {
-		f.cont = fmt.Sprintf("Continue_%d", e.loopCounter)
+		f.cont = fmt.Sprintf("Gada_Continue_%d", e.loopCounter)
 	}
 	e.loopStack = append(e.loopStack, f)
 	return f
@@ -315,7 +315,7 @@ func (e *emitter) emitRangeMap(s *ir.RangeStmt, mt *ir.MapType) {
 	vAda, _ := mapValueBaseName(mt.Value)
 	m := e.emitExpr(s.X)
 	e.rangeCounter++
-	cur := fmt.Sprintf("Cursor_%d", e.rangeCounter)
+	cur := fmt.Sprintf("Gada_Cursor_%d", e.rangeCounter)
 	f := e.openLoop(s.Body)
 	defer e.closeLoop()
 	e.println("declare")
@@ -368,8 +368,8 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
-	rv := fmt.Sprintf("Range_%d", n)
-	idx := fmt.Sprintf("Index_%d", n)
+	rv := fmt.Sprintf("Gada_Range_%d", n)
+	idx := fmt.Sprintf("Gada_Index_%d", n)
 	length := pkg + ".Len (" + rv + ")"
 	elem := pkg + ".Element (" + rv + ", " + idx + " + 1)"
 	var vAda string
@@ -430,10 +430,10 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
-	str := fmt.Sprintf("Str_%d", n)
-	off := fmt.Sprintf("Offset_%d", n)
-	r := fmt.Sprintf("Rune_%d", n)
-	w := fmt.Sprintf("Width_%d", n)
+	str := fmt.Sprintf("Gada_Str_%d", n)
+	off := fmt.Sprintf("Gada_Offset_%d", n)
+	r := fmt.Sprintf("Gada_Rune_%d", n)
+	w := fmt.Sprintf("Gada_Width_%d", n)
 	f := e.openLoop(s.Body)
 	defer e.closeLoop()
 	e.println("declare")
@@ -478,8 +478,8 @@ func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
-	cnt := fmt.Sprintf("Count_%d", n)
-	idx := fmt.Sprintf("Index_%d", n)
+	cnt := fmt.Sprintf("Gada_Count_%d", n)
+	idx := fmt.Sprintf("Gada_Index_%d", n)
 	f := e.openLoop(s.Body)
 	defer e.closeLoop()
 	e.println("declare")
@@ -535,9 +535,9 @@ func (e *emitter) emitRangeChan(s *ir.RangeStmt, ct *ir.ChanType) {
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
-	ch := fmt.Sprintf("Chan_%d", n)
-	val := fmt.Sprintf("Value_%d", n)
-	ok := fmt.Sprintf("OK_%d", n)
+	ch := fmt.Sprintf("Gada_Chan_%d", n)
+	val := fmt.Sprintf("Gada_Value_%d", n)
+	ok := fmt.Sprintf("Gada_OK_%d", n)
 	f := e.openLoop(s.Body)
 	defer e.closeLoop()
 	e.println("declare")

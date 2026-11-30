@@ -33,7 +33,6 @@ package emit
 // of it behave as for any local.
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/gada-lang/gada/compiler/internal/ir"
@@ -111,7 +110,7 @@ func (e *emitter) emitShadowingDefine(a *ir.Assign, rest []ir.Stmt) {
 			continue
 		}
 		e.discardSeq++
-		h := fmt.Sprintf("gada_Shadow_%d", e.discardSeq)
+		h := hiddenGo("Shadow", e.discardSeq)
 		hidden[id.Name] = h
 		renamed.LHS[i] = &ir.Ident{Name: h}
 	}

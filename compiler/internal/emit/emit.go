@@ -912,6 +912,11 @@ func (e *emitter) run() error {
 	for _, d := range e.file.Decls {
 		if fn, ok := d.(*ir.Function); ok {
 			e.populateLocals(fn)
+			// An `error` in a signature also names
+			// Gada.Std.Errors.Error_Access.
+			for _, p := range append(append([]*ir.Param{}, fn.Params...), fn.Results...) {
+				e.noteErrorType(p.Type)
+			}
 			// Phase 7 item 2b: rewrite struct-typed json.Marshal /
 			// json.Unmarshal calls to generated per-struct procedures
 			// (localTypes is populated for fn right above).
@@ -1348,10 +1353,7 @@ func (e *emitter) emitOutCallStmt(c *ir.Call, lhs []string) {
 			return
 		}
 	}
-	for _, a := range c.Args {
-		args = append(args, e.emitExpr(a))
-	}
-	args = append(args, lhs...)
+	args = append(append(args, e.stdlibCallArgs(c)...), lhs...)
 	e.println(e.emitExpr(c.Fun) + " (" + strings.Join(args, ", ") + ");")
 }
 
@@ -4303,10 +4305,7 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 		if id, ok := sel.X.(*ir.Ident); ok {
 			if _, isStdlib := e.stdlibImports[id.Name]; isStdlib {
 				fun := e.emitExpr(c.Fun)
-				args := make([]string, 0, len(c.Args))
-				for _, a := range c.Args {
-					args = append(args, e.emitExpr(a))
-				}
+				args := e.stdlibCallArgs(c)
 				// Phase 7: bare `json.Unmarshal(data, &v);` statement
 				// — discard the error into a block-local and pass the
 				// target as the trailing out-arg.

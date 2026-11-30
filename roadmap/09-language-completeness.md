@@ -69,7 +69,7 @@ a numbered phase.
       lowers to evaluate-and-discard (closes the imperfection).
 
 - [ ] **ADR + numeric types: sized/unsigned integers, `float32`, rune/char literals, overflow semantics**
-      *Files:* `docs/adr/00NN-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
+      *Files:* `docs/adr/0012-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
       *Verify:* `make conformance CASE=lang_unsigned,lang_sized_ints,lang_rune_literals,lang_overflow`
       *Done when:* `int8…int64`, `uint`, `uint8…uint64`, `uintptr`,
       `float32`, `'x'`/`'\n'`/`'é'` literals and conversions between

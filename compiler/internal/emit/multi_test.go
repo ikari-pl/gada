@@ -482,6 +482,50 @@ func main() {
 		"Gada_Idx_4")
 }
 
+// TestTupleAssignCapturesFieldAndElementReads: an index operand that
+// reads a field or element another target of the same statement stores
+// into is evaluated before any store (`p.X, ps[p.X] = 1, 7` writes the
+// old ps[p.X]), on both the tuple and the multi-value call path.
+func TestTupleAssignCapturesFieldAndElementReads(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+type Pt struct{ X, Y int }
+func two() (int, int) { return 1, 5 }
+func main() {
+	p := Pt{0, 1}
+	ps := []int{0, 0}
+	p.X, ps[p.X] = 1, 7
+	a := []int{0, 0}
+	a[0], a[a[0]] = two()
+	println(p.X, ps[0], a[0])
+}`)
+	wantInOrder(t, out,
+		"Gada_Idx_1 : Integer := P.X;",
+		"P.X := Gada_Par_2;",
+		"Slices_Of_Integer.Set_Element (Ps, Gada_Idx_1 + 1, Gada_Par_3);",
+		"Gada_Idx_4 : Integer := Slices_Of_Integer.Element (A, 0 + 1);",
+		"Two (Gada_Out_5, Gada_Out_6);",
+		"Gada_Idx_4 + 1, Gada_Out_6")
+}
+
+// TestTupleAssignRejectsUntypedUnstableIndex: an index operand that a
+// store of the same statement may change, on a container whose type the
+// emitter cannot name, is rejected rather than read after the store.
+func TestTupleAssignRejectsUntypedUnstableIndex(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+var g = []int{0, 0}
+func f() []int { return g }
+func main() {
+	i := 0
+	i, f()[i] = 1, 2
+	println(i)
+}`)
+	if err == nil || !strings.Contains(err.Error(), "cannot type the index operand") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestTupleAssignRejectsReassignedContainer(t *testing.T) {
 	t.Parallel()
 	_, err := goToAda(t, `package main

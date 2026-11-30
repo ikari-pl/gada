@@ -852,28 +852,36 @@ func (e *emitter) renderForward(c *ir.Call) (string, bool) {
 // Go assigns a tuple in two phases (spec, "Assignment statements"): the
 // index operands on the left and every right operand are evaluated
 // first, then the stores happen left to right. A store `a[i]` after an
-// earlier target re-assigned i must still use the old i, so an index
-// operand that mentions a variable the same statement assigns (or that
-// calls a function) is evaluated into a temp in the statement's
-// declare block before anything is stored.
+// earlier target re-assigned i must still use the old i — and the same
+// holds when the earlier target is a field or an element (`p.X,
+// ps[p.X] = 1, 7`, `a[0], a[a[0]] = 5, 9`). So every index operand on
+// the left that is not a literal is evaluated into a temp in the
+// statement's declare block before anything is stored.
 
-// captureTargets returns lhs with every such index operand replaced by
-// a temp declared at the current indent (the caller's declarative
-// region). A target whose base slice/map is itself re-assigned by the
-// same statement (`a, a[0] = b, 1`) would need the old container
-// captured by reference; that shape is rejected.
+// captureTargets returns lhs with every non-literal index operand
+// replaced by a temp declared at the current indent (the caller's
+// declarative region). A target whose base slice/map is itself
+// re-assigned by the same statement (`a, a[0] = b, 1`) would need the
+// old container captured by reference; that shape is rejected.
 func (e *emitter) captureTargets(lhs []ir.Expr) ([]ir.Expr, bool) {
-	assigned := map[string]bool{}
+	reassigned := map[string]bool{} // plain-identifier targets
+	roots := map[string]bool{}      // the variable every target stores into
 	for _, l := range lhs {
 		if id, ok := l.(*ir.Ident); ok && id.Name != "_" {
-			assigned[strings.ToLower(id.Name)] = true
+			reassigned[strings.ToLower(id.Name)] = true
+		}
+		if r := targetRoot(l); r != "" && r != "_" {
+			roots[strings.ToLower(r)] = true
 		}
 	}
+	// unstable reports whether an index operand may observe one of the
+	// statement's stores (or has side effects); such an operand must be
+	// captured, and when its type is unknown the target is rejected.
 	unstable := func(x ir.Expr) bool {
 		return exprAny(x, func(y ir.Expr) bool {
 			switch y := y.(type) {
 			case *ir.Ident:
-				return assigned[strings.ToLower(y.Name)]
+				return roots[strings.ToLower(y.Name)]
 			case *ir.Call:
 				return true
 			}
@@ -882,7 +890,7 @@ func (e *emitter) captureTargets(lhs []ir.Expr) ([]ir.Expr, bool) {
 	}
 	out := make([]ir.Expr, len(lhs))
 	for i, l := range lhs {
-		x, ok := e.captureOperands(l, unstable)
+		x, ok := e.captureOperands(l, reassigned, unstable)
 		if !ok {
 			return nil, false
 		}
@@ -891,41 +899,70 @@ func (e *emitter) captureTargets(lhs []ir.Expr) ([]ir.Expr, bool) {
 	return out, true
 }
 
+// targetRoot is the variable an assignment target stores into: x for
+// `x`, `x.F`, `x[i]`, `x[i].F[j]`; "" for anything else.
+func targetRoot(x ir.Expr) string {
+	for {
+		switch y := x.(type) {
+		case *ir.Ident:
+			return y.Name
+		case *ir.Selector:
+			x = y.X
+		case *ir.IndexExpr:
+			x = y.X
+		default:
+			return ""
+		}
+	}
+}
+
+// indexKeyType is the type of an index operand of base[...]: the key
+// type of a map, int for a slice; nil when base's type is unknown.
+func (e *emitter) indexKeyType(base ir.Expr) ir.Type {
+	if id, isID := base.(*ir.Ident); isID {
+		if mt, isMap := e.localTypes[id.Name].(*ir.MapType); isMap {
+			return mt.Key
+		}
+	}
+	if _, isSlice := e.sliceElemForExpr(base); isSlice {
+		return &ir.IntType{}
+	}
+	return nil
+}
+
 // captureOperands rewrites one target (see captureTargets).
-func (e *emitter) captureOperands(x ir.Expr, unstable func(ir.Expr) bool) (ir.Expr, bool) {
+func (e *emitter) captureOperands(x ir.Expr, reassigned map[string]bool, unstable func(ir.Expr) bool) (ir.Expr, bool) {
 	switch x := x.(type) {
 	case *ir.IndexExpr:
-		if id, ok := x.X.(*ir.Ident); ok && unstable(id) {
+		if id, ok := x.X.(*ir.Ident); ok && reassigned[strings.ToLower(id.Name)] {
 			e.fail(fmt.Errorf("emit: a tuple assignment that both re-assigns %s and stores into an element of it is not supported; split the statement", id.Name))
 			return nil, false
 		}
-		base, ok := e.captureOperands(x.X, unstable)
+		base, ok := e.captureOperands(x.X, reassigned, unstable)
 		if !ok {
 			return nil, false
 		}
 		idx := x.Index
-		if unstable(idx) {
-			kt := ir.Type(&ir.IntType{})
-			if id, isID := x.X.(*ir.Ident); isID {
-				if mt, isMap := e.localTypes[id.Name].(*ir.MapType); isMap {
-					kt = mt.Key
+		if _, isLit := idx.(*ir.Lit); !isLit {
+			kt := e.indexKeyType(x.X)
+			switch {
+			case kt != nil:
+				tp, ok := e.declareTemp("Idx", kt, e.emitExpr(idx))
+				if !ok {
+					return nil, false
 				}
-			} else if _, isSlice := e.sliceElemForExpr(x.X); !isSlice {
+				idx = &ir.Ident{Name: tp.goName}
+			case unstable(idx):
 				e.fail(fmt.Errorf("emit: tuple assignment: cannot type the index operand of a target whose container is not a named slice or map"))
 				return nil, false
 			}
-			tp, ok := e.declareTemp("Idx", kt, e.emitExpr(idx))
-			if !ok {
-				return nil, false
-			}
-			idx = &ir.Ident{Name: tp.goName}
 		}
 		if base == x.X && idx == x.Index {
 			return x, true
 		}
 		return &ir.IndexExpr{X: base, Index: idx}, true
 	case *ir.Selector:
-		base, ok := e.captureOperands(x.X, unstable)
+		base, ok := e.captureOperands(x.X, reassigned, unstable)
 		if !ok {
 			return nil, false
 		}

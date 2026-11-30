@@ -247,7 +247,13 @@ a numbered phase.
       or that is a package variable goes through a temp, and a tuple
       assignment evaluates its targets' index operands before any store
       (`i, a[i] = f()`). Cases `lang_named_results_zero`,
-      `lang_tuple_assign_order`.
+      `lang_tuple_assign_order`. *Round 3:* that capture only covered
+      indices reading a plain-identifier target; every non-literal
+      index operand of a target is now captured before any store, so
+      `p.X, ps[p.X] = 1, 7` and `a[0], a[a[0]] = f()` match Go (case
+      `lang_tuple_assign_targets`). Pointer-indirection targets (`*p`)
+      have no lowering yet (pointers to non-receiver values are the
+      methods item's).
 
 - [ ] **ADR + function literals and closures**
       *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`

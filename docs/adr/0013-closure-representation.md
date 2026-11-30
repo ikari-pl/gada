@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0013: Escaping closures are GC-allocated tagged objects; non-escaping literals stay nested subprograms"
-status: proposed
+status: accepted
 created: 2026-11-30
 deciders: [ikari]
 tags: [compiler, closures, defer, goroutines, gc, spark, ravenscar]
@@ -18,12 +18,10 @@ related:
 
 # ADR-0013: Escaping closures are GC-allocated tagged objects; non-escaping literals stay nested subprograms
 
-> **Status: proposed — owner approval pending.** Nothing here is
-> implemented. The Decision section is written in the present tense
-> because that is the house style ([[0000-record-architecture-decisions]]);
-> read it as the recommendation the owner is asked to accept, amend or
-> reject. The open questions at the end are the points where the owner's
-> call is needed.
+> **Status: accepted (2026-11-30, owner).** The owner's answers to
+> the open questions are recorded in *Owner decisions* at the end; they
+> amend decision 8 (captured controlled values are rejected, not
+> leaked). Implementation is the Phase 9 closures item.
 
 ## Context
 
@@ -332,10 +330,9 @@ Pure Goal 3 (Ada code `with`-ing a transpiled package) depends on.
   - Each escaping literal costs one GC allocation per creation plus one
     per mutated captured variable, and each call is a dispatch. Under
     a conservative collector a retained closure retains its cells.
-  - A collected cell holding a controlled value leaks that value's
-    malloc'd storage (no finalisation). It is a leak, not a dangling
-    reference, and is to be logged in `docs/imperfections.md` until
-    strings and string slices are GC-native.
+  - Until strings and string slices are GC-native, escaping literals
+    cannot capture them (compile-time rejection, logged in
+    `docs/imperfections.md`). No leak is shipped.
   - `chan func()` (and a channel of any struct holding a func) stays
     rejected until channel ring buffers are GC-visible; they are
     Ada-heap arrays today. Slices and maps of funcs are fine: their
@@ -458,3 +455,27 @@ Linux, and any SPARK proof.
 If accepted, the roadmap item decomposes into sub-items along
 question 2's order, each with its own conformance cases; that
 decomposition is a separate roadmap commit.
+
+## Owner decisions (2026-11-30)
+
+1. **Two lowerings.** Accepted, and it is the only correct shape:
+   non-escaping literals are nested subprograms, escaping ones are
+   GC-allocated closure objects.
+2. **Order of work.** Accepted: non-escaping literals and the `defer`
+   fixes first, then collector roots, then closure objects.
+3. **`package main` as a library-level package.** Accepted.
+4. **Controlled captures are rejected, not leaked, and the rejection
+   lifts itself.** The compiler has exactly one predicate,
+   "is this type GC-native?", derived from the same type-representation
+   table the emitter uses to choose a type's Ada representation. It is not a
+   separate allow-list. An escaping capture of a non-GC-native type is
+   rejected with a diagnostic naming the type and linking the
+   imperfections entry. When the string / string-slice representation
+   becomes GC-native, that table changes, the predicate becomes true,
+   and the same programs compile with no closure-side edit. The
+   conformance case that captures a `string` in an escaping literal is
+   listed in `tests/conformance/KNOWN_FAILURES` (`lang:closure_string_capture`)
+   so the ratchet forces its removal, and proves it runs correctly,
+   the moment it starts passing.
+5. **`recover()` through a helper.** Left to the `panic(any)` /
+   `recover()` item.

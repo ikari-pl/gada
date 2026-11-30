@@ -482,3 +482,83 @@ var _, keep = g(), 2`)
 		t.Errorf("package vars = %q, want %q (`var _ T` declares nothing)", got, want)
 	}
 }
+
+// TestFoldConstantExpressions: constant expressions become literals of
+// their context type; named/sized constants, non-constant expressions
+// and float literals keep their ordinary path (review finding 6, 7).
+func TestFoldConstantExpressions(t *testing.T) {
+	t.Parallel()
+	body := funcBody(t, typedFile(t, `package p
+import "time"
+const Big = 1 << 40
+func f(x int, g float64) {
+	a := Big >> 38
+	b := float64(2)
+	c := "x" + "y"
+	d := !true
+	e := time.Second * 2
+	h := x + 1
+	g += 2
+	var k byte = 1 + 2
+	l := 2.5
+	_, _, _, _, _, _, _, _ = a, b, c, d, e, h, k, l
+}`))
+	rhs := func(i int) ir.Expr { return body[i].(*ir.Assign).RHS[0] }
+	lit := func(i int) *ir.Lit {
+		l, ok := rhs(i).(*ir.Lit)
+		if !ok {
+			t.Fatalf("stmt %d: want a folded literal, got %#v", i, rhs(i))
+		}
+		return l
+	}
+	for i, want := range []ir.Lit{
+		{Kind: ir.LitInt, Value: "4"},
+		{Kind: ir.LitFloat, Value: "2.0"},
+		{Kind: ir.LitString, Value: `"xy"`},
+		{Kind: ir.LitBool, Value: "false"},
+	} {
+		if got := lit(i); *got != want {
+			t.Errorf("stmt %d: got %#v, want %#v", i, *got, want)
+		}
+	}
+	if _, ok := rhs(4).(*ir.Lit); ok {
+		t.Error("a time.Duration constant must keep its own lowering")
+	}
+	if _, ok := rhs(5).(*ir.BinOp); !ok {
+		t.Error("x + 1 is not constant")
+	}
+	if two := selfOp(t, body[6], "+").Y.(*ir.Lit); two.Kind != ir.LitFloat || two.Value != "2.0" {
+		t.Errorf("g += 2: got %#v", two)
+	}
+	if _, ok := rhs(7).(*ir.Lit); ok {
+		t.Error("a byte constant expression must keep its own lowering")
+	}
+	if l := lit(8); l.Value != "2.5" {
+		t.Errorf("a float literal keeps its spelling, got %q", l.Value)
+	}
+}
+
+// TestDeferRecordsArgTypes: the emitter evaluates a deferred call's
+// arguments at the defer statement, so their types travel in the IR.
+func TestDeferRecordsArgTypes(t *testing.T) {
+	t.Parallel()
+	body := funcBody(t, typedFile(t, `package p
+func g(a int, s string) {}
+func f(x int) {
+	defer g(x, "s")
+	defer close(make(chan int))
+}`))
+	d := body[0].(*ir.DeferStmt)
+	if len(d.ArgTypes) != 2 {
+		t.Fatalf("got %#v", d.ArgTypes)
+	}
+	if _, ok := d.ArgTypes[0].(*ir.IntType); !ok {
+		t.Errorf("arg 1: %#v", d.ArgTypes[0])
+	}
+	if _, ok := d.ArgTypes[1].(*ir.StringType); !ok {
+		t.Errorf("arg 2: %#v", d.ArgTypes[1])
+	}
+	if b := body[1].(*ir.DeferStmt); len(b.ArgTypes) != 1 {
+		t.Errorf("builtin defer: %#v", b.ArgTypes)
+	}
+}

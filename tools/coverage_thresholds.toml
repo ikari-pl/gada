@@ -286,6 +286,11 @@ file = "runtime/src/gada-std-runtime.adb"
 lines = [31]
 reason = "end Go_Max_Procs terminator — see runtime/COVERAGE.md"
 
+[[exclude]]
+file = "runtime/src/gada-core-process.adb"
+lines = [22]
+reason = "default OS_Exit arm ends the process — see runtime/COVERAGE.md"
+
 # Phase 7 wave 3 (net): Parse_IPv4's `Part < 4 and then Dot = 0` arm is
 # unreachable — the Count(S, ".") = 3 guard guarantees a dot remains
 # in the suffix for parts 1..3, so Index never returns 0 there.

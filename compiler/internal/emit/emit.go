@@ -556,6 +556,12 @@ func exprAny(x ir.Expr, pred func(ir.Expr) bool) bool {
 		return sub(x.Args...)
 	case *ir.TypeAssert:
 		return sub(x.X)
+	case *ir.ChanRecv:
+		return sub(x.Chan)
+	case *ir.MakeSlice:
+		return sub(x.Len)
+	case *ir.MakeChan:
+		return sub(x.Capacity)
 	}
 	return false
 }
@@ -2825,7 +2831,11 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	}
 	e.println(header)
 
-	decls, body := splitDecls(fn.Body)
+	// A head define reading a named result must run after the result
+	// is zeroed at the top of the body, not in the declarative part.
+	decls, body := splitDecls(fn.Body, func(a *ir.Assign) bool {
+		return mentionsAny(a.RHS, namedResultSet(fn))
+	})
 	defers := collectDefers(fn.Body)
 	gos := collectGoStmts(fn.Body)
 	usesPanic := bodyUsesPanicOrRecover(fn.Body)
@@ -3545,13 +3555,24 @@ func (e *emitter) subpHeader(fn *ir.Function) (string, string, bool) {
 // front of body and returns them separately. Any `:=` later in the
 // body falls through to emitAssign and is rejected as a Phase 1
 // limitation.
-func splitDecls(body []ir.Stmt) ([]*ir.Assign, []ir.Stmt) {
+func splitDecls(body []ir.Stmt, stop ...func(*ir.Assign) bool) ([]*ir.Assign, []ir.Stmt) {
 	var decls []*ir.Assign
 	i := 0
+outer:
 	for i < len(body) {
 		a, ok := body[i].(*ir.Assign)
 		if !ok || !a.Define {
 			break
+		}
+		// A define that reads a name it is shadowing needs its own
+		// scope (emitShadowingDefine), so it ends the run.
+		if definesShadow(a) {
+			break
+		}
+		for _, p := range stop {
+			if p(a) {
+				break outer
+			}
 		}
 		// A define forwarding a multi-value call (`x := g(f())`)
 		// needs f run as a statement first: it starts a new block.
@@ -4062,6 +4083,10 @@ func (e *emitter) emitStmtSeq(stmts []ir.Stmt) bool {
 // at the := point". The head-of-body pending queues are saved and
 // restored around the block so the block drains only its own entries.
 func (e *emitter) emitScopedDefines(stmts []ir.Stmt) {
+	if definesShadow(stmts[0].(*ir.Assign)) {
+		e.emitShadowingDefine(stmts[0].(*ir.Assign), stmts[1:])
+		return
+	}
 	// stmts[0] is always a define, even one holding a forwarded call
 	// (its temps are already in scope): splitDecls would stop at it.
 	decls, rest := splitDecls(stmts[1:])

@@ -19,7 +19,10 @@ package body Bits_Suite is
          "&, |, ^, &^ and unary ^ act on the two's-complement word");
       Register_Routine
         (T, Test_Shift_Left'Access,
-         "<< wraps out-shifted bits and saturates to 0 at the word size");
+         "<< follows Go's 64-bit int where the result fits Integer");
+      Register_Routine
+        (T, Test_Shift_Left_Overflow'Access,
+         "<< whose 64-bit result does not fit Integer raises");
       Register_Routine
         (T, Test_Shift_Right'Access,
          ">> is arithmetic and saturates to 0 / -1 at the word size");
@@ -50,13 +53,36 @@ package body Bits_Suite is
       Assert (Shift_Left (1, 4) = 16, "1 << 4");
       Assert (Shift_Left (-3, 2) = -12, "-3 << 2");
       Assert (Shift_Left (5, 0) = 5, "5 << 0");
-      Assert (Shift_Left (1, Integer'Size - 1) = Integer'First,
-              "1 << 31 wraps to the sign bit");
-      Assert (Shift_Left (3, Integer'Size - 1) = Integer'First,
-              "3 << 31 drops the out-shifted bit");
-      Assert (Shift_Left (1, Integer'Size) = 0, "1 << 32");
+      Assert (Shift_Left (1, Integer'Size - 2) = 2 ** (Integer'Size - 2),
+              "1 << 30 fits");
+      Assert (Shift_Left (-1, Integer'Size - 1) = Integer'First,
+              "-1 << 31 is MinInt32, which fits");
+      Assert (Shift_Left (0, 40) = 0, "0 << 40");
+      Assert (Shift_Left (2 ** 30, 34) = 0,
+              "2**30 << 34 wraps to 0 in Go's 64-bit word");
+      Assert (Shift_Left (-1, 64) = 0, "-1 << 64");
       Assert (Shift_Left (-1, 100) = 0, "-1 << 100");
    end Test_Shift_Left;
+
+   procedure Test_Shift_Left_Overflow
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      procedure Expect_Raise (L, N : Integer; What : String) is
+         R : Integer := 0;
+      begin
+         R := Shift_Left (L, N);
+         Assert (False, What & " did not raise (got" & R'Image & ")");
+      exception
+         when Constraint_Error => null;
+      end Expect_Raise;
+   begin
+      Expect_Raise (1, Integer'Size - 1, "1 << 31");
+      Expect_Raise (3, Integer'Size - 1, "3 << 31");
+      Expect_Raise (1, 40, "1 << 40");
+      Expect_Raise (1, 63, "1 << 63");
+      Expect_Raise (-3, 31, "-3 << 31");
+   end Test_Shift_Left_Overflow;
 
    procedure Test_Shift_Right (T : in out AUnit.Test_Cases.Test_Case'Class)
    is

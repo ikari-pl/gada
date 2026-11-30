@@ -14,6 +14,8 @@ package Bits_Suite is
 
    procedure Test_Logical (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Shift_Left (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Shift_Left_Overflow
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Shift_Right (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Negative_Count
      (T : in out AUnit.Test_Cases.Test_Case'Class);

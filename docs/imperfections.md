@@ -202,6 +202,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* either CI fails a PR whose *any* commit drops below threshold, or exclusions anchor to symbols instead of line numbers so they survive shifts.
 *Tracker:* `tools/coverage_gate.sh`; PR #45.
 
+### GADA `int` is 32 bits; Go's `int` is 64 bits
+*Where:* `compiler/internal/emit` (`typeName` maps Go `int` to Ada `Integer`, 32 bits in GNAT) and `runtime/src/gada-core-bits.*`. Every value outside −2³¹ … 2³¹−1 that a Go program computes in an `int` (a product, a sum, `1 << 31`, a hash) raises `Constraint_Error` in GADA (an unrecovered panic, exit code 1/2) where Go succeeds; nothing wraps silently. `Gada.Core.Bits.Shift_Left` computes Go's 64-bit result and raises only when that result does not fit `Integer`, so `0 << 40`, `x >> 40` and shifts whose 64-bit result wraps to a representable value match Go.
+*Why not fixed yet:* the width of `int` and the overflow semantics of every integer kind (Go wraps; Ada checks) are the open numeric-types ADR (0012, pending owner approval) of the Phase 9 numeric item.
+*What "fixed" looks like:* ADR 0012 accepted; `int` maps to a 64-bit type with Go's wrap-around semantics, and the conformance case `lang_overflow` matches `go run`.
+*Tracker:* `roadmap/09-language-completeness.md` "ADR + numeric types" item.
+
 ### Ranging over a `[]string` / `[]byte` snapshots the elements
 *Where:* `compiler/internal/emit/range.go` (`emitRangeSlice`). Go's `for i, v := range s` evaluates `s` once but reads `s[i]` from the shared backing array each iteration, so a write to a later element during the loop is seen. `[]int`-style slices (`Gada.Core.Slices`) share their backing array and behave like Go; `[]string` and `[]byte` are `Ada.Containers.Vectors`, which copy by value, so the loop's snapshot does not see element writes made during the loop.
 *Why not fixed yet:* the vector-backed slices have no shared-backing representation; giving them one is the composites item's `[]string{...}` work.

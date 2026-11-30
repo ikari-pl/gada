@@ -1,6 +1,6 @@
 # Future / post-1.0
 
-[← Phase 11](11-validation-1.0.md) · [Index](README.md)
+[← Phase 13](13-validation-1.0.md) · [Index](README.md)
 
 These items are **not** part of the 1.0 roadmap. They are recorded so
 the architecture leaves room for them and so contributors do not waste
@@ -63,7 +63,7 @@ across a partition boundary is a research item worth exploring.
 
 ## SPARK-mode coverage of stdlib
 
-Phase 9 verifies user-written Go in `-mode=spark`. Verifying the
+Phase 11 verifies user-written Go in `-mode=spark`. Verifying the
 *standard library* itself in SPARK mode is a separate, larger effort
 — it would require rewriting the stdlib implementations to respect
 SPARK's stricter rules, which may regress some pure-Ada idiomatic

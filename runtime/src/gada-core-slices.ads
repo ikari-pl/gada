@@ -24,7 +24,7 @@
 --      allocation tail stays bounded for large slices.
 --
 --    - 3-word header layout matches Go's reflect.SliceHeader so
---      the Phase 11 cross-comparison harness can count cycles per
+--      the Phase 13 cross-comparison harness can count cycles per
 --      op apples-to-apples without representational overhead.
 --
 --  Ada 2022 features in use:

@@ -1,9 +1,9 @@
-# Phase 10 — Mixed Ada/Go codebases
+# Phase 12 — Mixed Ada/Go codebases
 
-[← Phase 9](09-verification-spark.md) · [Index](README.md) · Next: [Phase 11 →](11-validation-1.0.md)
+[← Phase 11](11-verification-spark.md) · [Index](README.md) · Next: [Phase 13 →](13-validation-1.0.md)
 
 **Status:** `NOT_STARTED`
-**Prerequisites:** [Phase 5](05-stdlib-wave1.md) `DONE`
+**Prerequisites:** [Phase 10](10-stdlib-completion.md) `DONE`
 **Goal:** Make transpiled Go modules `with`-able by Ada, and Ada
 packages importable by Go. Establish the bridging metadata that maps
 Go types to Ada types and vice versa.

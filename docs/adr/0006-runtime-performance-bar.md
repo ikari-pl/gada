@@ -89,7 +89,7 @@ would have been both more correct and more efficient.
   invariant contracts. Slices: `Pre => Index in 0 .. Len(S) - 1`.
   Maps: `Post => (if Found then Lookup(M, K) = V)`. Compile to
   optimized runtime checks under `-gnata`; become SPARK-verifiable
-  predicates under `-mode=spark` (Phase 9 leverage).
+  predicates under `-mode=spark` (Phase 11 leverage).
 
 - **`Static` functions** for compile-time evaluation of pure
   utilities (hashes of constant keys, layout calculations).
@@ -238,7 +238,7 @@ load-bearing maintenance.
 a parallel Go corpus we transpile + run vs. native `gc`-built. Best
 methodology by far. Cost: full Go toolchain in the bench loop, ~5–
 10 min CI bench time, plus the comparison-harness engineering.
-Defer to Phase 11 (validation & 1.0); per-module bench in
+Defer to Phase 13 (validation & 1.0); per-module bench in
 `runtime/` is the lean Phase 2 answer.
 
 **Land the bench harness as a roadmap item *before* any Phase 2

@@ -7,7 +7,7 @@ package version
 // Version is the semantic-version core of the GADA compiler.
 //
 // Phase 0 ships 0.0.0-dev as a deliberate placeholder; the first
-// tagged release will replace it during Phase 11 cut.
+// tagged release will replace it during Phase 13 cut.
 const Version = "0.0.0-dev"
 
 // Phase is the human-readable bootstrap stage label appended to the

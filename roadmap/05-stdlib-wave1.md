@@ -3,6 +3,9 @@
 [← Phase 4](04-interfaces-reflection.md) · [Index](README.md) · Next: [Phase 6 →](06-stdlib-wave2.md)
 
 **Status:** `DONE` (opened 2026-11-25, closed 2026-11-26)
+
+**Scope note (2026-11-30).** `DONE` here means the criteria below were met — not that the listed packages are complete. Those criteria (hand-picked function lists, Ada-side AUnit suites, one example program) could not detect a partial port, and a later audit measured these packages at a fraction of their Go API, with much of the Ada code unreachable from Go source. Completion to 100% of each package's Go API, proven by its own Go tests, is [Phase 10](10-stdlib-completion.md); the compiler gaps blocking it are [Phase 9](09-language-completeness.md). The done-notes below are kept unedited as history.
+
 **Prerequisites:** [Phase 2](02-core-runtime.md) `DONE`, [Phase 4](04-interfaces-reflection.md) `DONE`
 **Goal:** Port the pure-Go foundational packages: `errors`, `strings`,
 `strconv`, `bytes`, `io`, `bufio`, `fmt`. These are mostly mechanical
@@ -33,7 +36,7 @@ CI run 45783719261 (PR #45) is green on it: every `Gada.Std.*` suite
 case OK, `Failed Assertions: 0`, and `make example: wordcount OK` with
 output matching Go byte for byte. The original adapted-corpus criterion
 (≥ 80% pass per package on Go's own tests) is not dropped — it is
-carried to [Phase 11](11-validation-1.0.md) as an explicit item.
+carried to [Phase 13](13-validation-1.0.md), and on 2026-11-30 moved on to [Phase 10](10-stdlib-completion.md) as an explicit item.
 
 ## Items
 
@@ -43,7 +46,7 @@ carried to [Phase 11](11-validation-1.0.md) as an explicit item.
       assertions; wordcount example matches Go).
       *Done when:* met by owner acceptance of the replacement; the
       original adapted Go stdlib corpus (≥ 80% pass per package) is
-      tracked in [Phase 11](11-validation-1.0.md).
+      tracked in [Phase 10](10-stdlib-completion.md).
 
 - [x] **Stdlib package: `errors`**
       *Files:* `runtime/src/gada-std-errors.{ads,adb}`, `runtime/tests/stdlib/errors_suite.{ads,adb}`

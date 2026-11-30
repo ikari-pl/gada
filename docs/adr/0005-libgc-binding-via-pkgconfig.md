@@ -114,7 +114,7 @@ implementation when *all four* of the following are demonstrably true:
 2. **Multi-threaded.** The replacement supports the goroutine-stack
    registration contract from [[0004-scheduler-libco-for-v1]] with at
    least the same correctness guarantees libgc gives us today.
-3. **Measurable parity-or-better on the Phase 11 validation suite.**
+3. **Measurable parity-or-better on the Phase 13 validation suite.**
    Equal-or-better on at least three of:
    - allocations / second (throughput),
    - p99 stop-the-world pause (ms),
@@ -127,7 +127,7 @@ implementation when *all four* of the following are demonstrably true:
    full release cycle.
 
 Until *all four* clear, libgc is the runtime GC. PRs proposing a
-custom GC without measurements clearing the Phase 11 bar are
+custom GC without measurements clearing the Phase 13 bar are
 rejected as premature optimization. ADR-0003's existing rejection
 clause ("PRs that propose to write a custom GC for v1.0 are
 rejected unless they supersede this ADR") stays in force; this ADR

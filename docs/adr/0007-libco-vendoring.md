@@ -141,7 +141,7 @@ We make six concrete choices:
     fork visibility issues, CI submodule cache) is not paid
     for at this scale.
   - **No platforms beyond amd64 + arm64 in the v1 contract.**
-    Phase 11 (real-world validation & 1.0) may widen this; until
+    Phase 13 (real-world validation & 1.0) may widen this; until
     then a PR adding e.g., riscv64 is treated as out-of-scope
     for the milestone, not refused on principle but not allowed
     to gate any roadmap item.

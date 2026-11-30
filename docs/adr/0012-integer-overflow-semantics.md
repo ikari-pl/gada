@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0012: Go integers wrap through runtime-defined operators on distinct Ada types"
-status: proposed
+status: accepted
 created: 2026-11-30
 deciders: [ikari]
 tags: [compiler, runtime, numerics, overflow, spark, semantics]
@@ -14,11 +14,11 @@ related:
 
 # ADR-0012: Go integers wrap through runtime-defined operators on distinct Ada types
 
-> **Status: proposed — owner approval pending.** The Decision section
-> is written in the present tense per the template, but nothing here is
-> implemented yet. Two points need an explicit owner call and are
-> marked **[owner]**: the width of `int`, and what `-mode=spark` does
-> with signed overflow.
+> **Status: accepted (2026-11-30, owner).** Both points that needed an
+> explicit owner call were accepted as proposed: `int`/`uint` are
+> word-sized (decision 6), and `-mode=spark` keeps the types but makes
+> signed overflow a proof obligation (decision 7). Implementation is the
+> Phase 9 numeric-types item.
 
 ## Context
 
@@ -144,14 +144,14 @@ Ravenscar/SPARK-friendly option.
    `Natural`; a negative signed count raises (Go panics), and a count
    at or past the width yields 0 or the sign fill.
 
-6. **[owner] `int` and `uint` are word-sized** (`System.Word_Size`: 64
+6. **[accepted] `int` and `uint` are word-sized** (`System.Word_Size`: 64
    bits on amd64/arm64, 32 on Cortex-M), matching Go's own rule, not
    Ada `Integer`. Runtime APIs that take `Integer`/`Natural`/`Positive`
    (slice lengths and indices, `Print`, `Hash_Integer`) keep their
    signatures; the emitter converts at the call, and the range check on
    an index conversion *is* Go's index-out-of-range panic.
 
-7. **[owner] `-mode=spark` keeps the types and swaps the signed
+7. **[accepted] `-mode=spark` keeps the types and swaps the signed
    operators for the predefined, checked ones**, so signed overflow
    becomes a proof obligation and `gnatprove` discharging it is the
    "no integer overflow" proof the README promises. A program proven

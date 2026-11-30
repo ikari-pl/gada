@@ -491,6 +491,8 @@ func (tr *translator) transStmt(s ast.Stmt) (ir.Stmt, error) {
 		return tr.transFor(s)
 	case *ast.RangeStmt:
 		return tr.transRange(s)
+	case *ast.BranchStmt:
+		return tr.transBranch(s)
 	case *ast.DeferStmt:
 		return tr.transDefer(s)
 	case *ast.GoStmt:
@@ -593,8 +595,45 @@ func (tr *translator) transRange(s *ast.RangeStmt) (*ir.RangeStmt, error) {
 		ValueName: valueName,
 		Define:    s.Tok == token.DEFINE,
 		X:         x,
+		XType:     tr.rangeXType(s.X),
 		Body:      body,
 	}, nil
+}
+
+// rangeXType resolves the Go type of a range expression for the
+// emitter's choice of iteration shape. Untyped constants (`range 10`,
+// `range "abc"`) take their default type; nil without type info or
+// for a type the IR does not model.
+func (tr *translator) rangeXType(x ast.Expr) ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	t := tr.info.TypeOf(x)
+	if t == nil {
+		return nil
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		switch {
+		case b.Kind() == types.UntypedInt, b.Kind() == types.Int:
+			return &ir.IntType{}
+		case b.Info()&types.IsString != 0:
+			return &ir.StringType{}
+		}
+	}
+	return tr.goOneToIR(t)
+}
+
+// transBranch lowers `break` and `continue` (bare: the innermost
+// loop). Labelled forms, goto and fallthrough belong to the
+// control-flow item (roadmap/09-language-completeness.md).
+func (tr *translator) transBranch(s *ast.BranchStmt) (*ir.Branch, error) {
+	if s.Tok != token.BREAK && s.Tok != token.CONTINUE {
+		return nil, fmt.Errorf("translate: %s is not supported yet (roadmap/09-language-completeness.md, control-flow item)", s.Tok)
+	}
+	if s.Label != nil {
+		return nil, fmt.Errorf("translate: labelled %s is not supported yet (roadmap/09-language-completeness.md, control-flow item)", s.Tok)
+	}
+	return &ir.Branch{Tok: s.Tok.String()}, nil
 }
 
 // transDefer handles `defer f(args)`. The Go AST's `*ast.DeferStmt`

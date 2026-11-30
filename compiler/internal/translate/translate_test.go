@@ -363,9 +363,9 @@ func f() { []int{1i} = nil }`, "literal kind"},
 		{"if cond err", `package p
 func f() { if 1i {} }`, "literal kind"},
 		{"if then err", `package p
-func f() { if true { goto L } }`, "unsupported stmt"},
+func f() { if true { goto L } }`, "goto is not supported yet"},
 		{"if else block err", `package p
-func f() { if true {} else { goto L } }`, "unsupported stmt"},
+func f() { if true {} else { goto L } }`, "goto is not supported yet"},
 		{"if nested else err", `package p
 func f() { if true {} else if 1i {} }`, "literal kind"},
 		{"for init err", `package p
@@ -375,12 +375,12 @@ func f() { for ; 1i; {} }`, "literal kind"},
 		{"for post err", `package p
 func f() { for ; ; x = 1i {} }`, "literal kind"},
 		{"for body err", `package p
-func f() { for { goto L } }`, "unsupported stmt"},
+func f() { for { goto L } }`, "goto is not supported yet"},
 		// Range-statement edge cases.
 		{"range x bad", `package p
 func f() { for k := range (1i) { _ = k } }`, "literal kind"},
 		{"range body err", `package p
-func f(m map[int]int) { for range m { goto L } }`, "unsupported stmt"},
+func f(m map[int]int) { for range m { goto L } }`, "goto is not supported yet"},
 	}
 
 	for _, tc := range cases {

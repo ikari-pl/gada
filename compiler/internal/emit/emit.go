@@ -4406,13 +4406,17 @@ func (e *emitter) emitAssign(a *ir.Assign) {
 			s := e.emitExpr(ix.X)
 			i := e.emitExpr(ix.Index)
 			v := e.emitExpr(a.RHS[0])
-			// []string uses a vector: Replace_Element (not the
-			// Slices generic's Set_Element) and the value wraps
+			// []string and []byte use a vector: Replace_Element (not
+			// the Slices generic's Set_Element); a string value wraps
 			// back into Unbounded_String.
 			if elem, ok := e.sliceElemForExpr(ix.X); ok {
-				if _, isStr := elem.(*ir.StringType); isStr {
+				switch elem.(type) {
+				case *ir.StringType:
 					e.println(pkg + ".Replace_Element (" + s + ", " + i + " + 1, " +
 						"Ada.Strings.Unbounded.To_Unbounded_String (" + v + "));")
+					return
+				case *ir.ByteType:
+					e.println(pkg + ".Replace_Element (" + s + ", " + i + " + 1, " + v + ");")
 					return
 				}
 			}
@@ -5977,6 +5981,9 @@ func parenNegative(lit string) string {
 }
 
 func (e *emitter) emitBinOp(b *ir.BinOp) string {
+	if _, isByte := b.Type.(*ir.ByteType); isByte {
+		return e.emitByteBinOp(b)
+	}
 	if fn := bitsFunc(b.Op); fn != "" {
 		// Ada's signed integers have no bitwise operators; Go's
 		// int-typed &, |, ^, &^, <<, >> lower to Gada.Core.Bits.
@@ -5999,6 +6006,33 @@ func (e *emitter) emitBinOp(b *ir.BinOp) string {
 // it if it is itself a BinOp. This re-imposes the parentheses the
 // translator stripped via *ast.ParenExpr; it is conservative but
 // always-correct for Phase 1 precedence.
+// emitByteBinOp lowers arithmetic on Go `byte` values, which are Ada
+// Characters: the operands go through Character'Pos, the operation runs
+// in Integer, and the result wraps modulo 256 back into a Character, as
+// Go's uint8 arithmetic wraps (`bs[i]++` on 255 gives 0). An untyped
+// constant operand is already an integer literal. Byte shifts are the
+// numeric-types item's (their count operand is not a byte).
+func (e *emitter) emitByteBinOp(b *ir.BinOp) string {
+	pos := func(x ir.Expr) string {
+		if l, ok := x.(*ir.Lit); ok && l.Kind == ir.LitInt {
+			return e.emitExpr(l)
+		}
+		return "Character'Pos (" + e.emitExpr(x) + ")"
+	}
+	var expr string
+	switch b.Op {
+	case "+", "-", "*", "/", "%":
+		expr = pos(b.X) + " " + translateBinOp(b.Op) + " " + pos(b.Y)
+	case "&", "|", "^", "&^":
+		e.needsCoreBits = true
+		expr = "Gada.Core.Bits." + bitsFunc(b.Op) + " (" + pos(b.X) + ", " + pos(b.Y) + ")"
+	default:
+		e.fail(fmt.Errorf("emit: byte operator %q is not supported yet (the numeric-types item, roadmap/09-language-completeness.md)", b.Op))
+		return ""
+	}
+	return "Character'Val ((" + expr + ") mod 256)"
+}
+
 func (e *emitter) emitBinOperand(x ir.Expr) string {
 	s := e.emitExpr(x)
 	if _, ok := x.(*ir.BinOp); ok {

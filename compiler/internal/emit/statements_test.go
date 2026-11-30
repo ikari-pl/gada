@@ -655,3 +655,41 @@ func main() {
 		"K : Integer := (-5);",
 		"L : Integer := 6;")
 }
+
+// TestEmitFloatAndByteCompoundAssign: an untyped integer constant in a
+// float context is spelled as an Ada real (`f += 2`), and ++/op= on a
+// []byte element writes the vector with Replace_Element and wraps
+// modulo 256 (review-tranche1, finding 7).
+func TestEmitFloatAndByteCompoundAssign(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	f := 1.5
+	f += 2
+	if f == 1 {
+		println(1)
+	}
+	bs := []byte("ab")
+	bs[0]++
+	bs[1] |= 32
+	bs[1] = bs[0] - bs[1]
+}`)
+	wantInOrder(t, out,
+		"F := F + 2.0;",
+		"if F = 1.0 then",
+		"Gada.Std.Bytes.Byte_Vectors.Replace_Element (Bs, 0 + 1, Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) + 1) mod 256));",
+		"Character'Val ((Gada.Core.Bits.Bit_Or (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1)), 32)) mod 256)",
+		"Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) - Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1))) mod 256)")
+}
+
+func TestEmitByteShiftRejected(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+func main() {
+	bs := []byte("ab")
+	bs[0] <<= 1
+}`)
+	if err == nil || !strings.Contains(err.Error(), `byte operator "<<" is not supported yet`) {
+		t.Fatalf("got %v", err)
+	}
+}

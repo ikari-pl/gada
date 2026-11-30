@@ -1703,8 +1703,9 @@ func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
 	if tr.info == nil {
 		return nil
 	}
+	lit, isLit := e.(*ast.BasicLit)
 	switch e.(type) {
-	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.CallExpr:
+	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.CallExpr, *ast.BasicLit:
 	default:
 		return nil
 	}
@@ -1715,6 +1716,16 @@ func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
 	b, ok := types.Unalias(tv.Type).(*types.Basic)
 	if !ok {
 		return nil
+	}
+	if isLit {
+		// A literal keeps its own spelling path, except an integer
+		// literal Go converts to float (`f += 2`, `f == 5`): Ada has
+		// no implicit universal_integer -> Long_Float conversion, so
+		// it is spelled `2.0`.
+		// (go/types has already converted the value to a float.)
+		if b.Info()&types.IsFloat == 0 || lit.Kind != token.INT {
+			return nil
+		}
 	}
 	switch b.Kind() {
 	case types.Int, types.UntypedInt, types.Float64, types.UntypedFloat,

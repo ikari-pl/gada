@@ -183,7 +183,7 @@ type emitter struct {
 	rangeCounter         int
 	loopCounter          int                     // file-wide numbering of emitted Go loops (Loop_N / Continue_N)
 	loopStack            []*loopFrame            // enclosing Go loops (nil: a select or type switch) for break/continue
-	selectCounter        int                     // file-wide 1..N numbering for each emitted select site; suffixes Sel_Cases_<n> / Sel_Idx_<n> / V_<n>_<i> / OK_<n>_<i> to keep nested selects from shadowing each other's locals (Ada would shadow legally, but unique names keep gprbuild diagnostics actionable).
+	selectCounter        int                     // file-wide 1..N numbering for each emitted select site; suffixes Gada_Sel_Cases_<n> / Gada_Sel_Idx_<n> / Gada_V_<n>_<i> / Gada_OK_<n>_<i> to keep nested selects from shadowing each other's locals (Ada would shadow legally, but unique names keep gprbuild diagnostics actionable).
 	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoClosuresAndDecl` (closure name) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
 	funcByName           map[string]*ir.Function // file-wide name → top-level Function decl, so a `go f(x, y)` site can resolve f's parameter names + declared types to build the matching Go_Closure_<n> record and unpack it into correctly-named locals. Populated alongside collectSliceElems.
 	structByName         map[string]*ir.StructType
@@ -5656,7 +5656,7 @@ func (e *emitter) emitChanRecvBlock(pr pendingChanRecv) {
 //   - Single Element_Type per select. All non-Default cases must
 //     reference chans of the same element type. Heterogeneous
 //     selects require type-erasure (Phase 4).
-//   - Recv-bound locals (V_<n>_<i>, OK_<n>_<i>) are heap-allocated
+//   - Recv-bound locals (Gada_V_<n>_<i>, Gada_OK_<n>_<i>) are heap-allocated
 //     via `new T'(zero)` because the runtime's Element_Ptr /
 //     Boolean_Ptr have library-level accessibility — `'Access` of
 //     stack locals would not satisfy.
@@ -5763,12 +5763,12 @@ func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
 			continue
 		}
 		if c.ValueLHS != "" {
-			e.println(fmt.Sprintf("Gada_V_%d_%d : constant %s.Element_Ptr := new %s'(%s);",
-				n, i+1, pkg, tName, zero))
+			e.println(fmt.Sprintf("%s : constant %s.Element_Ptr := new %s'(%s);",
+				selRecvV(n, i+1), pkg, tName, zero))
 		}
 		if c.OKLHS != "" {
-			e.println(fmt.Sprintf("Gada_OK_%d_%d : constant %s.Boolean_Ptr := new Boolean'(False);",
-				n, i+1, pkg))
+			e.println(fmt.Sprintf("%s : constant %s.Boolean_Ptr := new Boolean'(False);",
+				selRecvOK(n, i+1), pkg))
 		}
 	}
 	e.println(fmt.Sprintf("%s : %s.Case_Array (1 .. %d);", selCases, pkg, len(s.Cases)))
@@ -5806,6 +5806,12 @@ func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
 	e.println("end;")
 }
 
+// selRecvV and selRecvOK name the heap out-cells of receive case idx of
+// select n. The declaration, the Case_Item aggregate and the branch's
+// binding all spell the name through these, so they cannot drift apart.
+func selRecvV(n, idx int) string  { return fmt.Sprintf("Gada_V_%d_%d", n, idx) }
+func selRecvOK(n, idx int) string { return fmt.Sprintf("Gada_OK_%d_%d", n, idx) }
+
 // emitSelectCaseAssign writes one positional-by-name Case_Item
 // aggregate into Sel_Cases_<n>(idx). The five fields are always
 // present in the same order; Kind-irrelevant fields take their
@@ -5827,11 +5833,11 @@ func (e *emitter) emitSelectCaseAssign(selCases string, idx, n int, c *ir.Select
 		chExpr := e.emitExpr(c.Chan)
 		recvV := "null"
 		if c.ValueLHS != "" {
-			recvV = fmt.Sprintf("Gada_V_%d_%d", n, idx)
+			recvV = selRecvV(n, idx)
 		}
 		recvOK := "null"
 		if c.OKLHS != "" {
-			recvOK = fmt.Sprintf("Gada_OK_%d_%d", n, idx)
+			recvOK = selRecvOK(n, idx)
 		}
 		e.println(prefix + "Kind             => " + pkg + ".Recv_Op,")
 		e.println("                Chan             => " + chExpr + ",")
@@ -5851,8 +5857,8 @@ func (e *emitter) emitSelectCaseAssign(selCases string, idx, n int, c *ir.Select
 
 // emitSelectCaseBody writes the per-branch statements that run
 // when Sel_Idx_<n> matches `idx`. Recv cases with bindings wrap
-// the user body in a `declare V : T := V_<n>_<idx>.all; Ok :
-// Boolean := OK_<n>_<idx>.all; begin … end;` block so the user's
+// the user body in a `declare V : T := Gada_V_<n>_<idx>.all; Ok :
+// Boolean := Gada_OK_<n>_<idx>.all; begin … end;` block so the user's
 // `v` / `ok` names are visible only inside their case branch (Ada
 // `case` statements forbid declarations directly under `when N =>`,
 // they need a declare scope).
@@ -5868,12 +5874,10 @@ func (e *emitter) emitSelectCaseBody(c *ir.SelectCase, n, idx int, tName string)
 		e.println("declare")
 		e.indent++
 		if c.ValueLHS != "" {
-			e.println(adaIdent(c.ValueLHS) + " : " + tName + " := V_" +
-				fmt.Sprint(n) + "_" + fmt.Sprint(idx) + ".all;")
+			e.println(adaIdent(c.ValueLHS) + " : " + tName + " := " + selRecvV(n, idx) + ".all;")
 		}
 		if c.OKLHS != "" {
-			e.println(adaIdent(c.OKLHS) + " : Boolean := OK_" +
-				fmt.Sprint(n) + "_" + fmt.Sprint(idx) + ".all;")
+			e.println(adaIdent(c.OKLHS) + " : Boolean := " + selRecvOK(n, idx) + ".all;")
 		}
 		e.indent--
 		e.println("begin")

@@ -41,6 +41,7 @@ func goToAda(t *testing.T, src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	checkHiddenNames(t, "main.adb", files["main.adb"])
 	return files["main.adb"], nil
 }
 

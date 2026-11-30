@@ -72,14 +72,14 @@ package body P is
          case Gada_Sel_Idx_1 is
             when 1 =>
                declare
-                  V : Integer := V_1_1.all;
+                  V : Integer := Gada_V_1_1.all;
                begin
                   Channels_Of_Integer.Send (C2, V);
                end;
             when 2 =>
                declare
-                  V : Integer := V_1_2.all;
-                  Ok : Boolean := OK_1_2.all;
+                  V : Integer := Gada_V_1_2.all;
+                  Ok : Boolean := Gada_OK_1_2.all;
                begin
                   if Ok then
                      Channels_Of_Integer.Send (C2, V);
@@ -87,7 +87,7 @@ package body P is
                end;
             when 3 =>
                declare
-                  Ok : Boolean := OK_1_3.all;
+                  Ok : Boolean := Gada_OK_1_3.all;
                begin
                   if Ok then
                      Channels_Of_Integer.Send (C2, 0);

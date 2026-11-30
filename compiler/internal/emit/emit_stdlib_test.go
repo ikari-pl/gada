@@ -23,6 +23,7 @@ func emitMain(t *testing.T, imports []string, body ...ir.Stmt) string {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
+	checkHiddenNames(t, "x.adb", buf.String())
 	return flattenSpaces(buf.String())
 }
 
@@ -1693,6 +1694,7 @@ func emitMainPkg(t *testing.T, imports []string, body ...ir.Stmt) string {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
+	checkHiddenNames(t, "x.adb", buf.String())
 	return flattenSpaces(buf.String())
 }
 

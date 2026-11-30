@@ -122,6 +122,7 @@ func TestCorpus(t *testing.T) {
 				t.Fatalf("emit: %v", err)
 			}
 			got := buf.Bytes()
+			checkHiddenNames(t, name, string(got))
 
 			adbPath := filepath.Join("testdata", name+".golden.adb")
 			if *updateGolden {

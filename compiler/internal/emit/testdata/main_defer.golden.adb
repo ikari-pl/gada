@@ -3,22 +3,23 @@ with Gada.Core.Defer;
 with Gada.Core.Process;
 
 procedure Main is
-
-   Gada_Defer_Armed_1 : Boolean := False;
-   procedure Gada_Defer_Closure_1 is
-   begin
-      if Gada_Defer_Armed_1 then
-         Print ("end");
-         New_Line;
-      end if;
-   end Gada_Defer_Closure_1;
-   Gada_Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
-         Gada_Defer_Closure_1'Unrestricted_Access);
-
 begin
-   Gada_Defer_Armed_1 := True;
-   Print ("hello");
-   New_Line;
+   declare
+      Gada_Defer_Armed_1 : Boolean := False;
+      procedure Gada_Defer_Closure_1 is
+      begin
+         if Gada_Defer_Armed_1 then
+            Print ("end");
+            New_Line;
+         end if;
+      end Gada_Defer_Closure_1;
+      Gada_Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
+            Gada_Defer_Closure_1'Unrestricted_Access);
+   begin
+      Gada_Defer_Armed_1 := True;
+      Print ("hello");
+      New_Line;
+   end;
 exception
    when E : others =>
       Gada.Core.Process.Unhandled (E);

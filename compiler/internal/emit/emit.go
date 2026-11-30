@@ -1781,8 +1781,14 @@ func (e *emitter) gatherMain() mainLayout {
 	// the process at once, skipping Main's own finalization — so main's
 	// Defer_Blocks must live in the inner block too, where they run
 	// before the exit call.
-	l.defersInsideWrapper = len(l.defers) > 0 &&
-		(l.usesPanic || e.needsProcessExit())
+	// Every Go main now carries the outer exception handler
+	// (needsMainHandler), and that handler ends the process
+	// (Unhandled / Unhandled_Panic exit 2) before Main's own
+	// declarative part is finalised — so main's Defer_Blocks must
+	// always live in the inner block, where an escaping panic or
+	// runtime error finalises them (Go runs main's defers before the
+	// crash report) before the handler matches.
+	l.defersInsideWrapper = len(l.defers) > 0 && e.needsMainHandler()
 	return l
 }
 
@@ -2198,10 +2204,19 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			}
 			e.indent--
 		} else if e.needsCorePanic {
-			// An unrecovered panic from a callee: "panic: <v>".
+			// A panic from a callee: "panic: <v>" unless one of main's
+			// deferred calls recovered it while its Defer_Block was
+			// finalised, in which case main returns normally (Go exit 0).
 			e.println("when E : Panic_Of_Integer.Panicking =>")
 			e.indent++
+			e.println("if Panic_Of_Integer.Is_Panicking then")
+			e.indent++
 			e.println("Gada.Core.Process.Unhandled_Panic (E);")
+			e.indent--
+			e.println("end if;")
+			if e.needsProcessExit() {
+				e.println("Gada.Core.Process.Exit_Main;")
+			}
 			e.indent--
 		}
 		// Anything else escaping main (an unrecovered panic from a

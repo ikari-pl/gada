@@ -760,3 +760,44 @@ func main() {
 		"Gada.Core.Process.Unhandled (E);",
 		"end Main;")
 }
+
+// TestMainDefersFinaliseBeforeCrashHandler: main's Defer_Blocks live in
+// the inner block, so an escaping panic or runtime error runs them
+// before Main's handler ends the process; a callee panic that main's
+// deferred call recovered (Is_Panicking False) returns normally and,
+// for a program owning runtime tasks, still ends through Exit_Main.
+func TestMainDefersFinaliseBeforeCrashHandler(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "time"
+func rescue() {
+	if recover() != 0 {
+		println("recovered")
+	}
+}
+func work() {
+	panic(7)
+}
+func main() {
+	defer rescue()
+	time.Sleep(time.Millisecond)
+	work()
+}`)
+	wantInOrder(t, out,
+		"procedure Main is",
+		"begin",
+		"declare",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"begin",
+		"end;",
+		"Gada.Core.Process.Exit_Main;",
+		"exception",
+		"when E : Panic_Of_Integer.Panicking =>",
+		"if Panic_Of_Integer.Is_Panicking then",
+		"Gada.Core.Process.Unhandled_Panic (E);",
+		"end if;",
+		"Gada.Core.Process.Exit_Main;",
+		"when E : others =>",
+		"Gada.Core.Process.Unhandled (E);",
+		"end Main;")
+}

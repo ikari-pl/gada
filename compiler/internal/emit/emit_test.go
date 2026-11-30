@@ -319,13 +319,14 @@ func TestErrorCases(t *testing.T) {
 			wantErr: "unknown literal kind",
 		},
 		{
-			name: ":= after non-define",
+			name: ":= in a non-trivial for post",
 			pkg: wrapMain(funcMain(
-				&ir.Assign{Define: false,
-					LHS: []ir.Expr{idn("x")}, RHS: []ir.Expr{litInt("0")}},
-				&ir.Assign{Define: true,
-					LHS: []ir.Expr{idn("y")}, RHS: []ir.Expr{litInt("1")}})),
-			wantErr: ":= outside head of function body",
+				&ir.For{
+					Init: &ir.Assign{Define: true, LHS: []ir.Expr{idn("i")}, RHS: []ir.Expr{litInt("0")}},
+					Cond: &ir.BinOp{Op: "<", X: idn("i"), Y: litInt("3")},
+					Post: &ir.Assign{Define: true, LHS: []ir.Expr{idn("j")}, RHS: []ir.Expr{litInt("1")}},
+				})),
+			wantErr: "only trivial integer for-loops",
 		},
 		{
 			name: "multi-value plain assign",
@@ -354,9 +355,9 @@ func TestErrorCases(t *testing.T) {
 			name: "unsupported binary op",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{
-					&ir.BinOp{Op: "<<", X: idn("x"), Y: idn("y")},
+					&ir.BinOp{Op: "@", X: idn("x"), Y: idn("y")},
 				}})),
-			wantErr: `unsupported binary op "<<"`,
+			wantErr: `unsupported binary op "@"`,
 		},
 		{
 			name: "unsupported unary op",
@@ -644,7 +645,7 @@ func TestBinaryOpTranslation(t *testing.T) {
 		{"<", "A < B"}, {">", "A > B"}, {"<=", "A <= B"}, {">=", "A >= B"},
 		{"==", "A = B"}, {"!=", "A /= B"},
 		{"&&", "A and B"}, {"||", "A or B"},
-		{"%", "A mod B"},
+		{"%", "A rem B"},
 	}
 	for _, tc := range cases {
 		tc := tc

@@ -1406,3 +1406,44 @@ func TestFileAliasesRoundTrip(t *testing.T) {
 		t.Fatalf("unaliased file must not encode an aliases key: %s", plain)
 	}
 }
+
+// TestRoundTripStatementTypes covers the type annotations the
+// statements item added: Assign.Types (with null entries), BinOp.Type
+// and If.Init.
+func TestRoundTripStatementTypes(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{Name: "main", Files: []*File{{
+		Name: "main.go",
+		Decls: []Decl{&Function{Name: "main", Body: []Stmt{
+			&Assign{
+				LHS:    []Expr{&Ident{Name: "_"}, &Ident{Name: "s"}},
+				Define: true,
+				RHS: []Expr{&BinOp{Op: "+", X: &Ident{Name: "a"}, Y: &Ident{Name: "b"},
+					Type: &StringType{}}},
+				Types: []Type{nil, &StringType{}},
+			},
+			&If{
+				Init: &Assign{LHS: []Expr{&Ident{Name: "x"}}, Define: true,
+					RHS: []Expr{&Lit{Kind: LitInt, Value: "1"}}},
+				Cond: &Ident{Name: "ok"},
+			},
+		}}},
+	}}}
+	roundTrip(t, pkg)
+}
+
+func TestStatementTypesMalformed(t *testing.T) {
+	t.Parallel()
+	var a Assign
+	if err := json.Unmarshal([]byte(`{"kind":"Assign","lhs":[],"rhs":[],"types":[{"kind":"Bogus"}]}`), &a); err == nil {
+		t.Error("Assign with a bad type entry must not decode")
+	}
+	var b BinOp
+	if err := json.Unmarshal([]byte(`{"kind":"BinOp","op":"+","type":{"kind":"Bogus"}}`), &b); err == nil {
+		t.Error("BinOp with a bad type must not decode")
+	}
+	var s If
+	if err := json.Unmarshal([]byte(`{"kind":"If","init":{"kind":"Bogus"}}`), &s); err == nil {
+		t.Error("If with a bad init must not decode")
+	}
+}

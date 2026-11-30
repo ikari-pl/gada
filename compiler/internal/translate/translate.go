@@ -420,6 +420,8 @@ func (tr *translator) transStmt(s ast.Stmt) (ir.Stmt, error) {
 	switch s := s.(type) {
 	case *ast.AssignStmt:
 		return tr.transAssign(s)
+	case *ast.IncDecStmt:
+		return tr.transIncDec(s)
 	case *ast.IfStmt:
 		return tr.transIf(s)
 	case *ast.ForStmt:
@@ -734,7 +736,139 @@ func identNameOrBlank(e ast.Expr) (string, error) {
 	return id.Name, nil
 }
 
+// compoundOps maps each of Go's eleven `op=` assignment tokens to the
+// binary operator it applies.
+var compoundOps = map[token.Token]string{
+	token.ADD_ASSIGN:     "+",
+	token.SUB_ASSIGN:     "-",
+	token.MUL_ASSIGN:     "*",
+	token.QUO_ASSIGN:     "/",
+	token.REM_ASSIGN:     "%",
+	token.AND_ASSIGN:     "&",
+	token.OR_ASSIGN:      "|",
+	token.XOR_ASSIGN:     "^",
+	token.SHL_ASSIGN:     "<<",
+	token.SHR_ASSIGN:     ">>",
+	token.AND_NOT_ASSIGN: "&^",
+}
+
+// transIncDec lowers `x++` / `x--` to the plain assignment
+// `x = x + 1` / `x = x - 1`. The operand is translated twice so the
+// LHS and the RHS operand are distinct IR nodes. Go evaluates the
+// operand's index/selector sub-expressions once; re-evaluating them is
+// only observable when they have side effects (`a[f()]++`), which the
+// translator rejects rather than silently double-calling.
+func (tr *translator) transIncDec(s *ast.IncDecStmt) (*ir.Assign, error) {
+	op := "+"
+	if s.Tok == token.DEC {
+		op = "-"
+	}
+	one := &ir.Lit{Kind: ir.LitInt, Value: "1"}
+	if tr.isFloat(s.X) {
+		one = &ir.Lit{Kind: ir.LitFloat, Value: "1.0"}
+	}
+	return tr.selfOpAssign(s.X, op, one)
+}
+
+// selfOpAssign builds `lhs = lhs op rhs` for `x++` and `x op= y`.
+func (tr *translator) selfOpAssign(x ast.Expr, op string, rhs ir.Expr) (*ir.Assign, error) {
+	if hasCall(x) {
+		return nil, fmt.Errorf("translate: %s-assignment to an operand containing a call is not supported (the operand would be evaluated twice)", op)
+	}
+	lhs, err := tr.transExpr(x)
+	if err != nil {
+		return nil, err
+	}
+	operand, err := tr.transExpr(x)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.Assign{
+		LHS: []ir.Expr{lhs},
+		RHS: []ir.Expr{&ir.BinOp{Op: op, X: operand, Y: rhs, Type: tr.typeOf(x)}},
+	}, nil
+}
+
+// typeOf is the IR type *types.Info gives e (nil without info or for
+// a type the IR does not model).
+func (tr *translator) typeOf(e ast.Expr) ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil {
+		return nil
+	}
+	return tr.goOneToIR(t)
+}
+
+// defineTypes resolves, for a `:=` LHS, the Go type of each name the
+// statement declares (nil for `_` and for re-assigned names).
+func (tr *translator) defineTypes(lhs []ast.Expr) []ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	out := make([]ir.Type, len(lhs))
+	found := false
+	for i, l := range lhs {
+		id, ok := l.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		if obj := tr.info.Defs[id]; obj != nil {
+			out[i] = tr.goOneToIR(obj.Type())
+			found = found || out[i] != nil
+		}
+	}
+	if !found {
+		return nil
+	}
+	return out
+}
+
+// isBlank reports whether e is the blank identifier `_`.
+func isBlank(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "_"
+}
+
+// hasCall reports whether e contains a call expression anywhere.
+func hasCall(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if _, ok := n.(*ast.CallExpr); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// isFloat reports whether *types.Info types e as a floating-point
+// value (false without info).
+func (tr *translator) isFloat(e ast.Expr) bool {
+	if tr.info == nil {
+		return false
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsFloat != 0
+}
+
 func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
+	if op, ok := compoundOps[s.Tok]; ok {
+		if len(s.Lhs) != 1 || len(s.Rhs) != 1 {
+			return nil, fmt.Errorf("translate: %s needs exactly one operand on each side", s.Tok)
+		}
+		rhs, err := tr.transExpr(s.Rhs[0])
+		if err != nil {
+			return nil, err
+		}
+		return tr.selfOpAssign(s.Lhs[0], op, rhs)
+	}
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		return nil, fmt.Errorf("translate: unsupported assign token %s", s.Tok)
 	}
@@ -760,12 +894,27 @@ func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
 			r.CommaOK = true
 		}
 	}
-	return &ir.Assign{LHS: lhs, Define: s.Tok == token.DEFINE, RHS: rhs}, nil
+	a := &ir.Assign{LHS: lhs, Define: s.Tok == token.DEFINE, RHS: rhs}
+	if a.Define {
+		a.Types = tr.defineTypes(s.Lhs)
+	} else if len(s.Lhs) == 1 && len(s.Rhs) == 1 && isBlank(s.Lhs[0]) {
+		// `_ = expr`: the emitter declares a throw-away object of the
+		// value's type to evaluate expr.
+		if t := tr.typeOf(s.Rhs[0]); t != nil {
+			a.Types = []ir.Type{t}
+		}
+	}
+	return a, nil
 }
 
 func (tr *translator) transIf(s *ast.IfStmt) (*ir.If, error) {
+	var init ir.Stmt
 	if s.Init != nil {
-		return nil, fmt.Errorf("translate: if-with-init not supported in Phase 1")
+		var err error
+		init, err = tr.transStmt(s.Init)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cond, err := tr.transExpr(s.Cond)
 	if err != nil {
@@ -794,7 +943,7 @@ func (tr *translator) transIf(s *ast.IfStmt) (*ir.If, error) {
 	default:
 		return nil, fmt.Errorf("translate: unsupported else %T", e)
 	}
-	return &ir.If{Cond: cond, Then: then, Else: els}, nil
+	return &ir.If{Init: init, Cond: cond, Then: then, Else: els}, nil
 }
 
 func (tr *translator) transFor(s *ast.ForStmt) (*ir.For, error) {
@@ -1397,7 +1546,7 @@ func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y}, nil
+	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}, nil
 }
 
 // transUnary returns *ir.ChanRecv for the channel-receive form

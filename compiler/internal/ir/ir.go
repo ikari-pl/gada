@@ -116,6 +116,14 @@ type Assign struct {
 	LHS    []Expr
 	Define bool
 	RHS    []Expr
+	// Types is parallel to LHS for a define: the Go type of each newly
+	// declared name, resolved from *types.Info (nil entries for `_`,
+	// for names the define re-assigns, and when translating without
+	// info). The emitter falls back on it when it cannot type a `:=`
+	// target from the RHS shape alone. For the plain `_ = expr` it
+	// holds expr's type (the emitter evaluates expr into a throw-away
+	// object of that type).
+	Types []Type
 }
 
 func (*Assign) irStmt()          {}
@@ -124,6 +132,9 @@ func (*Assign) NodeKind() string { return "Assign" }
 // If is a Go `if`/`else` chain. `else if` is represented by Else
 // containing a single nested If.
 type If struct {
+	// Init is the optional simple statement of `if init; cond {…}`
+	// (nil when absent); names it declares scope over the whole chain.
+	Init Stmt
 	Cond Expr
 	Then []Stmt
 	Else []Stmt
@@ -236,6 +247,10 @@ type BinOp struct {
 	Op string
 	X  Expr
 	Y  Expr
+	// Type is the operation's Go result type when *types.Info resolved
+	// it (nil otherwise); the emitter needs it where the Ada operator
+	// differs by operand type (string `+` is Ada `&`).
+	Type Type
 }
 
 func (*BinOp) irExpr()          {}
@@ -1069,6 +1084,27 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 
 // unmarshalStmtList preserves the nil-vs-empty distinction so
 // round-trips remain reflect.DeepEqual-stable.
+// unmarshalNullableTypes decodes a type list whose entries may be JSON
+// null (an unknown or not-applicable type).
+func unmarshalNullableTypes(raws []json.RawMessage) ([]Type, error) {
+	if raws == nil {
+		return nil, nil
+	}
+	out := make([]Type, 0, len(raws))
+	for _, r := range raws {
+		if string(r) == "null" {
+			out = append(out, nil)
+			continue
+		}
+		t, err := unmarshalType(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func unmarshalStmtList(raws []json.RawMessage) ([]Stmt, error) {
 	if raws == nil {
 		return nil, nil
@@ -1280,7 +1316,8 @@ func (a *Assign) MarshalJSON() ([]byte, error) {
 		LHS    []Expr `json:"lhs"`
 		Define bool   `json:"define"`
 		RHS    []Expr `json:"rhs"`
-	}{"Assign", a.LHS, a.Define, a.RHS})
+		Types  []Type `json:"types,omitempty"`
+	}{"Assign", a.LHS, a.Define, a.RHS, a.Types})
 }
 
 func (a *Assign) UnmarshalJSON(b []byte) error {
@@ -1288,11 +1325,17 @@ func (a *Assign) UnmarshalJSON(b []byte) error {
 		LHS    []json.RawMessage `json:"lhs"`
 		Define bool              `json:"define"`
 		RHS    []json.RawMessage `json:"rhs"`
+		Types  []json.RawMessage `json:"types"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	a.Define = aux.Define
+	types, err := unmarshalNullableTypes(aux.Types)
+	if err != nil {
+		return err
+	}
+	a.Types = types
 	lhs, err := unmarshalExprList(aux.LHS)
 	if err != nil {
 		return err
@@ -1312,11 +1355,13 @@ func (s *If) MarshalJSON() ([]byte, error) {
 		Cond Expr   `json:"cond"`
 		Then []Stmt `json:"then"`
 		Else []Stmt `json:"else"`
-	}{"If", s.Cond, s.Then, s.Else})
+		Init Stmt   `json:"init,omitempty"`
+	}{"If", s.Cond, s.Then, s.Else, s.Init})
 }
 
 func (s *If) UnmarshalJSON(b []byte) error {
 	var aux struct {
+		Init json.RawMessage   `json:"init"`
 		Cond json.RawMessage   `json:"cond"`
 		Then []json.RawMessage `json:"then"`
 		Else []json.RawMessage `json:"else"`
@@ -1324,6 +1369,11 @@ func (s *If) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	init, err := unmarshalOptionalStmt(aux.Init)
+	if err != nil {
+		return err
+	}
+	s.Init = init
 	cond, err := unmarshalOptionalExpr(aux.Cond)
 	if err != nil {
 		return err
@@ -1514,19 +1564,28 @@ func (e *BinOp) MarshalJSON() ([]byte, error) {
 		Op   string `json:"op"`
 		X    Expr   `json:"x"`
 		Y    Expr   `json:"y"`
-	}{"BinOp", e.Op, e.X, e.Y})
+		Type Type   `json:"type,omitempty"`
+	}{"BinOp", e.Op, e.X, e.Y, e.Type})
 }
 
 func (e *BinOp) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Op string          `json:"op"`
-		X  json.RawMessage `json:"x"`
-		Y  json.RawMessage `json:"y"`
+		Op   string          `json:"op"`
+		X    json.RawMessage `json:"x"`
+		Y    json.RawMessage `json:"y"`
+		Type json.RawMessage `json:"type"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	e.Op = aux.Op
+	if len(aux.Type) > 0 {
+		t, err := unmarshalType(aux.Type)
+		if err != nil {
+			return err
+		}
+		e.Type = t
+	}
 	x, err := unmarshalOptionalExpr(aux.X)
 	if err != nil {
 		return err

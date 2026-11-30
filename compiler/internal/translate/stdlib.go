@@ -233,6 +233,11 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		if _, isByte := tr.goOneToIR(t.Elem()).(*ir.ByteType); isByte {
 			return &ir.SliceType{Elem: &ir.ByteType{}}
 		}
+	case *types.Map:
+		k, v := tr.goOneToIR(t.Key()), tr.goOneToIR(t.Elem())
+		if k != nil && v != nil {
+			return &ir.MapType{Key: k, Value: v}
+		}
 	case *types.Interface:
 		if t.NumMethods() == 1 && t.Method(0).Name() == "Error" {
 			return &ir.ErrorType{}

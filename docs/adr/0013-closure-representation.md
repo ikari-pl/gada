@@ -279,9 +279,11 @@ Pure Goal 3 (Ada code `with`-ing a transpiled package) depends on.
    escaping closures ship: scheduler workers register with the
    collector, cothread stacks are collector-scanned, and a spawned
    goroutine's pending `Thunk_Ref` lives in scanned storage. Cell and
-   closure access types carry `pragma No_Heap_Finalization`, so a
-   captured controlled value (today's `Unbounded_String` locals,
-   vector-backed `[]string`) is never finalised by the collector.
+   closure access types carry `pragma No_Heap_Finalization`. An
+   escaping literal that would capture a variable whose type is not
+   GC-native (today's `Unbounded_String` strings, vector-backed
+   `[]string`) is **rejected at compile time** rather than leaked; see
+   *Owner decisions*, 4.
 
 9. **`package main` is emitted as a library-level package** with a
    one-line main procedure, so that literal types and their bodies are

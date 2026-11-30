@@ -619,6 +619,92 @@ covered by Http_Suite, not excluded.
 
 ---
 
+### `runtime/src/gada-std-hash-crc32.adb` / `gada-std-hash-crc64.adb` (Phase 8 wave 4, item 1)
+
+25 in each — `end Make_Table;` terminators: lcov 2.4 leaves hit-count 0
+on the block terminator because `Make_Table` returns via `return Tab;`
+on its own line; every contained line (both polynomial-bit arms of the
+table build) is hit by Std_Hash_Suite. Same misattribution class as the
+gada-std-time.adb / gada-std-http.adb entries. Everything else in the
+four hash ports — Make_Table, Update, Checksum(_IEEE), the FNV
+constructors/Write (both FNV-1 and FNV-1a arms)/Sum/Sum32/Sum64/Reset/
+Size, and Adler32 incl. the NMAX batching loop — is covered by
+Std_Hash_Suite with Go-1.27-pinned vectors, not excluded.
+
+---
+
+### `runtime/src/gada-std-crypto-sha256.adb` / `-sha512.adb` / `-sha1.adb` / `-md5.adb` (Phase 8 wave 4, item 2)
+
+66 / 98 / 49 / 72 respectively — the `end Transform;` terminators: lcov
+2.4 leaves hit-count 0 on a procedure's block terminator when the
+procedure has no return statement; every contained line (word load,
+schedule, all round arms, the state adds) is hit by
+Std_Crypto_Hash_Suite, which hashes inputs from 0 to 1000 bytes through
+both the one-shot and split-Write paths for all four algorithms. Same
+misattribution class as the `end Make_Table;` entries above. Everything
+else in the four crypto ports — Transform, Append_Byte (incl. the
+block-full arm), New_K, Write, Sum (incl. the padding while-loop and
+the SHA-512 zero high length half), Reset, Size, Block_Size, and the
+one-shot Sum256/Sum512/Sum — is covered, not excluded.
+
+---
+
+### `runtime/src/gada-std-crypto-hmac.adb` (Phase 8 wave 4, item 3)
+
+98 / 110 / 122 / 134 — the `end;` terminators of the four Sum case
+arms: lcov 2.4 leaves hit-count 0 on a block terminator when the
+block returns via `return ...;` on its own line; every contained line
+(pad writes, inner/outer digest writes, final Sum) is hit by
+Std_Crypto_Hmac_Suite, which MACs all four algorithms over all 14
+RFC 2202/4231 vectors plus the split-Write and Reset paths. Same
+misattribution class as the `end Transform;` entries above.
+Everything else in the Hmac port — Pad_Key (incl. the longer-than-
+block key-hash arm and the zero-pad loop), Xor_Pad, New_K, Write,
+Sum, Reset, Size, Block_Size, Equal (incl. the length-mismatch arm)
+— is covered, not excluded.
+
+---
+
+### `runtime/src/gada-std-crypto-aes.adb` / `gada-std-crypto-cipher.adb` (Phase 8 wave 4, item 4)
+
+aes.adb 150 / 161 / 205 / 216 / 295 and cipher.adb 24 / 203 / 212 /
+235 / 253 — `end X;` terminators of functions that return on their
+own line (lcov 2.4 no-return-block misattribution), plus cipher.adb
+165, the continuation line of XOR_Key_Stream's multi-line append
+statement (the statement executes — the CTR KAT passes). Same class
+as the `end Transform;` / `end Make_Table;` entries above.
+Everything else in the two ports — Expand/Sub_Word (incl. the
+SubWord+RotWord+Rcon arm), the full round function both directions,
+Encrypt/Decrypt incl. their length-check raises, CBC encrypter and
+decrypter chains, CTR keystream incl. inc32 and leftover handling,
+GCM Seal/Open incl. GF128_Mul, GHASH (AAD, ciphertext, length block),
+tag compare and all three Open error raises, IV/block-size checks —
+is covered by Std_Crypto_Aes_Suite, not excluded.
+
+cipher.adb 270-274 (Phase 8 item 7) — the `when others` handler of the
+New_GCM *out-procedure overload* (the Go `gcm, err := cipher.NewGCM(b)`
+shape). The wrapped function New_GCM cannot raise for a Block that
+already passed aes.New_Cipher's key expansion, so the handler is
+defensive-only and unreachable in CI. The success path and the
+Open-procedure error half are covered by
+Std_Crypto_Aes_Suite.Test_Out_Call_Forms.
+
+---
+
+### `runtime/src/gada-std-encoding-base64.adb` / `-hex.adb` / `-binary.adb` (Phase 8 wave 4, item 5)
+
+base64.adb 72 and hex.adb 34 — `end` terminators of functions that
+return on their own line (lcov 2.4 no-return-block misattribution).
+Everything else in the three encoding ports — base64 Encode/Decode
+incl. all four alphabets/padding modes and every raise (illegal char,
+illegal/misplaced padding, bad padded length, raw length mod 4 = 1),
+hex encode/decode incl. uppercase digits and both raises, binary
+fixed-width both endians, Append_* buffer forms, uvarint/varint
+incl. empty/overflow/truncated/short-buffer arms — is covered by
+Std_Encoding_Suite, not excluded.
+
+---
+
 ### Adding a new exception
 
 1. Confirm the line is **genuinely** untestable in CI (not just

@@ -94,6 +94,22 @@ type TypeDecl struct {
 func (*TypeDecl) irDecl()          {}
 func (*TypeDecl) NodeKind() string { return "TypeDecl" }
 
+// VarDecl is one package-level `var` name. Type is the variable's Go
+// type (from *types.Info); Value is its initialiser, nil for the zero
+// value. `var a, b = 1, 2` yields one VarDecl per name. Package-level
+// constants have no IR node: the translator inlines each use as a
+// literal of the constant's value.
+type VarDecl struct {
+	Name  string
+	Type  Type
+	Value Expr
+}
+
+func (*VarDecl) irDecl() {}
+
+// NodeKind implements Node.
+func (*VarDecl) NodeKind() string { return "VarDecl" }
+
 // Param is one parameter or named result.
 //
 // Phase 1 keeps it minimal: a name (possibly empty for unnamed
@@ -804,6 +820,12 @@ func unmarshalDecl(raw json.RawMessage) (Decl, error) {
 		return &n, nil
 	case "TypeDecl":
 		var n TypeDecl
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
+	case "VarDecl":
+		var n VarDecl
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, err
 		}
@@ -1890,6 +1912,43 @@ func (d *TypeDecl) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	d.Underlying = u
+	return nil
+}
+
+// MarshalJSON encodes a VarDecl with its "VarDecl" kind tag.
+func (d *VarDecl) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind  string `json:"kind"`
+		Name  string `json:"name"`
+		Type  Type   `json:"type"`
+		Value Expr   `json:"value,omitempty"`
+	}{"VarDecl", d.Name, d.Type, d.Value})
+}
+
+// UnmarshalJSON decodes a VarDecl; the type is required.
+func (d *VarDecl) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Name  string          `json:"name"`
+		Type  json.RawMessage `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	d.Name = aux.Name
+	if len(aux.Type) == 0 || string(aux.Type) == "null" {
+		return fmt.Errorf("ir: VarDecl %q missing type", aux.Name)
+	}
+	t, err := unmarshalType(aux.Type)
+	if err != nil {
+		return err
+	}
+	d.Type = t
+	v, err := unmarshalOptionalExpr(aux.Value)
+	if err != nil {
+		return err
+	}
+	d.Value = v
 	return nil
 }
 

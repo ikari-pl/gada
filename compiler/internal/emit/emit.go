@@ -175,6 +175,10 @@ type emitter struct {
 	selectorElems        map[string]ir.Type
 	selectorElemOrder    []string
 	localTypes           map[string]ir.Type
+	globals              []*ir.VarDecl      // package-level vars, in source order
+	globalTypes          map[string]ir.Type // package-level var name → type; seeds localTypes per subprogram
+	globalUnbounded      map[string]bool    // package-level string vars (Unbounded_String); seeds unboundedStrings
+	globalInits          []*ir.VarDecl      // package-level vars whose initialiser calls a function: assigned at program start
 	rangeCounter         int
 	selectCounter        int                     // file-wide 1..N numbering for each emitted select site; suffixes Sel_Cases_<n> / Sel_Idx_<n> / V_<n>_<i> / OK_<n>_<i> to keep nested selects from shadowing each other's locals (Ada would shadow legally, but unique names keep gprbuild diagnostics actionable).
 	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoClosuresAndDecl` (closure name) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
@@ -273,6 +277,8 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		stdlibImports:       map[string]string{},
 		deferredDecls:       map[string]bool{},
 		unboundedStrings:    map[string]bool{},
+		globalTypes:         map[string]ir.Type{},
+		globalUnbounded:     map[string]bool{},
 		jsonStructOrder:     []string{},
 		jsonStructSeen:      map[string]bool{},
 	}
@@ -370,6 +376,10 @@ func (e *emitter) collectSliceElems() {
 	// here so run() can emit the with-clause before the body.
 	e.needsIfaceReg = len(satisfiedPairs(e.file.Decls)) > 0
 	for _, d := range e.file.Decls {
+		if vd, ok := d.(*ir.VarDecl); ok {
+			e.collectGlobal(vd)
+			continue
+		}
 		if td, ok := d.(*ir.TypeDecl); ok {
 			e.localTypeNames[td.Name] = true
 			// A defined type means the file carries reflect metadata to
@@ -435,6 +445,148 @@ func (e *emitter) collectSliceElems() {
 		}
 		e.walkStmts(fn.Body)
 	}
+}
+
+// collectGlobal registers a package-level var: its type (for every
+// subprogram's localTypes), the instantiations and with-clauses its
+// type and initialiser need, and whether its initialiser must run at
+// program start (it calls a function, which Ada cannot elaborate
+// before the function body, or reads a var that is itself assigned at
+// program start).
+func (e *emitter) collectGlobal(vd *ir.VarDecl) {
+	e.globals = append(e.globals, vd)
+	e.globalTypes[vd.Name] = vd.Type
+	e.recordTypeInTree(vd.Type)
+	e.noteErrorType(vd.Type)
+	if _, isStr := vd.Type.(*ir.StringType); isStr {
+		e.globalUnbounded[vd.Name] = true
+		e.needsUnbounded = true
+	}
+	if ct, ok := vd.Type.(*ir.ChanType); ok {
+		e.chanIdentTypes[vd.Name] = ct.Elem
+	}
+	if vd.Value != nil {
+		e.walkExpr(vd.Value)
+		// Deferred too: an initialiser reading a deferred var, which
+		// still holds its zero value while Ada elaborates this one.
+		if exprAny(vd.Value, func(x ir.Expr) bool {
+			if _, isCall := x.(*ir.Call); isCall {
+				return true
+			}
+			id, isIdent := x.(*ir.Ident)
+			return isIdent && e.isDeferredGlobal(id.Name)
+		}) {
+			e.globalInits = append(e.globalInits, vd)
+		}
+	}
+}
+
+// isDeferredGlobal reports whether the package var name is assigned at
+// program start rather than at its declaration.
+func (e *emitter) isDeferredGlobal(name string) bool {
+	for _, vd := range e.globalInits {
+		if vd.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isDeferredInit reports whether vd's initialiser runs at program start.
+func (e *emitter) isDeferredInit(vd *ir.VarDecl) bool {
+	for _, d := range e.globalInits {
+		if d == vd {
+			return true
+		}
+	}
+	return false
+}
+
+// exprAny reports whether pred holds for x or any sub-expression of it.
+func exprAny(x ir.Expr, pred func(ir.Expr) bool) bool {
+	if x == nil {
+		return false
+	}
+	if pred(x) {
+		return true
+	}
+	sub := func(xs ...ir.Expr) bool {
+		for _, s := range xs {
+			if exprAny(s, pred) {
+				return true
+			}
+		}
+		return false
+	}
+	switch x := x.(type) {
+	case *ir.Call:
+		return sub(x.Fun) || sub(x.Args...)
+	case *ir.BinOp:
+		return sub(x.X, x.Y)
+	case *ir.UnaryOp:
+		return sub(x.X)
+	case *ir.Selector:
+		return sub(x.X)
+	case *ir.IndexExpr:
+		return sub(x.X, x.Index)
+	case *ir.SliceExpr:
+		return sub(x.X, x.Low, x.High)
+	case *ir.SliceLit:
+		return sub(x.Elems...)
+	case *ir.MapLit:
+		for _, en := range x.Entries {
+			if sub(en.Key, en.Value) {
+				return true
+			}
+		}
+	case *ir.StructLit:
+		for _, f := range x.Fields {
+			if sub(f.Value) {
+				return true
+			}
+		}
+	case *ir.BuiltinCall:
+		return sub(x.Args...)
+	case *ir.TypeAssert:
+		return sub(x.X)
+	}
+	return false
+}
+
+// emitGlobalVars declares the package-level vars at the current
+// indent, in source order, through the same path as a local `:=` /
+// `var` (so strings become Unbounded_String, vectors get their empty
+// initialiser, …). A var whose initialiser calls a function is
+// declared with its zero value here and assigned by emitGlobalInits.
+func (e *emitter) emitGlobalVars() {
+	for n := range e.globalUnbounded {
+		e.unboundedStrings[n] = true
+	}
+	for _, vd := range e.globals {
+		var rhs ir.Expr = &ir.ZeroVal{Type: vd.Type}
+		if vd.Value != nil && !e.isDeferredInit(vd) {
+			rhs = vd.Value
+		}
+		e.emitVarDecl(&ir.Assign{
+			LHS:    []ir.Expr{&ir.Ident{Name: vd.Name}},
+			Define: true,
+			RHS:    []ir.Expr{rhs},
+			Types:  []ir.Type{vd.Type},
+		})
+	}
+}
+
+// emitGlobalInits assigns the call-initialised package-level vars, in
+// source order, at the start of the program (Go runs package
+// initialisers before main).
+func (e *emitter) emitGlobalInits() bool {
+	for _, vd := range e.globalInits {
+		e.emitAssign(&ir.Assign{
+			LHS: []ir.Expr{&ir.Ident{Name: vd.Name}},
+			RHS: []ir.Expr{vd.Value},
+		})
+	}
+	return len(e.globalInits) > 0
 }
 
 // recordSelectorElem mirrors recordChanElem but for selects. Called
@@ -1576,14 +1728,11 @@ func (e *emitter) gatherMain() mainLayout {
 	overridingMain := overridingMethods(e.file.Decls)
 	var others []*ir.Function
 	for _, d := range e.file.Decls {
-		if _, ok := d.(*ir.TypeDecl); ok {
-			// Collected for the metadata prologue below.
-			continue
-		}
 		fn, ok := d.(*ir.Function)
 		if !ok {
-			e.fail(fmt.Errorf("emit: top-level %T not supported in Phase 1", d))
-			return mainLayout{}
+			// Type decls feed the metadata prologue, package vars
+			// emitGlobalVars.
+			continue
 		}
 		if fn.Receiver != nil {
 			// An overriding method emits its body as a sibling subprogram
@@ -1717,6 +1866,9 @@ func (e *emitter) emitMainUnits(withs []string) {
 		emitGroup(len(e.chanElemOrder) > 0, &sep, e.emitChannelInstantiations)
 		emitGroup(len(e.selectorElemOrder) > 0, &sep, e.emitSelectorInstantiations)
 		emitGroup(e.needsCorePanic, &sep, e.emitPanicInstantiation)
+		// Package-level vars live in the spec: visible to the bodies
+		// and to Main.
+		emitGroup(len(e.globals) > 0, &sep, e.emitGlobalVars)
 		// Plain functions get a spec here; overriding methods already
 		// have their overriding specs in the type declarations above.
 		for _, fn := range l.others {
@@ -1822,7 +1974,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	hasPanic := e.needsCorePanic
 	hasTypes := nestedTypes && e.fileHasTypeDecls()
 	hasInst := nestedTypes && (hasSlices || hasMaps || hasChans || hasSelectors || hasPanic)
-	hasDeclSection := hasTypes || hasInst || (nestedTypes && len(others) > 0) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0
+	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0
 
 	e.println("procedure Main is")
 	if hasDeclSection {
@@ -1875,6 +2027,11 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			e.println("")
 		}
 		e.emitJSONMarshalers()
+	}
+	if nestedTypes && len(e.globals) > 0 {
+		// Package-level vars precede the subprograms that use them.
+		e.emitGlobalVars()
+		e.println("")
 	}
 	if nestedTypes {
 		for i, fn := range others {
@@ -1944,6 +2101,8 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	if e.needsDeadlockDetection() {
 		e.println("Gada.Async.Scheduler.Set_Deadlock_Detection (True);")
 	}
+	// Package initialisers that call functions run before main's body.
+	globalInitsRan := e.emitGlobalInits()
 
 	if mainDefersInsideWrapper {
 		e.println("declare")
@@ -1958,7 +2117,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	// source order (all receives, then all assertions — same queues and
 	// order as emitSubprogram) before any main body statement, matching
 	// Go's "RHS evaluates at the := point" semantics.
-	emittedAny := e.drainPending()
+	emittedAny := e.drainPending() || globalInitsRan
 	// A `return` in a main that must end via Exit_Main cannot lower to
 	// Ada `return;` — that would leave Main without reaching Exit_Main,
 	// and the environment task would then wait on the worker pool /
@@ -2055,12 +2214,6 @@ func (e *emitter) emitPackageBody() {
 				continue
 			}
 			fns = append(fns, d)
-		case *ir.TypeDecl:
-			// Collected for the module-init metadata block below; not a
-			// subprogram.
-		default:
-			e.fail(fmt.Errorf("emit: top-level %T not supported in Phase 1", d))
-			return
 		}
 	}
 
@@ -2134,6 +2287,10 @@ func (e *emitter) emitPackageBody() {
 			e.println("")
 		}
 	}
+	if len(e.globals) > 0 {
+		e.emitGlobalVars()
+		e.println("")
+	}
 	for i, fn := range fns {
 		if i > 0 {
 			e.println("")
@@ -2147,11 +2304,14 @@ func (e *emitter) emitPackageBody() {
 	}
 	// Module-init: register every defined type's metadata in the
 	// package body's elaboration part (runs once, before any caller).
-	if len(metaEntries) > 0 {
+	if len(metaEntries) > 0 || len(e.globalInits) > 0 {
 		e.println("begin")
 		e.indent++
-		e.emitTypeMetadata(metaEntries)
-		e.emitInterfaceSatisfaction(metaSet, satisfiedPairs(e.file.Decls))
+		if len(metaEntries) > 0 {
+			e.emitTypeMetadata(metaEntries)
+			e.emitInterfaceSatisfaction(metaSet, satisfiedPairs(e.file.Decls))
+		}
+		e.emitGlobalInits()
 		e.indent--
 	}
 	e.println("end " + pkg + ";")
@@ -2164,9 +2324,17 @@ func (e *emitter) emitPackageBody() {
 // resolve their dispatch by looking up an Ident's declared type.
 func (e *emitter) populateLocals(fn *ir.Function) {
 	e.localTypes = map[string]ir.Type{}
+	for n, t := range e.globalTypes {
+		e.localTypes[n] = t
+	}
+	for n := range e.globalUnbounded {
+		e.unboundedStrings[n] = true
+	}
 	for _, p := range fn.Params {
 		if p.Name != "" && p.Type != nil {
 			e.localTypes[p.Name] = p.Type
+			// A parameter shadows a same-named package string var.
+			delete(e.unboundedStrings, p.Name)
 		}
 	}
 	for _, s := range fn.Body {
@@ -3433,7 +3601,10 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 		_, isLocalStruct := e.structByName[nt2Name(zv.Type)]
 		z := ""
 		switch zv.Type.(type) {
-		case *ir.IntType, *ir.BoolType, *ir.Float64Type, *ir.StringType:
+		case *ir.StringType:
+			// Declared as Unbounded_String (see populateLocals).
+			z = "Ada.Strings.Unbounded.Null_Unbounded_String"
+		case *ir.IntType, *ir.BoolType, *ir.Float64Type:
 			z = zeroLiteralOf(zv.Type)
 		default:
 			// Stdlib scalar value types (time.Duration) zero to 0;
@@ -5744,9 +5915,11 @@ func (e *emitter) emitLit(l *ir.Lit) string {
 			e.fail(fmt.Errorf("emit: bad integer literal %s", l.Value))
 			return l.Value
 		}
-		return v.String()
+		return parenNegative(v.String())
 	case ir.LitFloat:
-		return l.Value
+		// An inlined negative constant (`const Neg = -4`) would read
+		// `X - -4`, which Ada rejects: parenthesise it.
+		return parenNegative(l.Value)
 	case ir.LitBool:
 		if l.Value == "true" {
 			return "True"
@@ -5770,6 +5943,15 @@ func (e *emitter) emitLit(l *ir.Lit) string {
 	}
 	e.fail(fmt.Errorf("emit: unknown literal kind %q", l.Kind))
 	return l.Value
+}
+
+// parenNegative wraps a negative numeric literal in parentheses: Ada
+// requires them for a unary minus that follows a binary operator.
+func parenNegative(lit string) string {
+	if strings.HasPrefix(lit, "-") {
+		return "(" + lit + ")"
+	}
+	return lit
 }
 
 func (e *emitter) emitBinOp(b *ir.BinOp) string {

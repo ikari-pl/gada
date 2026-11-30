@@ -431,6 +431,182 @@ func main() {
 		}
 	}
 }
+
+func TestEmitPackageVarsInMain(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+const Limit = 3
+var counter int
+var name = "gada"
+var label string
+var squares = []int{1, 4}
+var start = seed() + Limit
+var after = start + 1
+func seed() int { return 40 }
+func bump(name string) {
+	counter += Limit
+	_ = name
+}
+func main() {
+	bump("x")
+	name += "!"
+	var local string
+	_ = local
+	fmt.Println(counter, start, len(squares))
+}`)
+	wantInOrder(t, out,
+		"package Slices_Of_Integer is new",
+		"Counter : Integer := 0;",
+		`Name : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("gada");`,
+		"Label : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;",
+		"Squares : Slices_Of_Integer.Slice := Slices_Of_Integer.From_Array ([1, 4]);",
+		"Start : Integer := 0;",
+		"After : Integer := 0;",
+		"function Seed return Integer is",
+		"procedure Bump (Name : String) is",
+		"Counter := Counter + 3;",
+		"begin",
+		"Start := Seed + 3;",
+		"After := Start + 1;",
+		"Bump (\"x\");",
+		`Name := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (Name) & "!");`,
+		"Local : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;")
+	// The parameter `name` shadows the package string var: it stays a
+	// plain String inside Bump (no To_String wrapper).
+	if strings.Contains(out, "Discard") {
+		t.Errorf("`_ = name` of a parameter must be null;\n%s", out)
+	}
+}
+
+func TestEmitPackageVarsInMainTypesSpec(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+type Shape interface{ Area() int }
+type Sq struct{ S int }
+func (q Sq) Area() int { return q.S * q.S }
+var total int
+var first = Sq{S: 2}.Area()
+func main() {
+	var s Shape = Sq{S: 3}
+	total += s.Area()
+	_ = first
+}`)
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	wantInOrder(t, files["main_types.ads"], "package Main_Types is", "Total : Integer := 0;", "First : Integer := 0;", "end Main_Types;")
+	wantInOrder(t, files["main.adb"], "begin", "First := ", "Total := Total +")
+}
+
+func TestEmitPackageVarsInLibraryPackage(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package lib
+var hits int
+var base = f()
+func f() int { return 2 }
+func Hit() { hits += base }`)
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	wantInOrder(t, files["main.adb"],
+		"package body Lib is",
+		"Hits : Integer := 0;",
+		"Base : Integer := 0;",
+		"function F return Integer is",
+		"procedure Hit is",
+		"begin",
+		"Base := F;",
+		"end Lib;")
+}
+
+// mustTranslate type-checks and translates src (any package name).
+func mustTranslate(t *testing.T, src string) *ir.Package {
+	t.Helper()
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	conf := types.Config{Importer: importer.Default()}
+	if _, err := conf.Check(af.Name.Name, fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	pkg, err := translate.File(af, info)
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	pkg.Files[0].Name = "x.go"
+	return pkg
+}
+
+func TestEmitNegativeConstParenthesised(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+const Neg = -4
+const NegF = -1.5
+func main() {
+	x := 10 - Neg
+	f := 2.0 * NegF
+	_ = x
+	_ = f
+}`)
+	wantInOrder(t, out, "X : Integer := 10 - (-4);", "F : Long_Float := 2.0 * (-1.5);")
+}
+
+func TestExprAnyFindsCalls(t *testing.T) {
+	t.Parallel()
+	call := &ir.Call{Fun: &ir.Ident{Name: "f"}}
+	lit := &ir.Lit{Kind: ir.LitInt, Value: "1"}
+	for _, c := range []struct {
+		name string
+		x    ir.Expr
+		want bool
+	}{
+		{"call", call, true},
+		{"lit", lit, false},
+		{"binop", &ir.BinOp{Op: "+", X: lit, Y: call}, true},
+		{"unary", &ir.UnaryOp{Op: "-", X: call}, true},
+		{"selector", &ir.Selector{X: call, Sel: "X"}, true},
+		{"index", &ir.IndexExpr{X: &ir.Ident{Name: "a"}, Index: call}, true},
+		{"slice lit", &ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit, call}}, true},
+		{"slice lit pure", &ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit}}, false},
+		{"map lit", &ir.MapLit{Entries: []*ir.MapEntry{{Key: lit, Value: call}}}, true},
+		{"map lit pure", &ir.MapLit{Entries: []*ir.MapEntry{{Key: lit, Value: lit}}}, false},
+		{"struct lit", &ir.StructLit{TypeName: "P", Fields: []*ir.StructLitField{{Name: "X", Value: call}}}, true},
+		{"struct lit pure", &ir.StructLit{TypeName: "P", Fields: []*ir.StructLitField{{Name: "X", Value: lit}}}, false},
+		{"builtin", &ir.BuiltinCall{Name: "len", Args: []ir.Expr{call}}, true},
+		{"builtin pure", &ir.BuiltinCall{Name: "len", Args: []ir.Expr{lit}}, false},
+		{"slice expr", &ir.SliceExpr{X: &ir.Ident{Name: "s"}, High: call}, true},
+		{"slice expr pure", &ir.SliceExpr{X: &ir.Ident{Name: "s"}}, false},
+		{"type assert", &ir.TypeAssert{X: call, Type: &ir.IntType{}}, true},
+		{"call args", &ir.UnaryOp{Op: "-", X: &ir.Call{Fun: &ir.Ident{Name: "g"}, Args: []ir.Expr{lit}}}, true},
+	} {
+		isCall := func(x ir.Expr) bool { _, ok := x.(*ir.Call); return ok }
+		if got := exprAny(c.x, isCall); got != c.want {
+			t.Errorf("%s: exprAny(isCall) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestEmitPackageChanVar(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+var done = make(chan int, 1)
+func main() {
+	done <- 1
+	close(done)
+}`)
+	wantInOrder(t, out, "Done : Channels_Of_Integer.Channel", "Channels_Of_Integer.Send (Done, 1);", "Channels_Of_Integer.Close (Done);")
+}
+
 // TestEmitDefinePrefersPinnedStdlibType is the regression test for a
 // crypto_suite break: Go types `hmac.New(...)` as hash.Hash, but the
 // translator pins the port's concrete Hmac type, which the method-call

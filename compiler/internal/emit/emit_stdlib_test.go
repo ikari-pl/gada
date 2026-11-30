@@ -2082,7 +2082,7 @@ func TestFloatBitSizeDropped(t *testing.T) {
 	)
 	for _, want := range []string{
 		`Gada.Std.Strconv.Parse_Float ("1.5", F, Err);`,
-		`Gada.Std.Strconv.Format_Float (F, Verb, -1)`,
+		`Gada.Std.Strconv.Format_Float (F, Verb, (-1))`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

@@ -2,10 +2,12 @@ package translate
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"strings"
 	"testing"
 
 	"github.com/gada-lang/gada/compiler/internal/ir"
@@ -267,5 +269,153 @@ func f() {
 	nested := s.Else[0].(*ir.If)
 	if nested.Init == nil {
 		t.Fatal("else-if lost its init statement")
+	}
+}
+
+func TestConstUsesInlined(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+const (
+	A = iota
+	B
+)
+const S = "hi"
+const F = 2.5
+const N = 3
+const T = true
+const Big = 1e100
+func f() {
+	const local = 4
+	var fl float64 = N
+	_ = B
+	_ = S
+	_ = F
+	_ = T
+	_ = local
+	_ = Big * fl
+}`)
+	body := funcBody(t, f)
+	if len(body) != 7 {
+		t.Fatalf("local const must lower to no statement; got %d stmts", len(body))
+	}
+	want := []struct {
+		kind  ir.LitKind
+		value string
+	}{
+		{ir.LitFloat, "3.0"},
+		{ir.LitInt, "1"},
+		{ir.LitString, `"hi"`},
+		{ir.LitFloat, "2.5"},
+		{ir.LitBool, "true"},
+		{ir.LitInt, "4"},
+	}
+	for i, w := range want {
+		a := body[i].(*ir.Assign)
+		lit, ok := a.RHS[0].(*ir.Lit)
+		if !ok || lit.Kind != w.kind || lit.Value != w.value {
+			t.Errorf("stmt %d: got %#v, want %s %s", i, a.RHS[0], w.kind, w.value)
+		}
+	}
+	big := body[6].(*ir.Assign).RHS[0].(*ir.BinOp).X.(*ir.Lit)
+	if big.Value != "1.0e+100" {
+		t.Errorf("1e100 spelled %q, want 1.0e+100", big.Value)
+	}
+	for _, d := range f.Decls {
+		if _, ok := d.(*ir.Function); !ok {
+			t.Errorf("const decls must not produce IR decls, got %T", d)
+		}
+	}
+}
+
+func TestConstValueLitEdgeCases(t *testing.T) {
+	t.Parallel()
+	if lit := constValueLit(constant.MakeImag(constant.MakeInt64(1)), types.Typ[types.Complex128]); lit != nil {
+		t.Errorf("complex const: got %#v, want nil", lit)
+	}
+	for in, want := range map[float64]string{1.5: "1.5", 3: "3.0", 1e100: "1.0e+100", 1.5e-9: "1.5e-09"} {
+		if got := adaFloat(in); got != want {
+			t.Errorf("adaFloat(%v) = %q, want %q", in, got, want)
+		}
+	}
+	// A const identifier without a recorded type/value is left alone.
+	id := ast.NewIdent("c")
+	tr := &translator{info: &types.Info{
+		Uses:  map[*ast.Ident]types.Object{id: types.NewConst(token.NoPos, types.NewPackage("p", "p"), "c", types.Typ[types.Int], constant.MakeInt64(1))},
+		Types: map[ast.Expr]types.TypeAndValue{},
+	}}
+	if lit := tr.constLit(id); lit != nil {
+		t.Errorf("const use without Types entry: got %#v, want nil", lit)
+	}
+}
+
+func TestPkgVarsTranslated(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+var a int
+var b, c = 1, "x"
+var (
+	d = []int{1}
+)
+func f() {}`)
+	var vds []*ir.VarDecl
+	for _, d := range f.Decls {
+		if vd, ok := d.(*ir.VarDecl); ok {
+			vds = append(vds, vd)
+		}
+	}
+	if len(vds) != 4 {
+		t.Fatalf("want 4 VarDecls, got %d", len(vds))
+	}
+	if vds[0].Name != "a" || vds[0].Value != nil || vds[0].Type.NodeKind() != "IntType" {
+		t.Errorf("a: %#v", vds[0])
+	}
+	if vds[2].Name != "c" || vds[2].Type.NodeKind() != "StringType" || vds[2].Value == nil {
+		t.Errorf("c: %#v", vds[2])
+	}
+	if vds[3].Type.NodeKind() != "SliceType" {
+		t.Errorf("d: %#v", vds[3])
+	}
+}
+
+func TestPkgVarsRejected(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, src, want string }{
+		{"multi-value", `package p
+func g() (int, int) { return 1, 2 }
+var a, b = g()`, "multi-value"},
+		{"blank", `package p
+var _ = 1`, "var _"},
+		{"unsupported type", `package p
+var z complex128`, "unsupported type"},
+		{"bad initialiser", `package p
+var z = func() int { return 1 }()`, "unsupported expr"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fset := token.NewFileSet()
+			af, err := parser.ParseFile(fset, "x.go", c.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := &types.Info{
+				Types: map[ast.Expr]types.TypeAndValue{},
+				Defs:  map[*ast.Ident]types.Object{},
+				Uses:  map[*ast.Ident]types.Object{},
+			}
+			if _, err := (&types.Config{}).Check("p", fset, []*ast.File{af}, info); err != nil {
+				t.Fatal(err)
+			}
+			_, err = File(af, info)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want error containing %q", err, c.want)
+			}
+		})
+	}
+	// A name the type checker never saw.
+	tr := &translator{info: &types.Info{Defs: map[*ast.Ident]types.Object{}}}
+	gd := &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{Names: []*ast.Ident{ast.NewIdent("q")}}}}
+	if _, err := tr.transPkgVars(gd); err == nil || !strings.Contains(err.Error(), "no type information") {
+		t.Fatalf("got %v", err)
 	}
 }

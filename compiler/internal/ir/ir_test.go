@@ -66,6 +66,7 @@ func TestNodeKind(t *testing.T) {
 		{"SelectStmt", &SelectStmt{}, "SelectStmt"},
 		{"TypeSwitch", &TypeSwitch{}, "TypeSwitch"},
 		{"TypeDecl", &TypeDecl{}, "TypeDecl"},
+		{"VarDecl", &VarDecl{}, "VarDecl"},
 		{"StructType", &StructType{}, "StructType"},
 		{"InterfaceType", &InterfaceType{}, "InterfaceType"},
 	}
@@ -867,6 +868,7 @@ func TestSentinels(t *testing.T) {
 	t.Parallel()
 
 	(&Function{}).irDecl()
+	(&VarDecl{}).irDecl()
 
 	(&Assign{}).irStmt()
 	(&If{}).irStmt()
@@ -1445,5 +1447,31 @@ func TestStatementTypesMalformed(t *testing.T) {
 	var s If
 	if err := json.Unmarshal([]byte(`{"kind":"If","init":{"kind":"Bogus"}}`), &s); err == nil {
 		t.Error("If with a bad init must not decode")
+	}
+}
+
+func TestVarDeclRoundTrip(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{Name: "main", Files: []*File{{
+		Name: "main.go",
+		Decls: []Decl{
+			&VarDecl{Name: "total", Type: &IntType{}},
+			&VarDecl{Name: "name", Type: &StringType{}, Value: &Lit{Kind: LitString, Value: `"gada"`}},
+		},
+	}}}
+	roundTrip(t, pkg)
+}
+
+func TestVarDeclMalformed(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"kind":"VarDecl","name":"x"}`,
+		`{"kind":"VarDecl","name":"x","type":{"kind":"Bogus"}}`,
+		`{"kind":"VarDecl","name":"x","type":{"kind":"IntType"},"value":{"kind":"Bogus"}}`,
+		`{"kind":"VarDecl","name":7}`,
+	} {
+		if _, err := unmarshalDecl(json.RawMessage(raw)); err == nil {
+			t.Errorf("decoded malformed %s", raw)
+		}
 	}
 }

@@ -20,9 +20,11 @@ package translate
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"strconv"
+	"strings"
 
 	"github.com/gada-lang/gada/compiler/internal/ir"
 )
@@ -75,11 +77,25 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 		case *ast.GenDecl:
 			// Imports are already collected via f.Imports above. `type`
 			// declarations become *ir.TypeDecl (Phase 4 — the reflect
-			// layer registers metadata per defined type). Var / Const
-			// are still deferred.
+			// layer registers metadata per defined type), `var` names
+			// *ir.VarDecl; constants are inlined at each use.
 			switch d.Tok {
 			case token.IMPORT:
 				// already handled via f.Imports above
+			case token.CONST:
+				// Every use is inlined as a literal (constLit), which
+				// needs *types.Info; the declaration emits nothing.
+				if info == nil {
+					return nil, fmt.Errorf("translate: package-level const needs *types.Info (uses are inlined as literals)")
+				}
+			case token.VAR:
+				vds, err := tr.transPkgVars(d)
+				if err != nil {
+					return nil, err
+				}
+				for _, vd := range vds {
+					irFile.Decls = append(irFile.Decls, vd)
+				}
 			case token.TYPE:
 				for _, spec := range d.Specs {
 					td, err := tr.transTypeDecl(spec.(*ast.TypeSpec))
@@ -88,8 +104,6 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 					}
 					irFile.Decls = append(irFile.Decls, td)
 				}
-			default:
-				return nil, fmt.Errorf("translate: top-level %s decls not supported in Phase 1", d.Tok)
 			}
 		case *ast.FuncDecl:
 			fn, err := tr.transFunc(d)
@@ -104,6 +118,44 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 
 	pkg.Files = []*ir.File{irFile}
 	return pkg, nil
+}
+
+// transPkgVars lowers a package-level `var` declaration to one
+// *ir.VarDecl per name, typed from *types.Info.
+func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
+	if tr.info == nil {
+		return nil, fmt.Errorf("translate: package-level var needs *types.Info")
+	}
+	var out []*ir.VarDecl
+	for _, spec := range d.Specs {
+		vs := spec.(*ast.ValueSpec)
+		if len(vs.Values) != 0 && len(vs.Values) != len(vs.Names) {
+			return nil, fmt.Errorf("translate: package-level var initialised from a multi-value expression is not supported")
+		}
+		for i, name := range vs.Names {
+			if name.Name == "_" {
+				return nil, fmt.Errorf("translate: package-level `var _ = …` is not supported")
+			}
+			obj := tr.info.Defs[name]
+			if obj == nil {
+				return nil, fmt.Errorf("translate: package-level var %s has no type information", name.Name)
+			}
+			t := tr.goOneToIR(obj.Type())
+			if t == nil {
+				return nil, fmt.Errorf("translate: package-level var %s: unsupported type %s", name.Name, obj.Type())
+			}
+			vd := &ir.VarDecl{Name: name.Name, Type: t}
+			if len(vs.Values) != 0 {
+				v, err := tr.transExpr(vs.Values[i])
+				if err != nil {
+					return nil, err
+				}
+				vd.Value = v
+			}
+			out = append(out, vd)
+		}
+	}
+	return out, nil
 }
 
 // transFunc produces the IR for a top-level function or method
@@ -411,6 +463,10 @@ func (tr *translator) transStmtList(stmts []ast.Stmt) ([]ir.Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		if ts == nil {
+			// A declaration that lowers to nothing (local const).
+			continue
+		}
 		out = append(out, ts)
 	}
 	return out, nil
@@ -456,8 +512,13 @@ func (tr *translator) transStmt(s ast.Stmt) (ir.Stmt, error) {
 // machinery declares `X : T;` bare.
 func (tr *translator) transDeclStmt(s *ast.DeclStmt) (ir.Stmt, error) {
 	gd, ok := s.Decl.(*ast.GenDecl)
+	if ok && gd.Tok == token.CONST && tr.info != nil {
+		// Local constants: every use is inlined (constLit), so the
+		// declaration itself lowers to no statement.
+		return nil, nil
+	}
 	if !ok || gd.Tok != token.VAR {
-		return nil, fmt.Errorf("translate: unsupported DeclStmt (only var)")
+		return nil, fmt.Errorf("translate: unsupported DeclStmt (only var, and const with type information)")
 	}
 	if len(gd.Specs) != 1 {
 		return nil, fmt.Errorf("translate: multi-spec var decl not supported")
@@ -1512,6 +1573,9 @@ func (tr *translator) transSlice(e *ast.SliceExpr) (*ir.SliceExpr, error) {
 // because they are predeclared identifiers, but the IR — and the
 // emitter — treats them as literal values.
 func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
+	if lit := tr.constLit(i); lit != nil {
+		return lit
+	}
 	switch i.Name {
 	case "true", "false":
 		return &ir.Lit{Kind: ir.LitBool, Value: i.Name}
@@ -1520,6 +1584,66 @@ func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
 	default:
 		return &ir.Ident{Name: i.Name}
 	}
+}
+
+// constLit returns the literal a use of a user-declared constant
+// (package-level or local `const`) stands for, or nil when i does not
+// denote one. Inlining the value is how constants reach Ada: no
+// declaration (and no declaration-order or typing question) is
+// emitted, iota is already folded, and the literal is spelled for the
+// type the use converts to (an untyped `3` used as a float64 becomes
+// 3.0).
+func (tr *translator) constLit(i *ast.Ident) *ir.Lit {
+	if tr.info == nil {
+		return nil
+	}
+	c, ok := tr.info.Uses[i].(*types.Const)
+	if !ok || c.Pkg() == nil {
+		// Not a constant, or a universe one (true, false, iota).
+		return nil
+	}
+	tv, ok := tr.info.Types[i]
+	if !ok || tv.Value == nil {
+		return nil
+	}
+	return constValueLit(tv.Value, tv.Type)
+}
+
+// constValueLit spells a constant value as an IR literal of type t
+// (nil for a kind the IR cannot carry, e.g. complex).
+func constValueLit(v constant.Value, t types.Type) *ir.Lit {
+	isFloat := false
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		isFloat = b.Info()&types.IsFloat != 0
+	}
+	switch v.Kind() {
+	case constant.Bool:
+		return &ir.Lit{Kind: ir.LitBool, Value: strconv.FormatBool(constant.BoolVal(v))}
+	case constant.String:
+		return &ir.Lit{Kind: ir.LitString, Value: strconv.Quote(constant.StringVal(v))}
+	case constant.Int:
+		if isFloat {
+			return &ir.Lit{Kind: ir.LitFloat, Value: v.ExactString() + ".0"}
+		}
+		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString()}
+	case constant.Float:
+		f, _ := constant.Float64Val(v)
+		return &ir.Lit{Kind: ir.LitFloat, Value: adaFloat(f)}
+	}
+	return nil
+}
+
+// adaFloat formats f as an Ada real literal, which needs a digit on
+// both sides of a decimal point ("1.0e+100", never "1e+100").
+func adaFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if strings.ContainsAny(s, ".") {
+		return s
+	}
+	if i := strings.IndexByte(s, 'e'); i >= 0 {
+		return s[:i] + ".0" + s[i:]
+	}
+	return s + ".0"
 }
 
 func (tr *translator) transBasicLit(b *ast.BasicLit) (ir.Expr, error) {

@@ -196,8 +196,10 @@ func TestErrorCases(t *testing.T) {
 		// Top-level constructs. (`type` declarations are supported as of
 		// Phase 4 — see the type_decl corpus fixture and the two cases
 		// below — so only var / const remain deferred.)
-		{"top var", `package p; var x = 1`, "Phase 1"},
-		{"top const", `package p; const c = 1`, "Phase 1"},
+		{"top var without info", `package p; var x = 1`, "needs *types.Info"},
+		{"top const without info", `package p; const c = 1`, "needs *types.Info"},
+		{"local const without info", `package p
+func f() { const c = 1 }`, "const with type information"},
 		// A type decl whose underlying type emit can't render yet rejects
 		// at transType rather than producing a half-formed TypeDecl.
 		{"type decl func underlying", `package p

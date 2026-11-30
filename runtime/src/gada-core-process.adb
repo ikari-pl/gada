@@ -28,18 +28,39 @@ package body Gada.Core.Process is
       Finish (0);
    end Exit_Main;
 
-   procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+   --  Write First_Line to standard error after flushing standard
+   --  output (so the report follows whatever main printed), then
+   --  GNAT's description of E, then Finish (Panic_Exit_Status).
+   procedure Report
+     (First_Line : String; E : Ada.Exceptions.Exception_Occurrence);
+
+   procedure Report
+     (First_Line : String; E : Ada.Exceptions.Exception_Occurrence)
+   is
       Msg : constant String := Ada.Exceptions.Exception_Message (E);
    begin
-      --  Standard output first so the report follows whatever main
-      --  printed, as with GNAT's last-chance handler.
       Ada.Text_IO.Flush (Ada.Text_IO.Standard_Output);
+      Ada.Text_IO.Put_Line (Ada.Text_IO.Standard_Error, First_Line);
       Ada.Text_IO.New_Line (Ada.Text_IO.Standard_Error);
       Ada.Text_IO.Put_Line
         (Ada.Text_IO.Standard_Error,
          "raised " & Ada.Exceptions.Exception_Name (E)
          & (if Msg = "" then "" else " : " & Msg));
       Finish (Panic_Exit_Status);
+   end Report;
+
+   procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+      Msg : constant String := Ada.Exceptions.Exception_Message (E);
+   begin
+      Report
+        ("panic: runtime error: "
+         & (if Msg = "" then Ada.Exceptions.Exception_Name (E) else Msg),
+         E);
    end Unhandled;
+
+   procedure Unhandled_Panic (E : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      Report ("panic: " & Ada.Exceptions.Exception_Message (E), E);
+   end Unhandled_Panic;
 
 end Gada.Core.Process;

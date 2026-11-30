@@ -40,7 +40,7 @@ begin
 exception
    when E : Panic_Of_Integer.Panicking =>
       if Panic_Of_Integer.Is_Panicking then
-         Gada.Core.Process.Unhandled (E);
+         Gada.Core.Process.Unhandled_Panic (E);
       end if;
    when E : others =>
       Gada.Core.Process.Unhandled (E);

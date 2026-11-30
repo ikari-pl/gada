@@ -1,4 +1,5 @@
 with Gada.Core.IO; use Gada.Core.IO;
+with Gada.Core.Process;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
@@ -46,4 +47,7 @@ begin
    New_Line;
    Print (T.N);
    New_Line;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

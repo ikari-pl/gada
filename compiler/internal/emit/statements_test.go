@@ -735,3 +735,28 @@ func TestEmitDeferUnknownArgTypeRejected(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestCalleePanicReachesUnhandledPanic: a panic raised in a callee of a
+// main that does not itself panic or recover is still reported as a Go
+// panic ("panic: <v>", exit 2), not as a runtime error.
+func TestCalleePanicReachesUnhandledPanic(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func boom(n int) {
+	if n > 2 {
+		panic(n)
+	}
+}
+func main() {
+	boom(3)
+}`)
+	wantInOrder(t, out,
+		"with Gada.Core.Process;",
+		"procedure Main is",
+		"exception",
+		"when E : Panic_Of_Integer.Panicking =>",
+		"Gada.Core.Process.Unhandled_Panic (E);",
+		"when E : others =>",
+		"Gada.Core.Process.Unhandled (E);",
+		"end Main;")
+}

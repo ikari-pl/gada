@@ -1,5 +1,6 @@
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Defer;
+with Gada.Core.Process;
 
 procedure Main is
 
@@ -18,4 +19,7 @@ begin
    Gada_Defer_Armed_1 := True;
    Print ("hello");
    New_Line;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

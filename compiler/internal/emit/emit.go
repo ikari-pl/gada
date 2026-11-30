@@ -1814,10 +1814,12 @@ func (e *emitter) needsDeadlockDetection() bool {
 
 // needsMainHandler reports whether Main gets the outer exception
 // handler that routes an escaping panic through
-// Gada.Core.Process.Unhandled (Go's exit status 2, without waiting
-// for runtime tasks).
+// Gada.Core.Process.Unhandled / Unhandled_Panic: Go's "panic: …"
+// report and exit status 2, without waiting for runtime tasks. Every
+// Go main gets it — without it GNAT's last-chance handler ends the
+// program with status 1 (ADR-0011).
 func (e *emitter) needsMainHandler() bool {
-	return e.needsProcessExit() || e.needsCorePanic
+	return e.pkgName == "main"
 }
 
 // emitMainProcedure handles every Go `package main` file without
@@ -2188,12 +2190,18 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			e.indent++
 			e.println("if Panic_Of_Integer.Is_Panicking then")
 			e.indent++
-			e.println("Gada.Core.Process.Unhandled (E);")
+			e.println("Gada.Core.Process.Unhandled_Panic (E);")
 			e.indent--
 			e.println("end if;")
 			if e.needsProcessExit() {
 				e.println("Gada.Core.Process.Exit_Main;")
 			}
+			e.indent--
+		} else if e.needsCorePanic {
+			// An unrecovered panic from a callee: "panic: <v>".
+			e.println("when E : Panic_Of_Integer.Panicking =>")
+			e.indent++
+			e.println("Gada.Core.Process.Unhandled_Panic (E);")
 			e.indent--
 		}
 		// Anything else escaping main (an unrecovered panic from a

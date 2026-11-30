@@ -330,6 +330,13 @@ a numbered phase.
       and the recovered value (`r.(string)`, `r.(error)`) match Go,
       including the uncaught-panic message and exit code 2. Closes the
       "Phase 2 panic payload type is fixed at Integer" imperfection.
+      *Already in place (round-3 review, 2026-12-01):* every Go main
+      routes an escaping exception to `Gada.Core.Process`, which
+      writes `panic: <v>` / `panic: runtime error: …` as the first
+      stderr line and exits 2 (an Integer payload's image is the
+      exception message; ADR-0011 amended). Cases `lang_panic_exit`,
+      `lang_runtime_error_exit`, `lang_panic_recover_exit`. Left for
+      this item: the message of a non-Integer payload.
 
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`

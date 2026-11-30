@@ -34,6 +34,9 @@ package body Process_Suite is
       Register_Routine (T, Test_Exit_Main'Access, "Exit_Main exits 0");
       Register_Routine
         (T, Test_Unhandled'Access, "Unhandled reports and exits 2");
+      Register_Routine
+        (T, Test_Unhandled_Panic'Access,
+         "Unhandled_Panic reports and exits 2");
       Register_Routine (T, Test_Finish_Code'Access, "Finish passes code");
    end Register_Tests;
 
@@ -81,6 +84,30 @@ package body Process_Suite is
       end loop;
       Process.Set_Exit_Handler (null);
    end Test_Unhandled;
+
+   procedure Test_Unhandled_Panic
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      Go_Panic : exception;
+   begin
+      Process.Set_Exit_Handler (Record_Exit'Access);
+      Last_Code := -1;
+      begin
+         begin
+            raise Go_Panic with "42";
+         exception
+            when E : Go_Panic =>
+               Process.Unhandled_Panic (E);
+         end;
+         Assert (False, "Unhandled_Panic must not return");
+      exception
+         when Exit_Called =>
+            null;
+      end;
+      Process.Set_Exit_Handler (null);
+      Assert (Last_Code = Process.Panic_Exit_Status,
+              "unrecovered panic exits 2");
+   end Test_Unhandled_Panic;
 
    procedure Test_Finish_Code (T : in out
       AUnit.Test_Cases.Test_Case'Class) is

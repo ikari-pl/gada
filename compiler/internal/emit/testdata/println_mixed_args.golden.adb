@@ -1,4 +1,5 @@
 with Gada.Core.IO; use Gada.Core.IO;
+with Gada.Core.Process;
 
 procedure Main is
 begin
@@ -18,4 +19,7 @@ begin
    Print (" ");
    Print (2);
    New_Line;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

@@ -1761,8 +1761,8 @@ func TestProcessExitRunsMainDefersFirst(t *testing.T) {
 }
 
 // TestPlainMainHasNoProcessExit pins that a task-free program keeps
-// the plain return (nothing to abandon), so hello-world shapes are
-// unchanged.
+// the plain return (nothing to abandon), while an exception escaping
+// it still goes through Gada.Core.Process.Unhandled (exit status 2).
 func TestPlainMainHasNoProcessExit(t *testing.T) {
 	t.Parallel()
 	out := emitMainPkg(t, []string{"strings"},
@@ -1771,8 +1771,13 @@ func TestPlainMainHasNoProcessExit(t *testing.T) {
 			Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: `"x"`}},
 		},
 	)
-	if strings.Contains(out, "Gada.Core.Process") {
+	if strings.Contains(out, "Exit_Main") {
 		t.Errorf("unexpected process exit in a task-free main:\n%s", out)
+	}
+	// An escaping exception still exits 2 with Go's report (not GNAT's
+	// last-chance status 1), so even a task-free main has the handler.
+	if !strings.Contains(out, "when E : others => Gada.Core.Process.Unhandled (E);") {
+		t.Errorf("task-free main lacks the panic exit handler:\n%s", out)
 	}
 }
 

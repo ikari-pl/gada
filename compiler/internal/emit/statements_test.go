@@ -237,7 +237,7 @@ func main() {
 		"Q : Integer := H + 10;",
 		"begin",
 		"if Q > 5 then",
-		"elsif H < -5 then",
+		"elsif H < (-5) then",
 		"end if;",
 		"end;",
 		"end if;",
@@ -553,12 +553,13 @@ func TestEmitNegativeConstParenthesised(t *testing.T) {
 const Neg = -4
 const NegF = -1.5
 func main() {
-	x := 10 - Neg
-	f := 2.0 * NegF
+	ten, two := 10, 2.0
+	x := ten - Neg
+	f := two * NegF
 	_ = x
 	_ = f
 }`)
-	wantInOrder(t, out, "X : Integer := 10 - (-4);", "F : Long_Float := 2.0 * (-1.5);")
+	wantInOrder(t, out, "X : Integer := Ten - (-4);", "F : Long_Float := Two * (-1.5);")
 }
 
 func TestExprAnyFindsCalls(t *testing.T) {
@@ -626,4 +627,31 @@ func main() {
 	mac.Write([]byte("m"))
 }`)
 	wantInOrder(t, out, "Mac : Gada.Std.Crypto.Hmac.Hmac", "Gada.Std.Crypto.Hmac.Write (Mac,")
+}
+
+// TestEmitFoldsConstantExpressions: go/types' exact value of a constant
+// expression is emitted, not its operations (review-tranche1, finding
+// 6: `Big >> 38` with `Big = 1 << 40` raised at run time).
+func TestEmitFoldsConstantExpressions(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+const Big = 1 << 40
+func main() {
+	n := Big >> 38
+	f := 1.5 + 2
+	var g float64 = 1 << 3
+	s := "a" + "b"
+	b := 3 > 2
+	k := -(2 + 3)
+	l := len("abc") * 2
+	_, _, _, _, _, _, _ = n, f, g, s, b, k, l
+}`)
+	wantInOrder(t, out,
+		"N : Integer := 4;",
+		"F : Long_Float := 3.5;",
+		"G : Long_Float := 8.0;",
+		`To_Unbounded_String ("ab")`,
+		"B : Boolean := True;",
+		"K : Integer := (-5);",
+		"L : Integer := 6;")
 }

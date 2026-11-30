@@ -1392,6 +1392,9 @@ func (tr *translator) transExprList(es []ast.Expr) ([]ir.Expr, error) {
 }
 
 func (tr *translator) transExpr(e ast.Expr) (ir.Expr, error) {
+	if lit := tr.foldConst(e); lit != nil {
+		return lit, nil
+	}
 	switch e := e.(type) {
 	case *ast.Ident:
 		return tr.transIdent(e), nil
@@ -1682,6 +1685,43 @@ func (tr *translator) constLit(i *ast.Ident) *ir.Lit {
 		return nil
 	}
 	return constValueLit(tv.Value, tv.Type)
+}
+
+// foldConst returns the literal for a constant *expression* (an
+// operator, parenthesised or conversion/builtin-call form: `1 << 40 >>
+// 38`, `-5`, `float64(2)`, `len("abc")`) whose value go/types computed
+// exactly, spelled for the type the expression has in context. Go
+// evaluates constant expressions exactly at compile time, so emitting
+// the operations instead would compute them in GADA's (narrower) int at
+// run time and could overflow or round where Go does not. Identifiers
+// and basic literals keep their own paths (constLit, transBasicLit). A
+// constant of a named or sized type (time.Duration, byte, uint8) is left
+// to the ordinary lowering, which knows its Ada type; a folded value
+// that does not fit its Ada type is a static compile-time error, never
+// a silent wrap.
+func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
+	if tr.info == nil {
+		return nil
+	}
+	switch e.(type) {
+	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.CallExpr:
+	default:
+		return nil
+	}
+	tv, ok := tr.info.Types[e]
+	if !ok || tv.Value == nil || tv.IsType() {
+		return nil
+	}
+	b, ok := types.Unalias(tv.Type).(*types.Basic)
+	if !ok {
+		return nil
+	}
+	switch b.Kind() {
+	case types.Int, types.UntypedInt, types.Float64, types.UntypedFloat,
+		types.Bool, types.UntypedBool, types.String, types.UntypedString:
+		return constValueLit(tv.Value, tv.Type)
+	}
+	return nil
 }
 
 // constValueLit spells a constant value as an IR literal of type t

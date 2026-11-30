@@ -9,3 +9,21 @@ theme: minima
 url: https://ikari-pl.github.io
 github:
   repo: ikari-pl/gada
+
+# Short tagline for the homepage <title>. Without it jekyll-seo-tag falls
+# back to the full `description` paragraph and the browser tab title
+# becomes a run-on sentence.
+tagline: Go on the GCC Ada toolchain
+
+# minima puts *every* page in the header nav by default, which dumped all
+# ADRs, journal entries and incidents (plus the ADR template) into the top
+# bar. Keep the nav to the few pages a visitor actually wants. Must be
+# non-empty: minima's `| default:` treats [] as unset and lists everything.
+header_pages:
+  - imperfections.md
+  - style_go.md
+  - style_ada.md
+
+# The ADR template is a scaffold, not a decision; don't publish it.
+exclude:
+  - adr/template.md

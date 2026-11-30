@@ -3,8 +3,6 @@ layout: home
 title: GADA — Go on Ada
 ---
 
-# GADA — Go on Ada
-
 **GADA transpiles Go source to Ada source and runs it on the GCC Ada
 toolchain.** The output executes against a Go-semantics-preserving
 runtime library written in Ada: goroutines on Ada tasks, channels on

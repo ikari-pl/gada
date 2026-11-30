@@ -1,0 +1,83 @@
+# Conformance cases that are KNOWN to fail today. Ratchet (tools/conformance.sh):
+#   - a case listed here must still fail; once it passes, the gate fails
+#     until its line is deleted (so a fix can never silently regress);
+#   - any failing case NOT listed here fails the gate.
+#
+# Format: <case> <tag> <reason...>
+#   tag = lang:<area>  a Go language construct GADA rejects or miscompiles
+#                      (Phase 9 exits only when no lang: line is left)
+#         std:<pkg>    a stdlib API/runtime gap (Phase 10)
+# The tag names the FIRST blocker the case hits, not the case's topic: a
+# case may expose a second blocker once the first is fixed, and is then
+# re-tagged. Seeded from BASELINE-2026-11-30.tsv and a live `make
+# conformance` run on 2026-11-30.
+
+# --- language -------------------------------------------------------------
+lang_blank_assign         lang:blank            `_ = x` emitted as an Ada identifier `_`
+lang_closure              lang:closures         function literals (*ast.FuncLit) unsupported
+lang_compound_int         lang:compound_assign  `+=` and friends unsupported
+lang_forloop              lang:incdec           `i++` (*ast.IncDecStmt) unsupported
+lang_generics             lang:generics         type parameters not lowered (T is not a struct/interface)
+lang_goroutine_closure    lang:closures         `go func(){...}()` needs function literals
+lang_incdec_local         lang:incdec           `n++` on a local unsupported
+lang_map_str              lang:compound_assign  `m[k] += v` (then map[string]V keys)
+lang_method_ptr           lang:define           `c := &C{}`: := RHS must be a literal/composite
+lang_multi_ret_err        lang:multi_return     user `func f() (int, error)` multi-value return
+lang_panic_str            lang:closures         `defer func(){ recover() }()` needs function literals
+lang_param_mut            lang:slices           len() of a non-identifier slice expression
+lang_ptr                  lang:incdec           `*p++` unsupported
+lang_runes                lang:range            `range` over a string
+lang_slice_lit            lang:range            `range` over a slice
+lang_slice2d              lang:composites       elided element types in `[][]int{{...}}`
+lang_str_concat           lang:define           `s := a + b`: := RHS must be a literal/composite
+std_bufio_NewReader       lang:numeric          rune literal 'x' (CHAR) unsupported
+std_crc32_var             lang:numeric          uint32 type unsupported
+std_idiom_strconv_basic   lang:numeric          rune literal 'x' (CHAR) unsupported
+std_runtime_GOOS          lang:define           `x := runtime.GOOS`: := RHS must be a literal/composite
+std_time_Duration         lang:define           `d := 2 * time.Second`: := RHS must be a literal/composite
+std_idiom_http_client     lang:define           `:=` outside the head of a function body
+std_idiom_net_dial        lang:define           `:=` outside the head of a function body
+std_idiom_time_basic      lang:define           `:=` outside the head of a function body
+std_idiom_sync_basic      lang:pkg_vars         top-level `var` declarations unsupported
+std_strconv_ParseInt      lang:multi_return     2-LHS out-call needs plain identifiers with known types
+std_idiom_json_struct     lang:composites       `string` struct field unsupported
+std_idiom_xml_marshal     lang:composites       `string` struct field unsupported
+std_json_Marshal_map      lang:composites       map[string]V keys unsupported
+std_strings_Join          lang:composites       `[]string{...}` composite literal unsupported
+std_base64_Std            lang:methods          package-level stdlib var `base64.StdEncoding` not mapped
+std_idiom_base64_std      lang:methods          package-level stdlib var `base64.StdEncoding` not mapped
+std_binary_BE             lang:methods          `binary.BigEndian.Uint32` selector chain through a package var
+std_idiom_binary_order    lang:methods          direct (non-interface) method call PutUint32
+std_csv_ReadAll           lang:methods          `*csv.Reader` pointer to a stdlib type
+std_idiom_csv_reader      lang:methods          `*csv.Reader` pointer to a stdlib type
+std_idiom_bufio_scanner   lang:methods          `*bufio.Scanner` pointer to a stdlib type
+std_fnv_New32a            lang:methods          stdlib-typed value `hash.Hash32` not usable
+std_idiom_sha256_stream   lang:methods          stdlib-typed value `hash.Hash` not usable
+std_idiom_bytes_buffer    lang:methods          stdlib-typed value `bytes.Buffer` not usable
+std_idiom_strings_builder lang:methods          stdlib-typed value `strings.Builder` not usable
+std_sync_WaitGroup        lang:methods          direct (non-interface) method call wg.Done
+
+# --- stdlib ---------------------------------------------------------------
+std_adler32_Checksum      std:adler32           adler32.Checksum not mapped (call result type unknown)
+std_bytes_ToUpper         std:bytes             bytes.ToUpper missing from Gada.Std.Bytes
+std_crc32_IEEE            std:crc32             crc32.ChecksumIEEE not mapped (call result type unknown)
+std_idiom_hash_crc_fnv    std:crc32             crc32.ChecksumIEEE not mapped (call result type unknown)
+std_crc64_Checksum        std:crc64             crc64.Checksum not mapped (call result type unknown)
+std_errors_New            std:errors            err.Error() not a primitive of Gada.Std.Errors.Error'Class
+std_fmt_Errorf            std:fmt               fmt.Errorf not routed (no Gada.Std.Fmt in emission)
+std_fmt_Sprintf           std:fmt               fmt.Sprintf not routed (no Gada.Std.Fmt in emission)
+std_idiom_errors_basic    std:fmt               fmt.Errorf not routed (no Gada.Std.Fmt in emission)
+std_idiom_fmt_basic       std:fmt               fmt.Printf lowered as a method call
+std_idiom_http_handler    std:fmt               fmt.Fprintf lowered as a method call
+std_idiom_runtime_basic   std:fmt               fmt.Println of bool arguments
+std_idiom_strings_basic   std:fmt               fmt.Println of bool arguments
+std_hex_Decode            std:hex               emitted code misses `with Gada.Std.Bytes;`
+std_idiom_hex_decode      std:hex               hex.DecodeString arity mismatch with Gada.Std.Encoding.Hex
+std_http_StatusText       std:http              http.StatusText missing from Gada.Std.Http
+std_io_ReadAll            std:io                Gada.Std.Bytes unit / strings.NewReader missing
+std_idiom_io_readall      std:io                Gada.Std.Bytes unit missing
+std_net_ParseIP           std:net               net.IP has no String/To_String
+std_os_Getenv             std:os                os.Getenv missing from Gada.Std.OS
+std_idiom_os_basic        std:os                os.WriteFile missing from Gada.Std.OS
+std_time_Now              std:time              time.Time has no Year method
+std_xml_Marshal_int       std:xml               Gada.Std.Bytes unit missing; xml.Marshal arity mismatch

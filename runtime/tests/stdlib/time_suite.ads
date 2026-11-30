@@ -26,6 +26,7 @@ package Time_Suite is
    procedure Test_Zones_Non_UTC (T : in out
       AUnit.Test_Cases.Test_Case'Class);
    procedure Test_After (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Sleep (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Timer_Stop (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Nonpositive (T : in out
       AUnit.Test_Cases.Test_Case'Class);

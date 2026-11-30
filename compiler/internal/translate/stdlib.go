@@ -79,6 +79,39 @@ func (tr *translator) stdlibCall(c *ast.CallExpr) (*ir.Call, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	// Phase 7: `http.ListenAndServe(addr, nil)` — the nil handler
+	// means "the default mux", which the Ada port serves implicitly,
+	// so drop the argument.
+	if path == "net/http" && sel.Sel.Name == "ListenAndServe" &&
+		len(args) == 2 {
+		if lit, ok := args[1].(*ir.Lit); ok && lit.Kind == ir.LitNil {
+			args = args[:1]
+		}
+	}
+	// Phase 7: `json.Unmarshal(data, &v)` — the Go pointer-to-target
+	// becomes the Ada out-parameter directly, so drop the `&` and pass
+	// the operand itself; the emitter appends it as an out-arg.
+	if path == "encoding/json" && sel.Sel.Name == "Unmarshal" &&
+		len(args) == 2 {
+		if u, ok := args[1].(*ir.UnaryOp); ok && u.Op == "&" {
+			args[1] = u.X
+		}
+	}
+	// Phase 7: `http.Post(url, ct, bytes.NewReader(b))` — the port's
+	// Post takes the body as a Byte_Slice directly, so unwrap the
+	// NewReader wrapper and pass the slice itself.
+	if path == "net/http" && sel.Sel.Name == "Post" && len(args) == 3 {
+		if c2, ok := args[2].(*ir.Call); ok && len(c2.Args) == 1 {
+			if fsel, ok := c2.Fun.(*ir.Selector); ok &&
+				fsel.Sel == "NewReader" {
+				if xid, ok := fsel.X.(*ir.Ident); ok {
+					if tr.imports[xid.Name] == "bytes" {
+						args[2] = c2.Args[0]
+					}
+				}
+			}
+		}
+	}
 	call := &ir.Call{
 		Fun:  &ir.Selector{X: &ir.Ident{Name: id.Name}, Sel: sel.Sel.Name},
 		Args: args,
@@ -106,6 +139,20 @@ var fallbackResultTypes = map[string][]ir.Type{
 	},
 	"strings.Fields":    {&ir.SliceType{Elem: &ir.StringType{}}},
 	"strings.TrimSpace": {&ir.StringType{}},
+	"encoding/json.Marshal": {
+		&ir.SliceType{Elem: &ir.ByteType{}},
+		&ir.ErrorType{},
+	},
+	"encoding/json.Unmarshal": {&ir.ErrorType{}},
+	"net/http.ListenAndServe": {&ir.ErrorType{}},
+	"net/http.Get": {
+		&ir.PointerType{Elem: &ir.NamedType{Name: "Response"}},
+		&ir.ErrorType{},
+	},
+	"net/http.Post": {
+		&ir.PointerType{Elem: &ir.NamedType{Name: "Response"}},
+		&ir.ErrorType{},
+	},
 }
 
 // goTypesToIR converts a go/types type to the IR type(s) it denotes.
@@ -152,6 +199,12 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 	case *types.Chan:
 		if elem := tr.goOneToIR(t.Elem()); elem != nil {
 			return &ir.ChanType{Elem: elem}
+		}
+	case *types.Pointer:
+		// Phase 7: *http.Response / *http.Request arrive here from
+		// call result types; carry the pointee.
+		if elem := tr.goOneToIR(t.Elem()); elem != nil {
+			return &ir.PointerType{Elem: elem}
 		}
 	case *types.Named:
 		// The predeclared `error` arrives as a *types.Named whose

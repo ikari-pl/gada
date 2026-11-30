@@ -225,11 +225,6 @@ lines = [54, 55, 100, 157, 189, 298, 359, 459, 469, 509, 578]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
-file = "runtime/src/gada-std-bytes.adb"
-lines = [28, 122, 166]
-reason = "gcov terminator artifacts — see runtime/COVERAGE.md"
-
-[[exclude]]
 file = "runtime/src/gada-std-bufio.adb"
 lines = [51, 111, 194, 314]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
@@ -288,14 +283,95 @@ reason = "untriggerable read-error arm + lcov terminators + argv loop — see ru
 # runtime/COVERAGE.md (gada-std-runtime).
 [[exclude]]
 file = "runtime/src/gada-std-runtime.adb"
-lines = [37]
-reason = "end GOMAXPROCS terminator — see runtime/COVERAGE.md"
+lines = [31]
+reason = "end Go_Max_Procs terminator — see runtime/COVERAGE.md"
 
-# Gada.Core.Process.Finish's default arm calls GNAT.OS_Lib.OS_Exit,
-# which ends the test runner; Process_Suite drives every other line
-# through an installed exit handler. Rationale: runtime/COVERAGE.md
-# (gada-core-process).
 [[exclude]]
 file = "runtime/src/gada-core-process.adb"
 lines = [22]
 reason = "default OS_Exit arm ends the process — see runtime/COVERAGE.md"
+
+# Phase 7 wave 3 (net): Parse_IPv4's `Part < 4 and then Dot = 0` arm is
+# unreachable — the Count(S, ".") = 3 guard guarantees a dot remains
+# in the suffix for parts 1..3, so Index never returns 0 there.
+# Rationale: runtime/COVERAGE.md (gada-std-net).
+[[exclude]]
+file = "runtime/src/gada-std-net.adb"
+lines = [82]
+reason = "Parse_IPv4 Dot=0 arm unreachable behind Count=3 guard — see runtime/COVERAGE.md"
+
+# gnatcoverage/lcov 2.4 no-return-block misattribution on declare-block
+# and subprogram terminator lines (same class as gada-std-time.adb).
+# Rationale: runtime/COVERAGE.md (gada-std-net, gada-std-bytes).
+[[exclude]]
+file = "runtime/src/gada-std-net.adb"
+lines = [92, 96, 141, 176, 230, 279, 280, 452, 453, 484, 820, 982, 1014]
+reason = "end-of-block/subprogram terminators — see runtime/COVERAGE.md"
+
+[[exclude]]
+file = "runtime/src/gada-std-bytes.adb"
+lines = [38, 132, 176]
+reason = "end To_String / end loop terminators — see runtime/COVERAGE.md"
+
+# Resolve's "resolved but no IPv4 address" arm (v6-only names): v1
+# sockets are IPv4-only, and on Linux CI every resolvable name used by
+# the suite (localhost) has a v4 entry, so the post-loop fall-through
+# is defensive only. The Inet6 arm of To_IP is unreachable in v1
+# because every socket is created AF_INET, so no Inet6 Sock_Addr is
+# ever produced; Addr_Image's non-inet guard is the same defensive
+# class. Rationale: runtime/COVERAGE.md (gada-std-net).
+[[exclude]]
+file = "runtime/src/gada-std-net.adb"
+lines = [455, 456, 478, 479, 480, 481, 507]
+reason = "Resolve no-v4 arm + To_IP Inet6 arm + Addr_Image guard: v1 is IPv4-only — see runtime/COVERAGE.md"
+
+# Nested `when others => null` inside the Socket_Error cleanup handlers
+# of Dial/Listen/Listen_Packet: only reachable if Close_Socket itself
+# raises, which needs fault injection — CI cannot trigger it
+# deterministically. Rationale: runtime/COVERAGE.md (gada-std-net).
+[[exclude]]
+file = "runtime/src/gada-std-net.adb"
+lines = [704, 814, 976]
+reason = "Close_Socket failure arm in Socket_Error handlers — see runtime/COVERAGE.md"
+
+# Phase 7 wave 3 (json, item 2a). Unreachable-by-construction arms:
+# Unescape's `Code > 16#FFFF#` reject (145-146) — four hex digits cap
+# Code at 0xFFFF; Parse_Scalar's Constraint_Error arms on
+# Long_Float'Value (413-414, 425-426) — a syntactically valid JSON
+# number always parses as a float64; Marshal's NaN arm (485-487) —
+# no portable way to produce a non-finite Long_Float literal.
+# Rationale: runtime/COVERAGE.md (gada-std-json).
+[[exclude]]
+file = "runtime/src/gada-std-json.adb"
+lines = [145, 146, 392, 393, 404, 405, 606, 607, 608]
+reason = "unreachable-by-construction / non-portable arms — see runtime/COVERAGE.md"
+
+# lcov 2.4 no-return-block misattribution on declare/end-case/
+# subprogram-header lines in gada-std-json.adb (same class as
+# gada-std-net.adb). Rationale: runtime/COVERAGE.md (gada-std-json).
+[[exclude]]
+file = "runtime/src/gada-std-json.adb"
+lines = [153, 220, 228, 264, 310, 411, 477, 638, 665, 689, 711]
+reason = "lcov block-terminator artifacts — see runtime/COVERAGE.md"
+
+# Phase 7 wave 3 (net/http). 122/181/229/323/446/558-559: `end X;`/block
+# terminators; 126: Read_Request subprogram-header line; 160/210/510:
+# `declare` markers — all lcov 2.4 misattribution (same class as
+# gada-std-time.adb / gada-std-json.adb). 147-148 and 245-247: the
+# N = 0-without-error arms — Gada.Std.Net.Conn.Read always sets
+# Err = EOF on orderly shutdown, so N = 0 implies E /= No_Error;
+# defensive, unreachable. 166-167: First_Lf = 0 arm — unreachable
+# because Hd > 0 already guarantees a CRLF inside Head.
+# 391-392: the accept loop's top-of-loop Stopping arm — only fires when
+# Stop lands while the loop is inside Serve_One (the suite always stops
+# while blocked in Accept_K, which takes the post-accept arm at 399-402);
+# racy, not deterministically triggerable. 396-397: the Accept_K error
+# arm — Stop wakes a blocked accept via a self-connect that succeeds, and
+# genuine accept errors (EMFILE/ENFILE) are not CI-triggerable.
+# 495-497: client write-error arm of Do_Request — needs EPIPE/RST;
+# tests only close after the server read the full request.
+# Rationale: runtime/COVERAGE.md (gada-std-http).
+[[exclude]]
+file = "runtime/src/gada-std-http.adb"
+lines = [122, 126, 147, 148, 160, 166, 167, 181, 210, 229, 245, 246, 247, 323, 391, 392, 396, 397, 446, 495, 496, 497, 510, 558, 559]
+reason = "lcov terminator artifacts + unreachable defensive arms + non-CI-triggerable socket error arms — see runtime/COVERAGE.md"

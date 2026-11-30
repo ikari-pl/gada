@@ -182,7 +182,9 @@ type emitter struct {
 	interfaceNames       map[string]bool     // file-wide set of interface type names, so typeName renders a NamedType referring to an interface as the class-wide `Name'Class` view (which dispatches) rather than a plain type name. Populated alongside structByName.
 	dispatchMethodNames  map[string]bool     // file-wide set of interface method names — the only methods with an emitted subprogram (5b-i abstract op + 5c overriding body) and hence the only callable ones. A method-call selector whose name is absent would emit a dangling `X.M`, so emitCallStmt rejects it. Populated alongside interfaceNames.
 	emptyInterfaceNames  map[string]bool     // file-wide set of method-less interface names (Go's `any`, or a named `interface{}`). No concrete type derives an empty interface (5b), so a type assertion `x.(T)` whose operand is one has no legal Ada view conversion; emitTypeAssert rejects it. Populated alongside interfaceNames.
-	stdlibImports        map[string]string   // Go local import name → Ada package (e.g. "strings" → "Gada.Std.Strings"), from ir.StdlibPackages. Drives the `with Gada.Std.*;` clauses and the qualified-call lowering of `strings.ToUpper(x)` → `Gada.Std.Strings.To_Upper (X)`.
+	needsHandlerAccess   bool                // a http.HandleFunc(p, fn) call takes fn'Address as a library-level access value, so package main must use the three-unit Main_Types layout (siblings at library level), not nest them in procedure Main
+	needsHTTPServerStop  bool                // a http.ListenAndServe call is live at exit; emit Gada.Std.Http.Stop_Server before Scheduler.Shutdown so the blocked accept loop can finish and Drain cannot hang
+	stdlibImports        map[string]string   // Go local import name → Ada package (e.g. "strings" → "Gada.Std.Strings"), from StdlibPackages. Drives the `with Gada.Std.*;` clauses and the qualified-call lowering of `strings.ToUpper(x)` → `Gada.Std.Strings.To_Upper (X)`.
 	needsUnbounded       bool                // a []string ([]string → String_Vectors of Unbounded_String) is used → `with Ada.Strings.Unbounded;`
 	needsStdErrors       bool                // an error-typed value (e.g. os.ReadFile's err) is used → `with Gada.Std.Errors;`
 	needsStdBytes        bool                // a []byte value (os.ReadFile result, string([]byte)) is used → `with Gada.Std.Bytes;`
@@ -193,6 +195,8 @@ type emitter struct {
 	unboundedStrings     map[string]bool     // local string vars, declared as Unbounded_String (Ada String objects are bound-constrained; Go strings are variable-length).
 	discardSeq           int                 // numbering for the Discard_N locals that stand in for `_` in stdlib out-call positions (unique per file)
 	inMainExitLoop       bool                // emitting main\'s body inside the Go_Main_Body loop: a bare `return` lowers to `exit Go_Main_Body;` so Exit_Main still runs (ADR-0011)
+	jsonStructOrder      []string            // Phase 7 item 2b: struct types needing generated Json_Marshal_T/Json_Unmarshal_T, in discovery order
+	jsonStructSeen       map[string]bool     // dedup set for jsonStructOrder
 	pendingRecvs         []pendingChanRecv   // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
 	pendingAsserts       []pendingTypeAssert // per-subprogram queue of `v, ok := x.(T)` (comma-ok, item 6b) defines whose body-side membership-test + guarded-conversion block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order (same "RHS evaluates at the := point" rule). Reset at every emitSubprogram call.
 	err                  error
@@ -267,6 +271,8 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		stdlibImports:       map[string]string{},
 		deferredDecls:       map[string]bool{},
 		unboundedStrings:    map[string]bool{},
+		jsonStructOrder:     []string{},
+		jsonStructSeen:      map[string]bool{},
 	}
 	for _, imp := range f.Imports {
 		local := ir.ImportLocalName(imp, f.Aliases[imp])
@@ -303,10 +309,12 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		if imp == "strings" {
 			e.needsUnbounded = true
 		}
-		if imp == "os" || imp == "errors" {
+		if imp == "os" || imp == "errors" || imp == "net" ||
+			imp == "encoding/json" || imp == "net/http" {
 			e.needsStdErrors = true
 		}
-		if imp == "os" || imp == "bytes" {
+		if imp == "os" || imp == "bytes" || imp == "net" ||
+			imp == "encoding/json" || imp == "net/http" {
 			e.needsStdBytes = true
 		}
 	}
@@ -533,6 +541,38 @@ func (e *emitter) recordSliceElem(elem ir.Type) {
 	}
 }
 
+// detectHandlerAccess implements the Phase 7 needsHandlerAccess
+// pre-scan: `http.HandleFunc(p, fn)` lowers to `Handle_Func (p,
+// fn'Access)`; fn'Access to the library-level Handler_Func is only
+// legal when fn is a library-level subprogram, so a package main file
+// with such a call must use the Main_Types layout (siblings at library
+// level) rather than nesting them in procedure Main.
+func (e *emitter) detectHandlerAccess(c *ir.Call) {
+	sel, ok := c.Fun.(*ir.Selector)
+	if !ok {
+		return
+	}
+	if id, ok := sel.X.(*ir.Ident); ok {
+		if pkg, ok := e.stdlibImports[id.Name]; ok && pkg == "Gada.Std.Http" &&
+			sel.Sel == "ListenAndServe" {
+			e.needsHTTPServerStop = true
+		}
+	}
+	if sel.Sel != "HandleFunc" || len(c.Args) != 2 {
+		return
+	}
+	id, ok := sel.X.(*ir.Ident)
+	if !ok {
+		return
+	}
+	if pkg, ok := e.stdlibImports[id.Name]; !ok || pkg != "Gada.Std.Http" {
+		return
+	}
+	if _, ok := c.Args[1].(*ir.Ident); ok {
+		e.needsHandlerAccess = true
+	}
+}
+
 func (e *emitter) walkStmts(stmts []ir.Stmt) {
 	for _, s := range stmts {
 		e.walkStmt(s)
@@ -562,6 +602,7 @@ func (e *emitter) walkStmt(s ir.Stmt) {
 			e.walkExpr(x)
 		}
 	case *ir.Call:
+		e.detectHandlerAccess(s)
 		e.walkExpr(s.Fun)
 		for _, x := range s.Args {
 			e.walkExpr(x)
@@ -675,6 +716,19 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		if x.Capacity != nil {
 			e.walkExpr(x.Capacity)
 		}
+	case *ir.MakeSlice:
+		// Phase 7: `make ([]byte, N)` rides Gada.Std.Bytes.Byte_Slice
+		// (needsStdBytes); other element types record their slice
+		// instantiation seam like a slice literal.
+		if _, isByte := x.Elem.(*ir.ByteType); isByte {
+			e.needsStdBytes = true
+		} else {
+			e.recordSliceElem(x.Elem)
+			e.recordTypeInTree(x.Elem)
+		}
+		if x.Len != nil {
+			e.walkExpr(x.Len)
+		}
 	case *ir.ChanRecv:
 		// `<-c` doesn't itself declare an element type — its operand
 		// (a chan-typed Ident) was registered when the chan was
@@ -696,6 +750,7 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		// Call args are expressions too — the pre-scan must see them
 		// (e.g. `time.After(200 * time.Millisecond)` sets the Duration
 		// use-type flag from inside the arg list).
+		e.detectHandlerAccess(x)
 		e.walkExpr(x.Fun)
 		for _, a := range x.Args {
 			e.walkExpr(a)
@@ -716,6 +771,10 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		e.walkExpr(x.Low)
 		e.walkExpr(x.High)
 	case *ir.BuiltinCall:
+		if x.Name == "bytes" {
+			// Phase 7: []byte(s) conversion needs the Bytes package.
+			e.needsStdBytes = true
+		}
 		if x.Name == "len" && len(x.Args) == 1 {
 			if sel, ok := x.Args[0].(*ir.Selector); ok {
 				if xid, ok := sel.X.(*ir.Ident); ok && xid.Name == "os" &&
@@ -857,6 +916,10 @@ func (e *emitter) run() error {
 			for _, p := range append(append([]*ir.Param{}, fn.Params...), fn.Results...) {
 				e.noteErrorType(p.Type)
 			}
+			// Phase 7 item 2b: rewrite struct-typed json.Marshal /
+			// json.Unmarshal calls to generated per-struct procedures
+			// (localTypes is populated for fn right above).
+			e.rewriteJSONStructCalls(fn)
 		}
 	}
 	withs := e.collectWiths()
@@ -866,7 +929,7 @@ func (e *emitter) run() error {
 	// emit three units: a spec (types + abstract op specs + overriding
 	// specs + plain-function specs), a body (subprogram bodies +
 	// metadata elaboration), and the Main procedure itself.
-	if e.pkgName == "main" && e.fileHasInterfaces() {
+	if e.pkgName == "main" && (e.fileHasInterfaces() || e.needsHandlerAccess) {
 		e.emitMainUnits(withs)
 		return e.err
 	}
@@ -1157,6 +1220,18 @@ var syncTypeNames = map[string]bool{
 	"Cond": true,
 }
 
+// netTypeNames are the Gada.Std.Net types whose methods lower to
+// dot-calls on the value (`ip.String()` -> `Ip.To_String`). The
+// access-to-protected ones (Conn, Listener, Packet_Conn) get an
+// explicit `.all` in the emitted call; IP is a plain record.
+var netTypeNames = map[string]bool{
+	"Conn": true, "Listener": true, "PacketConn": true, "IP": true,
+}
+
+var netAccessTypeNames = map[string]bool{
+	"Conn": true, "Listener": true, "PacketConn": true,
+}
+
 // stdlibValueType maps a translated named type to its qualified Ada
 // type when the corresponding stdlib import is present, so
 // `var mu sync.Mutex` declares `Mu : Gada.Std.Sync.Mutex;`.
@@ -1172,7 +1247,90 @@ func (e *emitter) stdlibValueType(name string) (string, bool) {
 			return "Gada.Std.Time.Time", true
 		}
 	}
+	if _, ok := e.stdlibImports["net"]; ok && netTypeNames[name] {
+		return "Gada.Std.Net." + goNameToAdaMember(name), true
+	}
+	if _, ok := e.stdlibImports["http"]; ok && httpTypeNames[name] {
+		return "Gada.Std.Http." + goNameToAdaMember(name), true
+	}
 	return "", false
+}
+
+// httpTypeNames are the Gada.Std.Http types whose declarations lower to
+// the port's Ada types when the net/http import is present.
+var httpTypeNames = map[string]bool{
+	"ResponseWriter": true, "Request": true,
+	"Response": true, "Client": true,
+}
+
+// httpAccessTypeNames are the http types that are access-to-protected
+// (methods lower with an explicit `.all`).
+var httpAccessTypeNames = map[string]bool{
+	"ResponseWriter": true,
+}
+
+// bitSizeArg locates Go's trailing `bitSize int` argument for the
+// stdlib members whose Ada ports drop it (Go float64 is the only float
+// type the compiler maps, so the ports have no bitSize parameter):
+// fully qualified Ada member -> index of the argument in the Go call.
+var bitSizeArg = map[string]int{
+	"Gada.Std.Strconv.Parse_Float":  1, // ParseFloat(s, bitSize)
+	"Gada.Std.Strconv.Format_Float": 3, // FormatFloat(f, fmt, prec, bitSize)
+}
+
+// stdlibCallArgs renders a stdlib call's Go arguments as Ada actuals,
+// dropping the bitSize argument the ports do not take. Only the
+// constant 64 is accepted there: 32 would need float32, which the
+// compiler does not map yet, so it fails loudly rather than silently
+// formatting at double precision.
+func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
+	drop := -1
+	if i, ok := bitSizeArg[e.emitExpr(c.Fun)]; ok && i < len(c.Args) {
+		lit, isLit := c.Args[i].(*ir.Lit)
+		switch {
+		case isLit && lit.Kind == ir.LitInt && lit.Value == "64":
+			drop = i
+		case isLit && lit.Kind == ir.LitInt && lit.Value == "32":
+			e.fail(fmt.Errorf("emit: bitSize 32 (float32) is not supported yet; only 64 is"))
+		default:
+			e.fail(fmt.Errorf("emit: bitSize must be the constant 64"))
+		}
+	}
+	args := make([]string, 0, len(c.Args))
+	for i, a := range c.Args {
+		if i != drop {
+			args = append(args, e.emitExpr(a))
+		}
+	}
+	return args
+}
+
+// emitCallExpr renders a stdlib package call `Pkg.Member (args…)` (no
+// parentheses for a nullary call), shared by statement and expression
+// position.
+
+// httpMethodCall renders a method call on a Gada.Std.Http-typed local:
+// `w.Write(b)` -> `W.all.Write`. Same misroute guards as netMethodCall.
+func (e *emitter) httpMethodCall(s *ir.Selector) (string, bool) {
+	id, ok := s.X.(*ir.Ident)
+	if !ok {
+		return "", false
+	}
+	if _, httpImported := e.stdlibImports["http"]; !httpImported {
+		return "", false
+	}
+	nt, ok := e.localTypes[id.Name].(*ir.NamedType)
+	if !ok || !httpTypeNames[nt.Name] {
+		return "", false
+	}
+	if e.localTypeNames[nt.Name] {
+		return "", false
+	}
+	member := adaIdent(s.Sel)
+	if netAccessTypeNames[nt.Name] || httpAccessTypeNames[nt.Name] {
+		return e.emitExpr(s.X) + ".all." + member, true
+	}
+	return e.emitExpr(s.X) + "." + member, true
 }
 
 // println writes a single line, prefixed with the current indent
@@ -1462,6 +1620,14 @@ func (e *emitter) emitMainUnits(withs []string) {
 		e.println("package body " + typesPkg + " is")
 		e.println("")
 		e.indent++
+		// JSON marshalers must precede the subprogram bodies that call
+		// them: Ada has no forward references within a declarative
+		// part, so a Json_Marshal_T emitted after the handler body
+		// that references it would not compile.
+		if len(e.jsonStructOrder) > 0 {
+			e.emitJSONMarshalers()
+			e.println("")
+		}
 		for i, fn := range l.others {
 			if i > 0 {
 				e.println("")
@@ -1580,6 +1746,13 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	}
 	if nestedTypes && (hasSlices || hasMaps || hasChans || hasSelectors || hasPanic) && (len(others) > 0 || len(mainDecls) > 0) {
 		e.println("")
+	}
+	if len(e.jsonStructOrder) > 0 {
+		if nestedTypes && (hasTypes || hasInst || len(others) > 0 ||
+			len(mainDecls) > 0) {
+			e.println("")
+		}
+		e.emitJSONMarshalers()
 	}
 	if nestedTypes {
 		for i, fn := range others {
@@ -1843,8 +2016,14 @@ func (e *emitter) emitPackageBody() {
 	if hasPanic {
 		e.emitPanicInstantiation()
 	}
-	if (hasTypes || hasSlices || hasMaps || hasChans || hasSelectors || hasPanic) && len(fns) > 0 {
+	if (hasTypes || hasSlices || hasMaps || hasChans || hasSelectors || hasPanic || len(e.jsonStructOrder) > 0) && len(fns) > 0 {
 		e.println("")
+	}
+	if len(e.jsonStructOrder) > 0 {
+		e.emitJSONMarshalers()
+		if len(fns) > 0 {
+			e.println("")
+		}
 	}
 	for i, fn := range fns {
 		if i > 0 {
@@ -1992,8 +2171,13 @@ func inferRHSType(x ir.Expr) (ir.Type, bool) {
 		}
 	case *ir.SliceLit:
 		return &ir.SliceType{Elem: x.Elem}, true
+	case *ir.MakeSlice:
+		return &ir.SliceType{Elem: x.Elem}, true
 	case *ir.MapLit:
 		return &ir.MapType{Key: x.Key, Value: x.Value}, true
+	case *ir.StructLit:
+		// `p := Point{...}` binds p to the named struct type.
+		return &ir.NamedType{Name: x.TypeName}, true
 	case *ir.TypeAssert:
 		// `v := x.(T)` (single-value, item 6a) binds v to the asserted
 		// type T. The comma-ok form never lands here: populateLocals
@@ -2072,40 +2256,45 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 	}
 }
 
-// bitSizeArg locates Go's trailing `bitSize int` argument for the
-// stdlib members whose Ada ports drop it (Go float64 is the only float
-// type the compiler maps, so the ports have no bitSize parameter):
-// fully qualified Ada member → index of the argument in the Go call.
-var bitSizeArg = map[string]int{
-	"Gada.Std.Strconv.Parse_Float":  1, // ParseFloat(s, bitSize)
-	"Gada.Std.Strconv.Format_Float": 3, // FormatFloat(f, fmt, prec, bitSize)
-}
-
-// stdlibCallArgs renders a stdlib call's Go arguments as Ada actuals,
-// dropping the bitSize argument the ports do not take. Only the
-// constant 64 is accepted there: 32 would need float32, which the
-// compiler does not map yet, so it fails loudly rather than silently
-// formatting at double precision.
-func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
-	drop := -1
-	if i, ok := bitSizeArg[e.emitExpr(c.Fun)]; ok && i < len(c.Args) {
-		lit, isLit := c.Args[i].(*ir.Lit)
-		switch {
-		case isLit && lit.Kind == ir.LitInt && lit.Value == "64":
-			drop = i
-		case isLit && lit.Kind == ir.LitInt && lit.Value == "32":
-			e.fail(fmt.Errorf("emit: bitSize 32 (float32) is not supported yet; only 64 is"))
-		default:
-			e.fail(fmt.Errorf("emit: bitSize must be the constant 64"))
-		}
+// emitIOReadAllBody special-cases Phase 7 `body, err := io.ReadAll(r.Body)`
+// (define or plain assign): the http port's Request/Response Body_K
+// component is already the whole body as a Byte_Slice, so the read
+// lowers to a direct assign plus a nil error — the body is in memory,
+// and Gada.Std.IO.Read_All's Reader_Access signature does not apply.
+// lhs holds the two Ada-side LHS names. Returns false when c is not
+// that shape, leaving the caller to emit the generic out-call.
+func (e *emitter) emitIOReadAllBody(c *ir.Call, lhs []string) bool {
+	sel, ok := c.Fun.(*ir.Selector)
+	if !ok || sel.Sel != "ReadAll" || len(c.Args) != 1 || len(lhs) != 2 {
+		return false
 	}
-	args := make([]string, 0, len(c.Args))
-	for i, a := range c.Args {
-		if i != drop {
-			args = append(args, e.emitExpr(a))
-		}
+	xid, ok := sel.X.(*ir.Ident)
+	if !ok || xid.Name != "io" {
+		return false
 	}
-	return args
+	if _, imported := e.stdlibImports["io"]; !imported {
+		return false
+	}
+	bsel, ok := c.Args[0].(*ir.Selector)
+	if !ok || bsel.Sel != "Body" {
+		return false
+	}
+	bid, ok := bsel.X.(*ir.Ident)
+	if !ok {
+		return false
+	}
+	pt, ok := e.localTypes[bid.Name].(*ir.PointerType)
+	if !ok {
+		return false
+	}
+	nt, ok := pt.Elem.(*ir.NamedType)
+	if !ok || (nt.Name != "Request" && nt.Name != "Response") {
+		return false
+	}
+	e.needsStdErrors = true
+	e.println(lhs[0] + " := " + e.emitExpr(c.Args[0]) + ";")
+	e.println(lhs[1] + " := Gada.Std.Errors.No_Error;")
+	return true
 }
 
 // emitCallExpr renders a stdlib package call `Pkg.Member (args…)` (no
@@ -2129,6 +2318,9 @@ func (e *emitter) emitPendingHead() {
 	for _, ph := range e.pendingHead {
 		if ph.outCall != nil {
 			po := ph.outCall
+			if e.emitIOReadAllBody(po.call, po.lhs) {
+				continue
+			}
 			args := append(e.stdlibCallArgs(po.call), po.lhs...)
 			e.println(e.emitExpr(po.call.Fun) + " (" + strings.Join(args, ", ") + ");")
 		} else {
@@ -2182,6 +2374,8 @@ func (e *emitter) refsDeferred(x ir.Expr) bool {
 		return false
 	case *ir.MakeChan:
 		return e.refsDeferred(x.Capacity)
+	case *ir.MakeSlice:
+		return e.refsDeferred(x.Len)
 	case *ir.TypeAssert:
 		return e.refsDeferred(x.X)
 	case *ir.IndexExpr:
@@ -2856,6 +3050,9 @@ func (e *emitter) rhsIRType(x ir.Expr) ir.Type {
 		switch x.Name {
 		case "string":
 			return &ir.StringType{}
+		case "bytes":
+			// []byte(s) conversion (Phase 7).
+			return &ir.SliceType{Elem: &ir.ByteType{}}
 		case "len", "cap":
 			return &ir.IntType{}
 		}
@@ -3026,6 +3223,29 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 			return
 		}
 		e.emitChanRecvDecl(a, cr)
+		return
+	}
+	// Phase 7: `err := json.Unmarshal(data, &v)` — the call's second
+	// argument is the out-target, so the define declares only the
+	// error and the call statement runs at the top of the body with
+	// the target appended as an out-arg.
+	if c, ok := a.RHS[0].(*ir.Call); ok && len(c.ResultTypes) == 1 &&
+		e.isJSONUnmarshal(c) {
+		typ, terr := e.typeName(c.ResultTypes[0])
+		if terr != nil {
+			e.fail(terr)
+			return
+		}
+		decl := adaIdent(id.Name) + " : " + typ
+		if init := declInit(c.ResultTypes[0]); init != "" {
+			decl += " := " + init
+		}
+		e.println(decl + ";")
+		e.pendingHead = append(e.pendingHead,
+			pendingHeadInit{outCall: &pendingOutCall{
+				call: c, lhs: []string{adaIdent(id.Name)},
+			}})
+		e.deferredDecls[id.Name] = true
 		return
 	}
 	typ, err := e.inferDeclType(a.RHS[0])
@@ -3431,6 +3651,8 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 			return "", err
 		}
 		return pkg + ".Channel", nil
+	case *ir.MakeSlice:
+		return e.typeName(&ir.SliceType{Elem: x.Elem})
 	case *ir.StructLit:
 		// The literal names its own record type; no *types.Info needed.
 		return adaIdent(x.TypeName), nil
@@ -3456,6 +3678,9 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 		switch x.Name {
 		case "string":
 			return "String", nil
+		case "bytes":
+			// []byte(s) conversion (Phase 7).
+			return "Gada.Std.Bytes.Byte_Slice", nil
 		case "len", "cap":
 			return "Integer", nil
 		case "append":
@@ -3587,6 +3812,41 @@ func (e *emitter) emitAssign(a *ir.Assign) {
 	if a.Define {
 		e.fail(fmt.Errorf("emit: := outside head of function body not supported in Phase 1"))
 		return
+	}
+	// Phase 7: a 1-LHS plain assignment of json.Unmarshal
+	// (`err = json.Unmarshal(data, &v)`) emits the call with the LHS
+	// as the trailing out-arg — the target is a source argument, not
+	// a result, so this is `Gada.Std.Json.Unmarshal (Data, V, Err);`.
+	if c, ok := a.RHS[0].(*ir.Call); ok && len(a.LHS) == 1 &&
+		e.isJSONUnmarshal(c) {
+		args := make([]string, 0, len(c.Args)+1)
+		for _, arg := range c.Args {
+			args = append(args, e.emitExpr(arg))
+		}
+		args = append(args, e.emitExpr(a.LHS[0]))
+		e.println(e.emitExpr(c.Fun) + " (" + strings.Join(args, ", ") + ");")
+		return
+	}
+	// Phase 7: a 2-LHS plain assignment of an out-call
+	// (`n, err = conn.Read(buf)`) emits the call statement with the
+	// LHS as trailing out-params — same shape as the head-of-body
+	// define, minus the declarations.
+	if len(a.LHS) == 2 && len(a.RHS) == 1 {
+		if c, ok := a.RHS[0].(*ir.Call); ok && len(c.ResultTypes) == 2 {
+			lhsNames := []string{e.emitExpr(a.LHS[0]), e.emitExpr(a.LHS[1])}
+			if e.emitIOReadAllBody(c, lhsNames) {
+				return
+			}
+			args := make([]string, 0, len(c.Args)+2)
+			for _, arg := range c.Args {
+				args = append(args, e.emitExpr(arg))
+			}
+			for _, l := range a.LHS {
+				args = append(args, e.emitExpr(l))
+			}
+			e.println(e.emitExpr(c.Fun) + " (" + strings.Join(args, ", ") + ");")
+			return
+		}
 	}
 	if len(a.LHS) != 1 || len(a.RHS) != 1 {
 		e.fail(fmt.Errorf("emit: multi-value assignment not supported in Phase 1"))
@@ -3928,13 +4188,62 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 		e.emitFmtPrintln(c)
 		return
 	}
+	// Phase 7 item 2b: bare `json.Unmarshal(data, &v);` on a struct
+	// target (rewritten to Json_Unmarshal_T) — discard the error into
+	// a block-local and pass the target as the trailing out-arg.
+	if id, ok := c.Fun.(*ir.Ident); ok &&
+		strings.HasPrefix(id.Name, "Json_Unmarshal_") {
+		e.println("declare")
+		e.indent++
+		e.println("Err : Gada.Std.Errors.Error_Access;")
+		e.println("begin")
+		e.indent++
+		args := make([]string, 0, len(c.Args)+1)
+		for _, a := range c.Args {
+			args = append(args, e.emitExpr(a))
+		}
+		args = append(args, "Err")
+		e.println(e.emitExpr(c.Fun) + " (" + strings.Join(args, ", ") + ");")
+		e.indent--
+		e.println("end;")
+		e.indent--
+		return
+	}
 	// A selector-headed call whose prefix is a stdlib import name
 	// (`strings.ToUpper(s)`) is a qualified package call, not a method
 	// call: emit `Gada.Std.Strings.To_Upper (S);`.
 	if sel, ok := c.Fun.(*ir.Selector); ok {
 		if id, ok := sel.X.(*ir.Ident); ok {
 			if _, isStdlib := e.stdlibImports[id.Name]; isStdlib {
-				e.println(e.emitCallExpr(c) + ";")
+				fun := e.emitExpr(c.Fun)
+				args := e.stdlibCallArgs(c)
+				// Phase 7: bare `json.Unmarshal(data, &v);` statement
+				// — discard the error into a block-local and pass the
+				// target as the trailing out-arg.
+				if sel.Sel == "HandleFunc" && len(c.Args) == 2 {
+					if hid, ok := c.Args[1].(*ir.Ident); ok &&
+						e.funcByName[hid.Name] != nil {
+						args[1] = args[1] + "'Access"
+					}
+				}
+				if e.isJSONUnmarshal(c) {
+					e.println("declare")
+					e.indent++
+					e.println("Err : Gada.Std.Errors.Error_Access;")
+					e.println("begin")
+					e.indent++
+					args = append(args, "Err")
+					e.println(fun + " (" + strings.Join(args, ", ") + ");")
+					e.indent--
+					e.println("end;")
+					e.indent--
+					return
+				}
+				if len(args) == 0 {
+					e.println(fun + ";")
+				} else {
+					e.println(fun + " (" + strings.Join(args, ", ") + ");")
+				}
 				return
 			}
 		}
@@ -3950,6 +4259,48 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 				e.emitSyncMethodCall(nt.Name, sel, c.Args)
 				return
 			}
+		}
+		// Phase 7: a method call on a Gada.Std.Net value
+		// (`conn.Write(b)`) lowers to the routed protected dot-call
+		// `Conn.all.Write (B);` — same shape as the sync branch above.
+		if netFun, ok := e.netMethodCall(sel); ok {
+			args := make([]string, 0, len(c.Args))
+			for _, a := range c.Args {
+				args = append(args, e.emitExpr(a))
+			}
+			if len(args) == 0 {
+				e.println(netFun + ";")
+			} else {
+				e.println(netFun + " (" + strings.Join(args, ", ") + ");")
+			}
+			return
+		}
+		// Phase 7: net/http method call in statement position
+		// (`w.Write(b)` discarding the (int, error) results) — the Ada
+		// protected op has out-params, so wrap in a block with locals.
+		if httpFun, ok := e.httpMethodCall(sel); ok {
+			args := make([]string, 0, len(c.Args))
+			for _, a := range c.Args {
+				args = append(args, e.emitExpr(a))
+			}
+			if len(c.ResultTypes) == 2 {
+				e.println("declare")
+				e.indent++
+				e.println("N : Natural;")
+				e.println("Err : Gada.Std.Errors.Error_Access;")
+				e.println("begin")
+				e.indent++
+				args = append(args, "N", "Err")
+				e.println(httpFun + " (" + strings.Join(args, ", ") + ");")
+				e.indent--
+				e.println("end;")
+				e.indent--
+			} else if len(args) == 0 {
+				e.println(httpFun + ";")
+			} else {
+				e.println(httpFun + " (" + strings.Join(args, ", ") + ");")
+			}
+			return
 		}
 		// Otherwise `x.M(args)` is a method call (package-qualified calls
 		// other than stdlib ones are not supported). It emits as the Ada
@@ -4136,6 +4487,8 @@ func (e *emitter) emitExpr(x ir.Expr) string {
 		return e.emitStructLit(x)
 	case *ir.MakeChan:
 		return e.emitMakeChan(x)
+	case *ir.MakeSlice:
+		return e.emitMakeSlice(x)
 	case *ir.TypeAssert:
 		return e.emitTypeAssert(x)
 	case *ir.IndexExpr:
@@ -4199,6 +4552,20 @@ func (e *emitter) emitSliceLit(s *ir.SliceLit) string {
 // `Channels_Of_<T>.Make (1)` per the runtime's documented
 // behavioural approximation for unbuffered channels (see
 // `runtime/src/gada-async-channels-bounded.ads` § Make rationale).
+// emitMakeSlice lowers `make ([]T, N)` — Phase 7 supports the
+// `make ([]byte, N)` read-buffer shape as `Gada.Std.Bytes.New_Bytes (N)`
+// (and `make ([]byte)` as the empty vector).
+func (e *emitter) emitMakeSlice(x *ir.MakeSlice) string {
+	if _, isByte := x.Elem.(*ir.ByteType); !isByte {
+		e.fail(fmt.Errorf("emit: make ([]T, N) supports only []byte in Phase 7, got elem %s", x.Elem.NodeKind()))
+		return ""
+	}
+	if x.Len == nil {
+		return "Gada.Std.Bytes.Byte_Vectors.Empty_Vector"
+	}
+	return "Gada.Std.Bytes.New_Bytes (" + e.emitExpr(x.Len) + ")"
+}
+
 func (e *emitter) emitMakeChan(m *ir.MakeChan) string {
 	pkg, err := e.chanPkgForT(m.Elem)
 	if err != nil {
@@ -4490,6 +4857,14 @@ func (e *emitter) emitBuiltinCall(b *ir.BuiltinCall) string {
 		return e.emitSliceBuiltin(b)
 	case "delete":
 		return e.emitMapBuiltin(b)
+	case "bytes":
+		// []byte(x) conversion: only []byte(string) is supported
+		// (→ Gada.Std.Bytes.To_Bytes).
+		if len(b.Args) != 1 {
+			e.fail(fmt.Errorf("emit: []byte() takes exactly 1 arg, got %d", len(b.Args)))
+			return ""
+		}
+		return "Gada.Std.Bytes.To_Bytes (" + e.emitExpr(b.Args[0]) + ")"
 	case "string":
 		// string(x) conversion. Only string([]byte) is supported
 		// (→ Gada.Std.Bytes.To_String); other conversions ride a
@@ -4501,6 +4876,19 @@ func (e *emitter) emitBuiltinCall(b *ir.BuiltinCall) string {
 		if elem, ok := e.sliceElemForExpr(b.Args[0]); ok {
 			if _, isByte := elem.(*ir.ByteType); isByte {
 				return "Gada.Std.Bytes.To_String (" + e.emitExpr(b.Args[0]) + ")"
+			}
+		}
+		// Phase 7: string(resp.Body) / string(r.Body) — the http port's
+		// Request/Response Body_K component is a Byte_Slice.
+		if sel, ok := b.Args[0].(*ir.Selector); ok && sel.Sel == "Body" {
+			if id, ok := sel.X.(*ir.Ident); ok {
+				if pt, ok := e.localTypes[id.Name].(*ir.PointerType); ok {
+					if nt, ok := pt.Elem.(*ir.NamedType); ok &&
+						(nt.Name == "Response" || nt.Name == "Request") {
+						return "Gada.Std.Bytes.To_String (" +
+							e.emitExpr(b.Args[0]) + ")"
+					}
+				}
 			}
 		}
 		e.fail(fmt.Errorf("emit: string(x) conversion supported only for []byte, got %T", b.Args[0]))
@@ -5144,6 +5532,57 @@ func (e *emitter) emitUnaryOp(u *ir.UnaryOp) string {
 	return s
 }
 
+// isJSONUnmarshal reports whether c is `json.Unmarshal(data, &v)` —
+// the one stdlib call whose *argument* (not result) is an out-param,
+// so it lowers to a procedure call with the target appended after the
+// source args: `Gada.Std.Json.Unmarshal (Data, V, Err);`.
+func (e *emitter) isJSONUnmarshal(c *ir.Call) bool {
+	// Struct-typed calls were rewritten to Json_Unmarshal_T idents by
+	// the item-2b pre-pass; the out-arg shape is the same.
+	if id, ok := c.Fun.(*ir.Ident); ok {
+		return strings.HasPrefix(id.Name, "Json_Unmarshal_")
+	}
+	sel, ok := c.Fun.(*ir.Selector)
+	if !ok || sel.Sel != "Unmarshal" {
+		return false
+	}
+	id, ok := sel.X.(*ir.Ident)
+	if !ok {
+		return false
+	}
+	return e.stdlibImports[id.Name] == "Gada.Std.Json"
+}
+
+// netMethodCall renders a method call on a Gada.Std.Net-typed local:
+// `conn.Read(buf)` -> `Conn.all.Read`, `ip.String()` -> `Ip.To_String`.
+// The net import must be present and no local type may shadow the
+// name (same misroute guard as the sync dot-call path). ok=false when
+// the prefix is not a net-typed local.
+func (e *emitter) netMethodCall(s *ir.Selector) (string, bool) {
+	id, ok := s.X.(*ir.Ident)
+	if !ok {
+		return "", false
+	}
+	if _, netImported := e.stdlibImports["net"]; !netImported {
+		return "", false
+	}
+	nt, ok := e.localTypes[id.Name].(*ir.NamedType)
+	if !ok || !netTypeNames[nt.Name] {
+		return "", false
+	}
+	if e.localTypeNames[nt.Name] {
+		return "", false
+	}
+	member := adaIdent(s.Sel)
+	if s.Sel == "String" {
+		member = "To_String"
+	}
+	if netAccessTypeNames[nt.Name] {
+		return e.emitExpr(s.X) + ".all." + member, true
+	}
+	return e.emitExpr(s.X) + "." + member, true
+}
+
 // emitSelector special-cases `fmt.Println` (the only stdlib symbol
 // the Phase 1 corpus uses). Every other selector falls through to a
 // dotted Ada reference; that path is exercised in error tests but
@@ -5157,6 +5596,15 @@ func (e *emitter) emitSelector(s *ir.Selector) string {
 		if pkg, ok := e.stdlibImports[id.Name]; ok {
 			return pkg + "." + goNameToAdaMember(s.Sel)
 		}
+	}
+	// Phase 7: a method call on a Gada.Std.Net value (`conn.Read(b)`,
+	// `ip.String()`) lowers to the routed dot-call above.
+	if netFun, ok := e.netMethodCall(s); ok {
+		return netFun
+	}
+	// Phase 7: same routing for net/http (`w.Write(b)` -> `W.all.Write`).
+	if httpFun, ok := e.httpMethodCall(s); ok {
+		return httpFun
 	}
 	// `fmt.Println` in statement position is intercepted by emitCallStmt
 	// (-> emitFmtPrintln), so it never reaches here. Any other selector
@@ -5271,6 +5719,15 @@ func (e *emitter) typeName(t ir.Type) (string, error) {
 			return "", err
 		}
 		return pkg + ".Channel", nil
+	case *ir.PointerType:
+		// v1: stdlib pointer types (*http.Request) map to the port's
+		// access type (`Gada.Std.Http.Request_Access`).
+		if nt, ok := t.Elem.(*ir.NamedType); ok {
+			if pkg, ok := e.stdlibValueType(nt.Name); ok {
+				return pkg + "_Access", nil
+			}
+		}
+		return "", fmt.Errorf("emit: pointer type over %T not supported (v1: stdlib types only)", t.Elem)
 	case nil:
 		return "", fmt.Errorf("emit: missing type")
 	}

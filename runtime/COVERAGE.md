@@ -527,6 +527,96 @@ Runtime_Suite (NumGoroutine/GOMAXPROCS/Gosched+GC all green in the same
 run; the GOMAXPROCS resize arm is covered by the main-task resize
 test). Same misattribution class as gada-std-time.adb.
 
+### `runtime/src/gada-std-net.adb` (Phase 7 wave 3)
+
+82 — `Parse_IPv4`'s `Part < 4 and then Dot = 0` arm. Unreachable:
+the `Count (S, ".") = 3` guard at line 66 guarantees a dot remains
+in the searched suffix for parts 1..3 (each iteration consumes exactly
+one dot and advances Pos past it), so `Index` never returns 0 there.
+92, 96, 141, 176, 230, 279, 280, 452, 453, 484, 820, 982, 1014 —
+declare-block, loop, exception-handler, and subprogram terminators;
+lcov 2.4 no-return-block misattribution class
+documented above (every contained line is hit by Net_Suite's parse,
+TCP, UDP, LookupHost, and error-path tests). 455-456 — `Resolve`'s
+"resolved but no IPv4 address" fall-through (v6-only names): v1
+sockets are IPv4-only and on Linux CI every resolvable name the suite
+uses (localhost) has a v4 entry; the v6-literal early-out above it IS
+covered by the `[::1]:80` dial error test, and the v4-found loop arm
+by the `localhost:0` listen control. 478-481 — `To_IP`'s
+`Family_Inet6` arm: v1 creates every socket with `Family_Inet`, so no
+Inet6 `Sock_Addr_Type` is ever produced and this arm cannot execute
+(the bracket-parse path in `Split_Address`, 395-400, IS covered by the
+`[::1]:80` dial error test — only the post-socket conversion arm is
+excluded). 507 — `Addr_Image`'s non-inet family guard, same defensive
+class. 704, 814, 976 — the nested `when others => null` inside the
+`Socket_Error` cleanup handlers of `Dial`/`Listen`/`Listen_Packet`:
+reachable only if `Close_Socket` itself raises during error cleanup,
+which needs fault injection; the handlers themselves (808-820,
+970-982) are covered by the `192.0.2.1:0` unassigned-bind tests. All
+other net lines — IP
+parse/format tables, Split_Address, Resolve, Dial/Listen/Listen_Packet
+happy + error paths, Conn/Listener/Packet_Conn ops incl. closed-socket
+and EOF arms, Lookup_Host — are covered by Net_Suite, not excluded.
+
+### `runtime/src/gada-std-json.adb` (Phase 7 wave 3, items 2a/2b)
+
+145-146 — `Unescape`'s `Code > 16#FFFF#` reject: unreachable, four hex
+digits cap Code at 0xFFFF (the surrogate-half reject at 140-142 IS
+covered by the `\uD800` bad case). 392-393, 404-405 — `Parse_Scalar_At`'s
+`Constraint_Error` arms on `Long_Float'Value`: a syntactically valid
+JSON number always parses as a float64, so these cannot fire (the
+int64-overflow → float-widening arm IS covered by the 20-digit test).
+606-608 — `Marshal`'s NaN arm: Go's encoder rejects NaN, but Ada has no
+portable non-finite `Long_Float` literal to test with. 153, 220, 228,
+264, 310, 411, 638, 665, 689, 711 — lcov 2.4 no-return-block
+misattribution on declare / end / subprogram-header lines (same class
+as gada-std-net.adb). Everything else — Escape/Unescape tables incl.
+2/3-byte UTF-8, Float_Image in both plain and scientific forms,
+Parse_Scalar over all scalar tokens plus malformed inputs, Parse_Object
+(member kinds, escaped keys, every malformed shape), Encode_Value over
+registered descriptors, and all four Marshal/Unmarshal overloads incl.
+null no-op and kind mismatch — is covered by Json_Suite, not excluded.
+
+### `runtime/src/gada-std-bytes.adb` (Phase 7 wave 3 delta)
+
+38, 132, 176 — `end To_String;` (Byte_Slice), `end loop;` in Join's
+`Append_All`, `end To_String;` (Buffer): lcov 2.4 block-terminator
+misattribution; the contained loop bodies are hit by Bytes_Suite and
+Net_Suite. The Phase 5 exclusions for this file (28, 122, 166) were
+superseded when the file was rewritten for Phase 7 and are replaced by
+this entry.
+
+### `runtime/src/gada-std-http.adb` (Phase 7 wave 3, items 3-4)
+
+122, 181, 229, 323, 446, 558-559 — `end To_Lower;` / block `end;` /
+`end Serve_One;` terminators; 126 — the `Read_Request` subprogram-header
+line; 160, 210, 510 — `declare` markers: lcov 2.4 no-return-block
+misattribution, same class as the
+gada-std-time.adb / gada-std-json.adb entries (every contained line of
+these blocks is hit by Http_Suite). 391-392 — the accept loop's
+top-of-loop `Stopping` arm: only fires when Stop lands while the loop is
+inside Serve_One; the suite always stops while the loop is blocked in
+Accept_K, which takes the post-accept stop arm (covered). Racy, not
+deterministically triggerable in CI. 147-148 and 245-247 — the
+`N = 0`-without-error arms of the header and body read loops:
+`Gada.Std.Net.Conn.Read` always sets `Err = EOF` on an orderly peer
+shutdown, so `N = 0` implies `E /= No_Error`; the arms are defensive
+and unreachable through the net layer. 166-167 — the `First_Lf = 0`
+arm: unreachable because `Hd > 0` (a CRLFCRLF was found) already
+guarantees a CRLF inside `Head`. 396-397 — the accept-error arm of
+`Listen_And_Serve`: `Stop_Server` wakes a blocked accept with a
+self-connect that succeeds, and genuine accept errors (EMFILE/ENFILE)
+are not deterministically triggerable in CI. 495-497 — the client
+write-error arm of `Do_Request`: it needs EPIPE/RST, and the tests only
+close connections after the server has read the full request.
+Everything else — mux register/lookup, Read_Request request line,
+header loop incl. Content-Length (last-header-line arm), the body read
+loop incl. its EOF arm (Http_Suite Test_Bad_Requests truncated-body
+case and Test_Split_Body), Write_Response, Serve_One incl. its
+exception handler (Test_Handler_Raises), the accept loop's stop paths,
+Split_URL, Do_Request happy + parse-error paths, Client Get/Post — is
+covered by Http_Suite, not excluded.
+
 ---
 
 ### Adding a new exception

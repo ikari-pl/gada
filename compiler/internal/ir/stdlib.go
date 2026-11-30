@@ -13,16 +13,19 @@ import (
 // expression position) and the emitter (which maps imports to `with`
 // clauses) share one source of truth.
 var StdlibPackages = map[string]string{
-	"errors":  "Gada.Std.Errors",
-	"strings": "Gada.Std.Strings",
-	"strconv": "Gada.Std.Strconv",
-	"bytes":   "Gada.Std.Bytes",
-	"io":      "Gada.Std.IO",
-	"bufio":   "Gada.Std.Bufio",
-	"os":      "Gada.Std.OS",
-	"sync":    "Gada.Std.Sync",
-	"time":    "Gada.Std.Time",
-	"runtime": "Gada.Std.Runtime",
+	"errors":        "Gada.Std.Errors",
+	"strings":       "Gada.Std.Strings",
+	"strconv":       "Gada.Std.Strconv",
+	"bytes":         "Gada.Std.Bytes",
+	"io":            "Gada.Std.IO",
+	"bufio":         "Gada.Std.Bufio",
+	"os":            "Gada.Std.OS",
+	"sync":          "Gada.Std.Sync",
+	"time":          "Gada.Std.Time",
+	"runtime":       "Gada.Std.Runtime",
+	"net":           "Gada.Std.Net",
+	"encoding/json": "Gada.Std.Json",
+	"net/http":      "Gada.Std.Http",
 }
 
 // StdlibWave1 is StdlibPackages' keys, sorted — used in the emitter's

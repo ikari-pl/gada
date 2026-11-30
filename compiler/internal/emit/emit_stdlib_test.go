@@ -692,6 +692,107 @@ func TestBareRecvTimeChan(t *testing.T) {
 	}
 }
 
+// TestNetDialAndMethodCalls pins the Phase 7 net lowering:
+// `conn, err := net.Dial("tcp", addr)` is a 2-LHS out-call declaring
+// `Conn : Gada.Std.Net.Conn;`, `n, err2 := conn.Read(buf)` lowers to the
+// protected dot-call `Conn.all.Read (Buf, N, Err2);`, statement method
+// calls lower to `Conn.all.Write (Buf);` / `Conn.all.Close;`, and
+// `ip.String()` on a value IP maps to `Ip.To_String`.
+func TestNetDialAndMethodCalls(t *testing.T) {
+	t.Parallel()
+	str := func(v string) *ir.Lit {
+		return &ir.Lit{Kind: ir.LitString, Value: "\"" + v + "\""}
+	}
+	out := emitMain(t, []string{"net"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("conn"), idn("err")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("net"), Sel: "Dial"},
+				Args: []ir.Expr{str("tcp"), idn("addr")},
+				ResultTypes: []ir.Type{
+					&ir.NamedType{Name: "Conn"}, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("buf")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.MakeSlice{Elem: &ir.ByteType{}, Len: litInt("64")}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("n"), idn("err2")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("conn"), Sel: "Read"},
+				Args: []ir.Expr{idn("buf")},
+				ResultTypes: []ir.Type{
+					&ir.IntType{}, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("ip")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:         &ir.Selector{X: idn("net"), Sel: "ParseIP"},
+				Args:        []ir.Expr{str("127.0.0.1")},
+				ResultTypes: []ir.Type{&ir.NamedType{Name: "IP"}},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("s")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:         &ir.Selector{X: idn("ip"), Sel: "String"},
+				ResultTypes: []ir.Type{&ir.StringType{}},
+			}},
+		},
+		&ir.ExprStmt{X: &ir.Call{
+			Fun:  &ir.Selector{X: idn("conn"), Sel: "Write"},
+			Args: []ir.Expr{idn("buf")},
+		}},
+		&ir.ExprStmt{X: &ir.Call{
+			Fun: &ir.Selector{X: idn("conn"), Sel: "Close"},
+		}},
+	)
+	for _, want := range []string{
+		"Gada.Std.Net.Dial (\"tcp\", Addr, Conn, Err);",
+		"Conn : Gada.Std.Net.Conn;",
+		"Buf : Gada.Std.Bytes.Byte_Slice := Gada.Std.Bytes.New_Bytes (64);",
+		"Conn.all.Read (Buf, N, Err2);",
+		"Conn.all.Write (Buf);",
+		"Conn.all.Close;",
+		"Ip : Gada.Std.Net.IP := Gada.Std.Net.Parse_IP (\"127.0.0.1\");",
+		"Gada.Std.Net.Parse_IP (\"127.0.0.1\")",
+		"Ip.To_String",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestMakeSliceNonByteRejected pins that `make ([]T, N)` with a
+// non-byte element fails loudly in Phase 7 rather than mis-emitting.
+func TestMakeSliceNonByteRejected(t *testing.T) {
+	t.Parallel()
+	pkg := &ir.Package{Name: "p", Files: []*ir.File{
+		{Name: "x.go", Decls: []ir.Decl{funcMain(
+			&ir.Assign{
+				LHS:    []ir.Expr{idn("v")},
+				Define: true,
+				RHS:    []ir.Expr{&ir.MakeSlice{Elem: &ir.IntType{}, Len: litInt("3")}},
+			},
+		)}},
+	}}
+	var buf bytes.Buffer
+	err := Package(pkg, &buf)
+	if err == nil || !strings.Contains(err.Error(), "only []byte") {
+		t.Fatalf("expected loud []byte-only failure, got %v", err)
+	}
+}
+
 // TestZeroValScalarZero pins Go's zero-value guarantee for
 // `var n int` (and friends): the decl carries an explicit zero
 // initializer, not a bare uninitialized object.
@@ -843,6 +944,741 @@ func TestBareRecvUnknownChan(t *testing.T) {
 	err := Package(pkg, &buf)
 	if err == nil || !strings.Contains(err.Error(), "unresolvable chan") {
 		t.Fatalf("want unresolvable-chan error, got %v", err)
+	}
+}
+
+// TestNetByteConvMakeSliceEmptyPlainAssign pins the remaining Phase 7
+// emit arms: `[]byte(s)` lowers to `Gada.Std.Bytes.To_Bytes (S)` (and
+// pulls in the Bytes with-clause), `make([]byte)` without a length
+// lowers to the empty vector, and a 2-LHS PLAIN assignment of a
+// net-typed method out-call (`n, err = conn.Read(buf)`) emits the
+// protected dot-call as a statement with the LHS as trailing
+// out-params (no re-declaration).
+func TestNetByteConvMakeSliceEmptyPlainAssign(t *testing.T) {
+	t.Parallel()
+	out := emitMain(t, []string{"net"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("s")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: "\"hi\""}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("b")},
+			Define: true,
+			RHS: []ir.Expr{&ir.BuiltinCall{
+				Name: "bytes", Args: []ir.Expr{idn("s")},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("e")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.MakeSlice{Elem: &ir.ByteType{}}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("conn"), idn("err")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("net"), Sel: "Dial"},
+				Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: "\"tcp\""}, idn("s")},
+				ResultTypes: []ir.Type{
+					&ir.NamedType{Name: "Conn"}, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS: []ir.Expr{idn("n"), idn("err2")},
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("conn"), Sel: "Read"},
+				Args: []ir.Expr{idn("b")},
+				ResultTypes: []ir.Type{
+					&ir.IntType{}, &ir.ErrorType{},
+				},
+			}},
+		},
+	)
+	for _, want := range []string{
+		"with Gada.Std.Bytes;",
+		"B : Gada.Std.Bytes.Byte_Slice := Gada.Std.Bytes.To_Bytes (Ada.Strings.Unbounded.To_String (S));",
+		"E : Gada.Std.Bytes.Byte_Slice := Gada.Std.Bytes.Byte_Vectors.Empty_Vector;",
+		"Conn.all.Read (B, N, Err2);",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// The plain 2-LHS assign must NOT re-declare N/Err2.
+	if strings.Contains(out, "N : ") {
+		t.Errorf("plain assign re-declared N:\n%s", out)
+	}
+}
+
+// TestNetMethodCallDeclineArms pins that netMethodCall declines (and
+// the generic dispatching-call error fires) when: the prefix is not
+// an identifier, the local is not a net type, or a local type shadows
+// the net type name — with the net import present in all three.
+func TestNetMethodCallDeclineArms(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		decls      []ir.Decl
+		stmt       ir.Stmt
+		needsLocal bool
+	}{
+		{
+			name: "non-ident prefix",
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun: &ir.Selector{
+					X:   &ir.Selector{X: idn("a"), Sel: "b"},
+					Sel: "Close",
+				},
+			}},
+		},
+		{
+			name: "non-net local type",
+			decls: []ir.Decl{
+				&ir.TypeDecl{Name: "Time", Underlying: &ir.StructType{}},
+			},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun: &ir.Selector{X: idn("t"), Sel: "Unix"},
+			}},
+			needsLocal: true,
+		},
+		{
+			name: "shadowed net type name",
+			decls: []ir.Decl{
+				&ir.TypeDecl{Name: "Conn", Underlying: &ir.StructType{}},
+			},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun:  &ir.Selector{X: idn("c"), Sel: "Read"},
+				Args: []ir.Expr{idn("b")},
+			}},
+			needsLocal: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var body []ir.Stmt
+			if tc.needsLocal {
+				body = append(body, &ir.Assign{
+					LHS:    []ir.Expr{varNameFor(tc.name)},
+					Define: true,
+					RHS: []ir.Expr{&ir.ZeroVal{
+						Type: &ir.NamedType{Name: typeNameFor(tc.name)},
+					}},
+				})
+			}
+			body = append(body, tc.stmt)
+			decls := append([]ir.Decl{}, tc.decls...)
+			decls = append(decls, funcMain(body...))
+			pkg := &ir.Package{Name: "p", Files: []*ir.File{
+				{Name: "x.go", Imports: []string{"net"}, Decls: decls},
+			}}
+			var buf bytes.Buffer
+			err := Package(pkg, &buf)
+			if err == nil {
+				t.Fatalf("emit succeeded, want loud dispatching error; out:\n%s",
+					buf.String())
+			}
+			if !strings.Contains(err.Error(), "dispatching") {
+				t.Fatalf("wrong error: %v", err)
+			}
+			if strings.Contains(buf.String(), ".all.") {
+				t.Fatalf("declined selector was misrouted to a protected dot-call:\n%s",
+					buf.String())
+			}
+		})
+	}
+}
+
+// varNameFor/typeNameFor map a decline-arm case to the local variable
+// and type it declares (the non-ident-prefix case needs no local).
+func varNameFor(caseName string) *ir.Ident {
+	switch caseName {
+	case "non-net local type":
+		return idn("t")
+	case "shadowed net type name":
+		return idn("c")
+	}
+	return idn("x")
+}
+
+// typeNameFor is the declared type behind varNameFor.
+func typeNameFor(caseName string) string {
+	switch caseName {
+	case "non-net local type":
+		return "Time"
+	case "shadowed net type name":
+		return "Conn"
+	}
+	return "T"
+}
+
+// TestJsonMarshalUnmarshal pins the Phase 7 encoding/json lowering:
+// `data, err := json.Marshal(x)` rides the generic 2-LHS out-call path
+// to `Gada.Std.Json.Marshal (X, Data, Err);` (Ada overload resolution
+// picks the scalar overload by X's type), and
+// `err := json.Unmarshal(data, &v)` declares only the error and queues
+// `Gada.Std.Json.Unmarshal (Data, V, Err);` at the top of the body.
+// The bare statement form wraps the call in a block with a local Err.
+func TestJsonMarshalUnmarshal(t *testing.T) {
+	t.Parallel()
+	out := emitMain(t, []string{"encoding/json"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("data"), idn("err")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("json"), Sel: "Marshal"},
+				Args: []ir.Expr{litInt("42")},
+				ResultTypes: []ir.Type{
+					&ir.SliceType{Elem: &ir.ByteType{}}, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("n")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.Lit{Kind: ir.LitInt, Value: "0"}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("err2")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("json"), Sel: "Unmarshal"},
+				Args: []ir.Expr{idn("data"), idn("n")},
+				ResultTypes: []ir.Type{
+					&ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.ExprStmt{X: &ir.Call{
+			Fun:  &ir.Selector{X: idn("json"), Sel: "Unmarshal"},
+			Args: []ir.Expr{idn("data"), idn("n")},
+		}},
+	)
+	for _, want := range []string{
+		"with Gada.Std.Json;",
+		"Data : Gada.Std.Bytes.Byte_Slice",
+		"Gada.Std.Json.Marshal (42, Data, Err);",
+		"Gada.Std.Json.Unmarshal (Data, N, Err2);",
+		"Err : Gada.Std.Errors.Error_Access;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// The Unmarshal define must NOT emit a function-call initialiser.
+	if strings.Contains(out, "Err2 : Gada.Std.Errors.Error_Access := Gada.Std.Json.Unmarshal") {
+		t.Errorf("unmarshal define emitted as function call:\n%s", out)
+	}
+}
+
+// TestHTTPServerLowering pins the Phase 7 net/http server lowering:
+// `http.HandleFunc("/echo", echo)` lowers to `Handle_Func` with the
+// handler's 'Access, `http.ListenAndServe(addr, nil)` (nil stripped by
+// translate) is a single-result head define whose declarative
+// initialiser is `Listen_And_Serve (Addr);`, a bare `w.Write(b)` statement discards its (int, error)
+// results into block locals around the protected dot-call
+// `W.all.Write (B, N, Err);`, and the 2-LHS define `n, err2 :=
+// w.Write(b)` passes N/Err2 straight as the out-args.
+func TestHTTPServerLowering(t *testing.T) {
+	t.Parallel()
+	str := func(v string) *ir.Lit {
+		return &ir.Lit{Kind: ir.LitString, Value: "\"" + v + "\""}
+	}
+	pkg := &ir.Package{Name: "p", Files: []*ir.File{
+		{Name: "x.go", Imports: []string{"net/http"}, Decls: []ir.Decl{
+			&ir.Function{Name: "echo", Body: []ir.Stmt{}},
+			funcMain(
+				&ir.Assign{
+					LHS:    []ir.Expr{idn("w")},
+					Define: true,
+					RHS:    []ir.Expr{&ir.ZeroVal{Type: &ir.NamedType{Name: "ResponseWriter"}}},
+				},
+				&ir.Assign{
+					LHS:    []ir.Expr{idn("b")},
+					Define: true,
+					RHS:    []ir.Expr{&ir.MakeSlice{Elem: &ir.ByteType{}, Len: litInt("64")}},
+				},
+				&ir.Assign{
+					LHS:    []ir.Expr{idn("n"), idn("err2")},
+					Define: true,
+					RHS: []ir.Expr{&ir.Call{
+						Fun:  &ir.Selector{X: idn("w"), Sel: "Write"},
+						Args: []ir.Expr{idn("b")},
+						ResultTypes: []ir.Type{
+							&ir.IntType{}, &ir.ErrorType{},
+						},
+					}},
+				},
+				&ir.Assign{
+					LHS:    []ir.Expr{idn("err")},
+					Define: true,
+					RHS: []ir.Expr{&ir.Call{
+						Fun:  &ir.Selector{X: idn("http"), Sel: "ListenAndServe"},
+						Args: []ir.Expr{str("127.0.0.1:18099")},
+						ResultTypes: []ir.Type{
+							&ir.ErrorType{},
+						},
+					}},
+				},
+				&ir.ExprStmt{X: &ir.Call{
+					Fun:  &ir.Selector{X: idn("http"), Sel: "HandleFunc"},
+					Args: []ir.Expr{str("/echo"), idn("echo")},
+				}},
+				&ir.ExprStmt{X: &ir.Call{
+					Fun:  &ir.Selector{X: idn("w"), Sel: "Write"},
+					Args: []ir.Expr{idn("b")},
+					ResultTypes: []ir.Type{
+						&ir.IntType{}, &ir.ErrorType{},
+					},
+				}},
+			),
+		}},
+	}}
+	var buf bytes.Buffer
+	if err := Package(pkg, &buf); err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	out := flattenSpaces(buf.String())
+	for _, want := range []string{
+		"W : Gada.Std.Http.Response_Writer",
+		"Gada.Std.Http.Handle_Func (\"/echo\", Echo'Access);",
+		"W.all.Write (B, N, Err);",
+		"W.all.Write (B, N, Err2);",
+		"Err : Gada.Std.Errors.Error_Access := Gada.Std.Http.Listen_And_Serve (\"127.0.0.1:18099\");",
+		"with Gada.Std.Http;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// The bare-statement Write must be wrapped in a declare block that
+	// owns its own N/Err discards; the 2-LHS define must NOT re-declare.
+	if !strings.Contains(out, "declare N : Natural; Err : Gada.Std.Errors.Error_Access; begin W.all.Write") {
+		t.Errorf("bare w.Write not wrapped in declare block:\n%s", out)
+	}
+}
+
+// TestHTTPMethodCallDeclineArms pins that httpMethodCall declines (and
+// the generic dispatching-call error fires) when the prefix is not an
+// identifier, the local is not an http type, a local type shadows the
+// http type name, or the net/http import is absent — no `.all.` may
+// leak into the output in any of those cases.
+func TestHTTPMethodCallDeclineArms(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		imports    []string
+		decls      []ir.Decl
+		stmt       ir.Stmt
+		needsLocal bool
+	}{
+		{
+			name:    "non-ident prefix",
+			imports: []string{"net/http"},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun: &ir.Selector{
+					X:   &ir.Selector{X: idn("a"), Sel: "b"},
+					Sel: "Write",
+				},
+				Args: []ir.Expr{idn("b")},
+			}},
+		},
+		{
+			name:    "non-http local type",
+			imports: []string{"net/http"},
+			decls: []ir.Decl{
+				&ir.TypeDecl{Name: "Time", Underlying: &ir.StructType{}},
+			},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun:  &ir.Selector{X: idn("t"), Sel: "Write"},
+				Args: []ir.Expr{idn("b")},
+			}},
+			needsLocal: true,
+		},
+		{
+			name:    "shadowed http type name",
+			imports: []string{"net/http"},
+			decls: []ir.Decl{
+				&ir.TypeDecl{Name: "ResponseWriter", Underlying: &ir.StructType{}},
+			},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun:  &ir.Selector{X: idn("w"), Sel: "Write"},
+				Args: []ir.Expr{idn("b")},
+			}},
+			needsLocal: true,
+		},
+		{
+			name:    "http not imported",
+			imports: []string{"net"},
+			decls: []ir.Decl{
+				&ir.TypeDecl{Name: "Local", Underlying: &ir.StructType{}},
+			},
+			stmt: &ir.ExprStmt{X: &ir.Call{
+				Fun:  &ir.Selector{X: idn("w"), Sel: "Write"},
+				Args: []ir.Expr{idn("b")},
+			}},
+			needsLocal: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var body []ir.Stmt
+			if tc.needsLocal {
+				local := idn("w")
+				typ := &ir.NamedType{Name: "ResponseWriter"}
+				if tc.name == "non-http local type" {
+					local = idn("t")
+					typ = &ir.NamedType{Name: "Time"}
+				}
+				if tc.name == "http not imported" {
+					typ = &ir.NamedType{Name: "Local"}
+				}
+				body = append(body, &ir.Assign{
+					LHS:    []ir.Expr{local},
+					Define: true,
+					RHS:    []ir.Expr{&ir.ZeroVal{Type: typ}},
+				})
+			}
+			body = append(body, tc.stmt)
+			decls := append([]ir.Decl{}, tc.decls...)
+			decls = append(decls, funcMain(body...))
+			pkg := &ir.Package{Name: "p", Files: []*ir.File{
+				{Name: "x.go", Imports: tc.imports, Decls: decls},
+			}}
+			var buf bytes.Buffer
+			err := Package(pkg, &buf)
+			if err == nil {
+				t.Fatalf("emit succeeded, want loud dispatching error; out:\n%s",
+					buf.String())
+			}
+			if !strings.Contains(err.Error(), "dispatching") {
+				t.Fatalf("wrong error: %v", err)
+			}
+			if strings.Contains(buf.String(), ".all.") {
+				t.Fatalf("declined selector was misrouted to a protected dot-call:\n%s",
+					buf.String())
+			}
+		})
+	}
+}
+
+// TestHTTPRequestPointerType pins that a `*http.Request` local declares
+// as the port's access type `Gada.Std.Http.Request_Access` and that a
+// field read on it lowers to the reserved-word-escaped component
+// `R.Body_K` (Go field `Body` is an Ada reserved word).
+func TestHTTPRequestPointerType(t *testing.T) {
+	t.Parallel()
+	out := emitMain(t, []string{"net/http"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("r")},
+			Define: true,
+			RHS: []ir.Expr{&ir.ZeroVal{
+				Type: &ir.PointerType{Elem: &ir.NamedType{Name: "Request"}},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("b")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.ZeroVal{Type: &ir.SliceType{Elem: &ir.ByteType{}}}},
+		},
+		&ir.Assign{
+			LHS: []ir.Expr{idn("b")},
+			RHS: []ir.Expr{&ir.Selector{X: idn("r"), Sel: "Body"}},
+		},
+	)
+	for _, want := range []string{
+		"R : Gada.Std.Http.Request_Access",
+		"B := R.Body_K;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestHTTPClientLowering pins the Phase 7 net/http client lowering:
+// `resp, err := http.Get(url)` is a 2-LHS out-call declaring
+// `Resp : Gada.Std.Http.Response_Access;` and emitting
+// `Gada.Std.Http.Get (Url, Resp, Err);`, `var c http.Client` declares
+// the protected object `C : Gada.Std.Http.Client;`, the method define
+// `resp2, err2 := c.Post(url, ct, body)` lowers to
+// `C.Post (Url, Ct, Body_K, Resp2, Err2);` (no `.all` — Client is a
+// protected object, not an access type), `resp.StatusCode` reads the
+// record component, and `string(resp.Body)` lowers to To_String over
+// the reserved-word-escaped `Resp.Body_K`.
+func TestHTTPClientLowering(t *testing.T) {
+	t.Parallel()
+	str := func(v string) *ir.Lit {
+		return &ir.Lit{Kind: ir.LitString, Value: "\"" + v + "\""}
+	}
+	respT := &ir.PointerType{Elem: &ir.NamedType{Name: "Response"}}
+	out := emitMain(t, []string{"net/http", "fmt"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("resp"), idn("err")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("http"), Sel: "Get"},
+				Args: []ir.Expr{str("http://x/")},
+				ResultTypes: []ir.Type{
+					respT, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("c")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.ZeroVal{Type: &ir.NamedType{Name: "Client"}}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("body")},
+			Define: true,
+			RHS:    []ir.Expr{&ir.MakeSlice{Elem: &ir.ByteType{}, Len: litInt("2")}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("resp2"), idn("err2")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun: &ir.Selector{X: idn("c"), Sel: "Post"},
+				Args: []ir.Expr{
+					str("http://x/"), str("text/plain"), idn("body"),
+				},
+				ResultTypes: []ir.Type{
+					respT, &ir.ErrorType{},
+				},
+			}},
+		},
+		&ir.Assign{
+			LHS: []ir.Expr{idn("n")},
+			RHS: []ir.Expr{&ir.Selector{X: idn("resp"), Sel: "StatusCode"}},
+		},
+		&ir.ExprStmt{X: &ir.Call{
+			Fun: &ir.Selector{X: idn("fmt"), Sel: "Println"},
+			Args: []ir.Expr{&ir.BuiltinCall{
+				Name: "string",
+				Args: []ir.Expr{&ir.Selector{X: idn("resp"), Sel: "Body"}},
+			}},
+		}},
+	)
+	for _, want := range []string{
+		"Resp : Gada.Std.Http.Response_Access;",
+		"Gada.Std.Http.Get (\"http://x/\", Resp, Err);",
+		"C : Gada.Std.Http.Client;",
+		"C.Post (\"http://x/\", \"text/plain\", Body_K, Resp2, Err2);",
+		"N := Resp.StatusCode;",
+		"Gada.Std.Bytes.To_String (Resp.Body_K)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestIOReadAllOverHTTPBody pins the Phase 7 `io.ReadAll(r.Body)`
+// lowering: the http port's Request/Response Body_K component is
+// already the whole body as a Byte_Slice, so the 2-LHS out-call
+// lowers to a direct assign plus a nil error rather than a call into
+// Gada.Std.IO.Read_All (whose Reader_Access signature does not apply).
+func TestIOReadAllOverHTTPBody(t *testing.T) {
+	t.Parallel()
+	out := emitMain(t, []string{"io", "net/http"},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("r")},
+			Define: true,
+			RHS: []ir.Expr{&ir.ZeroVal{
+				Type: &ir.PointerType{Elem: &ir.NamedType{Name: "Request"}},
+			}},
+		},
+		&ir.Assign{
+			LHS:    []ir.Expr{idn("body"), idn("rerr")},
+			Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("io"), Sel: "ReadAll"},
+				Args: []ir.Expr{&ir.Selector{X: idn("r"), Sel: "Body"}},
+				ResultTypes: []ir.Type{
+					&ir.SliceType{Elem: &ir.ByteType{}}, &ir.ErrorType{},
+				},
+			}},
+		},
+	)
+	for _, want := range []string{
+		"Body_K := R.Body_K;",
+		"Rerr := Gada.Std.Errors.No_Error;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Read_All") {
+		t.Errorf("Read_All must not appear for a Body selector arg:\n%s", out)
+	}
+}
+
+// TestHTTPHandleFuncForcesMainTypesLayout pins the Phase 7 layout
+// rule: a package main file containing `http.HandleFunc(p, fn)` must
+// emit the three-unit Main_Types layout, because `fn'Access` is only
+// legal for a library-level subprogram (Handler_Func is a
+// library-level access type) — nesting fn inside procedure Main would
+// be a non-local-pointer error. A file that imports net/http but only
+// calls ListenAndServe keeps the single-unit layout.
+func TestHTTPHandleFuncForcesMainTypesLayout(t *testing.T) {
+	t.Parallel()
+	str := &ir.Lit{Kind: ir.LitString, Value: `"/echo"`}
+	handleFunc := &ir.ExprStmt{X: &ir.Call{
+		Fun:  &ir.Selector{X: idn("http"), Sel: "HandleFunc"},
+		Args: []ir.Expr{str, idn("echo")},
+	}}
+	listenOnly := &ir.Assign{
+		LHS:    []ir.Expr{idn("err")},
+		Define: true,
+		RHS: []ir.Expr{&ir.Call{
+			Fun:  &ir.Selector{X: idn("http"), Sel: "ListenAndServe"},
+			Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: `"127.0.0.1:0"`}},
+			ResultTypes: []ir.Type{
+				&ir.ErrorType{},
+			},
+		}},
+	}
+	mk := func(stmt ir.Stmt) *ir.Package {
+		return &ir.Package{Name: "main", Files: []*ir.File{
+			{Name: "x.go", Imports: []string{"net/http"}, Decls: []ir.Decl{
+				&ir.Function{Name: "echo"},
+				funcMain(stmt),
+			}},
+		}}
+	}
+	files, err := PackageFiles(mk(handleFunc))
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	if _, ok := files["main_types.ads"]; !ok {
+		t.Errorf("HandleFunc file missing main_types.ads; got %v", fileKeys(files))
+	}
+	if _, ok := files["main_types.adb"]; !ok {
+		t.Errorf("HandleFunc file missing main_types.adb; got %v", fileKeys(files))
+	}
+	if !strings.Contains(files["main.adb"],
+		"Gada.Std.Http.Handle_Func (\"/echo\", Echo'Access);") {
+		t.Errorf("main.adb missing Handle_Func 'Access call:\n%s",
+			files["main.adb"])
+	}
+	if !strings.Contains(files["main_types.adb"], "procedure Echo") {
+		t.Errorf("main_types.adb missing library-level Echo:\n%s",
+			files["main_types.adb"])
+	}
+	files, err = PackageFiles(mk(listenOnly))
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	if _, ok := files["main_types.ads"]; ok {
+		t.Errorf("ListenAndServe-only file must keep single-unit layout; got %v",
+			fileKeys(files))
+	}
+}
+
+func fileKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// TestHTTPServerExitMain verifies ADR-0011 behavior for HTTP servers:
+// a package main that spawns goroutines and calls http.ListenAndServe
+// must NOT emit Gada.Std.Http.Stop_Server or Gada.Async.Scheduler.Shutdown.
+// Instead, it emits Gada.Core.Process.Exit_Main which ends the process
+// immediately without joining goroutines (Go semantics).
+func TestHTTPServerExitMain(t *testing.T) {
+	t.Parallel()
+	// package must be named "main" for the scheduler wrap to emit
+	pkg := &ir.Package{Name: "main", Files: []*ir.File{
+		{Name: "x.go", Imports: []string{"net/http"}, Decls: []ir.Decl{
+			&ir.Function{Name: "f"},
+			funcMain(
+				&ir.Assign{
+					LHS:    []ir.Expr{idn("err")},
+					Define: true,
+					RHS: []ir.Expr{&ir.Call{
+						Fun:  &ir.Selector{X: idn("http"), Sel: "ListenAndServe"},
+						Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: `"127.0.0.1:0"`}},
+						ResultTypes: []ir.Type{
+							&ir.ErrorType{},
+						},
+					}},
+				},
+				&ir.GoStmt{Call: &ir.Call{Fun: idn("f")}},
+			),
+		}},
+	}}
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	out := flattenSpaces(files["main.adb"])
+	// Per ADR-0011, should NOT emit Stop_Server or Shutdown
+	if strings.Contains(out, "Gada.Std.Http.Stop_Server;") {
+		t.Fatalf("should NOT emit Stop_Server per ADR-0011, got:\n%s", out)
+	}
+	if strings.Contains(out, "Gada.Async.Scheduler.Shutdown;") {
+		t.Fatalf("should NOT emit Shutdown per ADR-0011, got:\n%s", out)
+	}
+	// Should emit Exit_Main
+	if !strings.Contains(out, "Gada.Core.Process.Exit_Main;") {
+		t.Fatalf("missing Exit_Main in:\n%s", out)
+	}
+}
+
+// TestMainTypesLayoutJSONMarshalersBeforeBodies pins the ordering fix:
+// in the three-unit Main_Types layout, the generated Json_Marshal_T
+// subprograms must be emitted BEFORE the handler bodies that call them
+// (Ada has no forward references inside a declarative part), otherwise
+// main_types.adb does not compile ("Json_Marshal_Msg is undefined").
+func TestMainTypesLayoutJSONMarshalersBeforeBodies(t *testing.T) {
+	t.Parallel()
+	msg := &ir.TypeDecl{Name: "Msg", Underlying: &ir.StructType{Fields: []*ir.StructField{
+		{Name: "N", Type: &ir.IntType{}},
+	}}}
+	echo := &ir.Function{Name: "echo", Body: []ir.Stmt{
+		&ir.Assign{LHS: []ir.Expr{idn("m")}, Define: true,
+			RHS: []ir.Expr{&ir.ZeroVal{Type: &ir.NamedType{Name: "Msg"}}}},
+		&ir.Assign{LHS: []ir.Expr{idn("b"), idn("err")}, Define: true,
+			RHS: []ir.Expr{&ir.Call{
+				Fun:  &ir.Selector{X: idn("json"), Sel: "Marshal"},
+				Args: []ir.Expr{idn("m")},
+				ResultTypes: []ir.Type{
+					&ir.SliceType{Elem: &ir.ByteType{}}, &ir.ErrorType{},
+				},
+			}}},
+	}}
+	pkg := &ir.Package{Name: "main", Files: []*ir.File{
+		{Name: "x.go", Imports: []string{"net/http", "encoding/json"}, Decls: []ir.Decl{
+			msg,
+			echo,
+			funcMain(&ir.ExprStmt{X: &ir.Call{
+				Fun:  &ir.Selector{X: idn("http"), Sel: "HandleFunc"},
+				Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: `"/echo"`}, idn("echo")},
+			}}),
+		}},
+	}}
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	body, ok := files["main_types.adb"]
+	if !ok {
+		t.Fatalf("missing main_types.adb; got %v", fileKeys(files))
+	}
+	mi := strings.Index(body, "Json_Marshal_Msg")
+	ei := strings.Index(body, "procedure Echo")
+	if mi < 0 || ei < 0 {
+		t.Fatalf("marshaler or Echo body missing in main_types.adb:\n%s", body)
+	}
+	if mi > ei {
+		t.Errorf("Json_Marshal_Msg (offset %d) emitted after the Echo body (offset %d); "+
+			"Ada needs it before — no forward references in a declarative part:\n%s", mi, ei, body)
 	}
 }
 

@@ -155,9 +155,15 @@ func TestGoTypesToIR(t *testing.T) {
 	if len(rts) != 2 || rts[0].NodeKind() != "SliceType" || rts[1].NodeKind() != "ErrorType" {
 		t.Fatalf("(&translator{}).goTypesToIR(tuple) = %#v", rts)
 	}
+	// Phase 7: pointer shapes are carried as PointerType (emit later
+	// rejects non-stdlib pointees loudly).
+	rts = (&translator{}).goTypesToIR(types.NewPointer(types.Typ[types.Int]))
+	if len(rts) != 1 || rts[0].NodeKind() != "PointerType" {
+		t.Fatalf("(&translator{}).goTypesToIR(*int) = %#v, want [PointerType]", rts)
+	}
 	// Unknown shapes yield nil entries (callers fail loudly).
-	if rts := (&translator{}).goTypesToIR(types.NewPointer(types.Typ[types.Int])); len(rts) != 1 || rts[0] != nil {
-		t.Fatalf("(&translator{}).goTypesToIR(*int) = %#v, want [nil]", rts)
+	if rts := (&translator{}).goTypesToIR(types.NewSignatureType(nil, nil, nil, nil, nil, false)); len(rts) != 1 || rts[0] != nil {
+		t.Fatalf("(&translator{}).goTypesToIR(func) = %#v, want [nil]", rts)
 	}
 	if rts := (&translator{}).goTypesToIR(nil); rts != nil {
 		t.Fatalf("(&translator{}).goTypesToIR(nil) = %#v, want nil", rts)
@@ -254,6 +260,71 @@ func TestStdlibCallRejections(t *testing.T) {
 		{Path: &ast.BasicLit{Kind: token.STRING, Value: `"bad`}},
 	}}, nil); err == nil {
 		t.Errorf("expected bad-import-path error")
+	}
+}
+
+// TestNetMethodCallResultTypes pins the Phase 7 translate change:
+// a method call (`conn.Read(buf)`) on a net.Conn-typed local gets its
+// result types from *types.Info (so emit can lower `n, err :=
+// conn.Read(buf)` as a 2-LHS out-call), and `make ([]byte, 64)`
+// translates to *ir.MakeSlice.
+func TestNetMethodCallResultTypes(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import "net"
+
+func f() {
+	var conn net.Conn
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	_, _ = n, err
+	_ = conn
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[1].(*ast.FuncDecl)
+	// buf := make([]byte, 64)
+	bufAssign := fn.Body.List[1].(*ast.AssignStmt)
+	ms, msErr := transExpr(bufAssign.Rhs[0])
+	if msErr != nil {
+		t.Fatalf("make([]byte, 64) did not translate: %v", msErr)
+	}
+	mk, isMS := ms.(*ir.MakeSlice)
+	if !isMS || mk.Elem.NodeKind() != "ByteType" || mk.Len == nil {
+		t.Fatalf("MakeSlice = %#v", ms)
+	}
+	// n, err := conn.Read(buf)
+	readAssign := fn.Body.List[2].(*ast.AssignStmt)
+	call, err := tr.transExpr(readAssign.Rhs[0])
+	if err != nil {
+		t.Fatalf("transExpr(conn.Read): %v", err)
+	}
+	c, isCall := call.(*ir.Call)
+	if !isCall {
+		t.Fatalf("conn.Read translated to %T, want *ir.Call", call)
+	}
+	if len(c.ResultTypes) != 2 ||
+		c.ResultTypes[0].NodeKind() != "IntType" ||
+		c.ResultTypes[1].NodeKind() != "ErrorType" {
+		t.Fatalf("method-call ResultTypes = %#v", c.ResultTypes)
 	}
 }
 
@@ -385,5 +456,322 @@ func TestDeclStmtVarWithInit(t *testing.T) {
 	}
 	if _, ok := a.RHS[0].(*ir.Lit); !ok {
 		t.Fatalf("RHS = %T, want *ir.Lit", a.RHS[0])
+	}
+}
+
+// TestByteSliceConversion pins the Phase 7 `[]byte(s)` conversion:
+// a CallExpr whose Fun is *ast.ArrayType (byte elem, no length)
+// translates to BuiltinCall{Name: "bytes"} so the emitter can lower
+// it to Gada.Std.Bytes.To_Bytes.
+func TestByteSliceConversion(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+func f(s string) {
+	b := []byte(s)
+	_ = b
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[0].(*ast.FuncDecl)
+	assign := fn.Body.List[0].(*ast.AssignStmt)
+	e, err := tr.transExpr(assign.Rhs[0])
+	if err != nil {
+		t.Fatalf("transExpr([]byte(s)): %v", err)
+	}
+	bc, ok := e.(*ir.BuiltinCall)
+	if !ok || bc.Name != "bytes" || len(bc.Args) != 1 {
+		t.Fatalf("[]byte(s) translated to %#v, want BuiltinCall bytes", e)
+	}
+}
+
+// TestJsonCalls pins the Phase 7 encoding/json translation:
+// `json.Marshal(x)` resolves its ( []byte, error ) result types from
+// *types.Info, and `json.Unmarshal(data, &v)` drops the `&` so the
+// emitter can pass v as an out-arg.
+func TestJsonCalls(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import (
+	"encoding/json"
+)
+
+func f(data []byte, v int) {
+	b, err := json.Marshal(v)
+	_, _ = b, err
+	err2 := json.Unmarshal(data, &v)
+	_ = err2
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[1].(*ast.FuncDecl)
+	// b, err := json.Marshal(v)
+	mAssign := fn.Body.List[0].(*ast.AssignStmt)
+	mc, err := tr.transExpr(mAssign.Rhs[0])
+	if err != nil {
+		t.Fatalf("transExpr(json.Marshal): %v", err)
+	}
+	mcall, ok := mc.(*ir.Call)
+	if !ok {
+		t.Fatalf("json.Marshal translated to %T, want *ir.Call", mc)
+	}
+	if len(mcall.ResultTypes) != 2 ||
+		mcall.ResultTypes[0].NodeKind() != "SliceType" ||
+		mcall.ResultTypes[1].NodeKind() != "ErrorType" {
+		t.Fatalf("Marshal ResultTypes = %#v", mcall.ResultTypes)
+	}
+	// err2 := json.Unmarshal(data, &v)
+	uAssign := fn.Body.List[2].(*ast.AssignStmt)
+	uc, err := tr.transExpr(uAssign.Rhs[0])
+	if err != nil {
+		t.Fatalf("transExpr(json.Unmarshal): %v", err)
+	}
+	ucall, ok := uc.(*ir.Call)
+	if !ok {
+		t.Fatalf("json.Unmarshal translated to %T, want *ir.Call", uc)
+	}
+	if len(ucall.ResultTypes) != 1 ||
+		ucall.ResultTypes[0].NodeKind() != "ErrorType" {
+		t.Fatalf("Unmarshal ResultTypes = %#v", ucall.ResultTypes)
+	}
+	if len(ucall.Args) != 2 {
+		t.Fatalf("Unmarshal args = %d, want 2", len(ucall.Args))
+	}
+	id, ok := ucall.Args[1].(*ir.Ident)
+	if !ok || id.Name != "v" {
+		t.Fatalf("Unmarshal arg[1] = %#v, want Ident v (& stripped)",
+			ucall.Args[1])
+	}
+}
+
+// TestHTTPNetTranslate pins the Phase 7 net/http translate changes:
+// `*http.Request` translates to *ir.PointerType (Elem = NamedType
+// Request), `http.ListenAndServe(addr, nil)` drops the nil handler
+// argument, and `http.HandleFunc("/echo", g)` passes both arguments
+// through untouched.
+func TestHTTPNetTranslate(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import "net/http"
+
+func f() {
+	var r *http.Request
+	_ = r
+	_ = http.ListenAndServe("127.0.0.1:8080", nil)
+	http.HandleFunc("/echo", g)
+}
+
+func g(w http.ResponseWriter, r *http.Request) {}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[1].(*ast.FuncDecl)
+	// var r *http.Request
+	gd := fn.Body.List[0].(*ast.DeclStmt).Decl.(*ast.GenDecl)
+	vs := gd.Specs[0].(*ast.ValueSpec)
+	typ, err := tr.transType(vs.Type)
+	if err != nil {
+		t.Fatalf("transType(*http.Request): %v", err)
+	}
+	pt, ok := typ.(*ir.PointerType)
+	if !ok {
+		t.Fatalf("*http.Request translated to %T, want *ir.PointerType", typ)
+	}
+	if nt, ok := pt.Elem.(*ir.NamedType); !ok || nt.Name != "Request" {
+		t.Fatalf("PointerType.Elem = %#v, want NamedType Request", pt.Elem)
+	}
+	// _ = http.ListenAndServe("127.0.0.1:8080", nil)
+	lasStmt := fn.Body.List[2].(*ast.AssignStmt)
+	lasCall := lasStmt.Rhs[0].(*ast.CallExpr)
+	las, ok, err := tr.stdlibCall(lasCall)
+	if err != nil || !ok {
+		t.Fatalf("stdlibCall(ListenAndServe) = %v, %v, %v", las, ok, err)
+	}
+	if len(las.Args) != 1 {
+		t.Fatalf("ListenAndServe args = %d, want 1 (nil stripped)", len(las.Args))
+	}
+	if len(las.ResultTypes) != 1 ||
+		las.ResultTypes[0].NodeKind() != "ErrorType" {
+		t.Fatalf("ListenAndServe ResultTypes = %#v", las.ResultTypes)
+	}
+	// http.HandleFunc("/echo", g)
+	hfStmt := fn.Body.List[3].(*ast.ExprStmt)
+	hfCall := hfStmt.X.(*ast.CallExpr)
+	hf, ok, err := tr.stdlibCall(hfCall)
+	if err != nil || !ok {
+		t.Fatalf("stdlibCall(HandleFunc) = %v, %v, %v", hf, ok, err)
+	}
+	if len(hf.Args) != 2 {
+		t.Fatalf("HandleFunc args = %d, want 2", len(hf.Args))
+	}
+	sel, ok := hf.Fun.(*ir.Selector)
+	if !ok || sel.Sel != "HandleFunc" {
+		t.Fatalf("HandleFunc Fun = %#v", hf.Fun)
+	}
+}
+
+// TestHTTPClientTranslate pins the Phase 7 net/http client result
+// types: `http.Get(url)` (stdlibCall path) and `c.Post(...)` (method
+// call path) both resolve to (*http.Response, error) — PointerType
+// over NamedType Response, then ErrorType — via go/types.
+func TestHTTPClientTranslate(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import "net/http"
+
+func f() {
+	var c http.Client
+	resp, err := http.Get("http://x/")
+	_, _ = resp, err
+	r2, e2 := c.Post("http://x/", "text/plain", nil)
+	_, _ = r2, e2
+	_ = c
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[1].(*ast.FuncDecl)
+	check := func(stmt ast.Stmt, want string) {
+		t.Helper()
+		as := stmt.(*ast.AssignStmt)
+		got, err := tr.transExpr(as.Rhs[0])
+		if err != nil {
+			t.Fatalf("transExpr: %v", err)
+		}
+		c, ok := got.(*ir.Call)
+		if !ok {
+			t.Fatalf("translated to %T, want *ir.Call", got)
+		}
+		if len(c.ResultTypes) != 2 ||
+			c.ResultTypes[0].NodeKind() != "PointerType" ||
+			c.ResultTypes[1].NodeKind() != "ErrorType" {
+			t.Fatalf("%s ResultTypes = %#v, want [PointerType, ErrorType]",
+				want, c.ResultTypes)
+		}
+		pt := c.ResultTypes[0].(*ir.PointerType)
+		if nt, ok := pt.Elem.(*ir.NamedType); !ok || nt.Name != "Response" {
+			t.Fatalf("%s pointee = %#v, want NamedType Response", want, pt.Elem)
+		}
+	}
+	check(fn.Body.List[1], "http.Get")
+	check(fn.Body.List[3], "c.Post")
+}
+
+// TestHTTPPostNewReaderUnwrap pins the Phase 7 translate rule:
+// `http.Post(url, ct, bytes.NewReader(b))` unwraps the NewReader so
+// the emitter passes the Byte_Slice directly — the port's Post takes
+// the body as a Byte_Slice, not an io.Reader.
+func TestHTTPPostNewReaderUnwrap(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import (
+	"bytes"
+	"net/http"
+)
+
+func f() {
+	_, _ = http.Post("http://x/", "application/json", bytes.NewReader([]byte("{}")))
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatalf("newTranslator: %v", err)
+	}
+	fn := af.Decls[1].(*ast.FuncDecl)
+	assign := fn.Body.List[0].(*ast.AssignStmt)
+	postCall := assign.Rhs[0].(*ast.CallExpr)
+	post, ok, err := tr.stdlibCall(postCall)
+	if err != nil || !ok {
+		t.Fatalf("stdlibCall(Post) = %v, %v, %v", post, ok, err)
+	}
+	if len(post.Args) != 3 {
+		t.Fatalf("Post args = %d, want 3", len(post.Args))
+	}
+	if _, stillCall := post.Args[2].(*ir.Call); stillCall {
+		t.Fatalf("Post body arg still a call (NewReader not unwrapped): %#v", post.Args[2])
 	}
 }

@@ -81,6 +81,7 @@ package body Time_Suite is
       Register_Routine
         (T, Test_Zones_Non_UTC'Access, "Warsaw/Kolkata zone splits");
       Register_Routine (T, Test_After'Access, "After fires");
+      Register_Routine (T, Test_Sleep'Access, "Sleep duration");
       Register_Routine (T, Test_Timer_Stop'Access, "NewTimer + Stop");
       Register_Routine (T, Test_Nonpositive'Access,
                         "NewTimer/After/Tick with d <= 0");
@@ -214,7 +215,6 @@ package body Time_Suite is
       Restore_TZ;
    end Test_UTC_Local_Format;
 
-   --  Regression (#2): Formatting splits defaulted to UTC while Calendar
    --  splits and Time_Of were local, and UTC()/Local() shifted the
    --  instant on top — every non-UTC host printed wrong hours. Pinned
    --  against Go for whole-hour (east and west of UTC) and half-hour zones.
@@ -276,6 +276,19 @@ package body Time_Suite is
          Restore_TZ;
          raise;
    end Test_Zones_Non_UTC;
+
+   --  Sleep(d) must block at least d; d <= 0 returns immediately
+   --  (the guard arm).
+   procedure Test_Sleep (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Start : constant Time := Now;
+   begin
+      Sleep (20 * Millisecond);
+      Assert (Since (Start) >= 20 * Millisecond,
+              "Sleep returned before the requested duration");
+      Sleep (0);
+      Sleep (-Second);
+   end Test_Sleep;
 
    procedure Test_After (T : in out AUnit.Test_Cases.Test_Case'Class) is
       Unused_G : Scheduler.Goroutine_Id;

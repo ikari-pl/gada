@@ -21,8 +21,6 @@ lang_method_ptr           lang:methods          `&C{}`: pointer to a user struct
 lang_panic_str            lang:closures         `defer func(){ recover() }()` needs function literals
 lang_param_mut            lang:slices           len() of a non-identifier slice expression
 lang_ptr                  lang:methods          `&P{}` / `*P` parameter: pointer to a user struct type
-lang_runes                lang:range            `range` over a string
-lang_slice_lit            lang:range            `range` over a slice
 lang_slice2d              lang:composites       elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       `len(s)` of a string local
 std_bufio_NewReader       lang:numeric          rune literal 'x' (CHAR) unsupported

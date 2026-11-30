@@ -2268,19 +2268,20 @@ func (e *emitter) recordDefine(a *ir.Assign) {
 			}
 		}
 	}
-	if t := declaredType(a); t != nil {
-		// *types.Info typed the name: authoritative for every RHS
-		// shape (`s := a + b`, `n := f(x)`, `d := 2 * time.Second`).
+	if t, ok := inferRHSType(a.RHS[0]); ok {
 		e.localTypes[id.Name] = t
 		e.noteErrorType(t)
-	} else if t, ok := inferRHSType(a.RHS[0]); ok {
-		e.localTypes[id.Name] = t
-		e.noteErrorType(t)
-	} else if ix, ok := a.RHS[0].(*ir.IndexExpr); ok {
+	} else if elem, ok := e.indexElemType(a.RHS[0]); ok {
 		// `v := s[i]` binds the element type.
-		if elem, ok := e.sliceElemForExpr(ix.X); ok {
-			e.localTypes[id.Name] = elem
-		}
+		e.localTypes[id.Name] = elem
+	} else if t := declaredType(a); t != nil {
+		// The RHS shape does not type the name (`s := a + b`,
+		// `n := f(x)`): use *types.Info's type. The shape-derived
+		// type wins when both exist, because translate pins some
+		// stdlib results to the port's Ada type (hmac.New → Hmac,
+		// where Go says hash.Hash).
+		e.localTypes[id.Name] = t
+		e.noteErrorType(t)
 	}
 	// Local Go string vars are declared as Unbounded_String on
 	// the Ada side: a `String` object is bound-constrained by its
@@ -2304,13 +2305,23 @@ func declaredType(a *ir.Assign) ir.Type {
 	return nil
 }
 
-// defineType is the IR type of a single-name define's target: the
-// *types.Info type when known, else what the RHS shape implies.
+// defineType is the IR type of a single-name define's target: what
+// the RHS shape implies, else the *types.Info type.
 func (e *emitter) defineType(a *ir.Assign) ir.Type {
-	if t := declaredType(a); t != nil {
+	if t := e.rhsIRType(a.RHS[0]); t != nil {
 		return t
 	}
-	return e.rhsIRType(a.RHS[0])
+	return declaredType(a)
+}
+
+// indexElemType is the element type of `s[i]` over a slice of known
+// type.
+func (e *emitter) indexElemType(x ir.Expr) (ir.Type, bool) {
+	ix, ok := x.(*ir.IndexExpr)
+	if !ok {
+		return nil, false
+	}
+	return e.sliceElemForExpr(ix.X)
 }
 
 // noteErrorType records that the emitted Ada names

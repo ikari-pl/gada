@@ -431,3 +431,23 @@ func main() {
 		}
 	}
 }
+// TestEmitDefinePrefersPinnedStdlibType is the regression test for a
+// crypto_suite break: Go types `hmac.New(...)` as hash.Hash, but the
+// translator pins the port's concrete Hmac type, which the method-call
+// lowering needs. The *types.Info type must only fill in when the RHS
+// shape gives none.
+func TestEmitDefinePrefersPinnedStdlibType(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"fmt"
+)
+func main() {
+	fmt.Println("x")
+	mac := hmac.New(sha256.New, []byte("k"))
+	mac.Write([]byte("m"))
+}`)
+	wantInOrder(t, out, "Mac : Gada.Std.Crypto.Hmac.Hmac", "Gada.Std.Crypto.Hmac.Write (Mac,")
+}

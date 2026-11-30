@@ -172,12 +172,6 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* each missing function ported with a Go-parity test, and the strings item's "60+ functions" bar (35 subprograms today) met or re-scoped by the owner.
 *Tracker:* `roadmap/05-stdlib-wave1.md` (strings / io / bufio / bytes / fmt items).
 
-### `_ = expr` as a statement emits an illegal Ada `_` identifier
-*Where:* `compiler/internal/emit/emit.go` — assignment-statement lowering. Blank identifiers are handled in out-call positions only (a fresh `Discard_N` local, PR #45 commit fb3cb38); a plain `_ = expr` statement still lowers the LHS through `adaIdent("_")`, which is not a legal Ada name, so the emitted program does not compile.
-*Why not fixed yet:* the PR #45 review scope was out-call positions; the statement position needs its own path (evaluate the RHS for side effects, discard the value).
-*What "fixed" looks like:* `_ = expr` lowers to a block that evaluates `expr` and discards the result; a regression test compiles and runs such a program.
-*Tracker:* none yet — file an item on the next compiler phase.
-
 ### Deadlock detection is conservative: with any goroutine alive, a true deadlock hangs
 *Where:* `runtime/src/gada-async-scheduler.adb` `Main_Block` poll loop (recorded in `roadmap/06-stdlib-wave2.md`, PR #46 finding #11). The `fatal error: all goroutines are asleep - deadlock!` report fires only when no goroutine is in flight and no timer is pending; a program whose goroutines are all parked forever still hangs instead of reporting.
 *Why not fixed yet:* distinguishing "parked forever" from "will be woken by an external event" needs liveness information the scheduler does not have; v1 errs toward hanging rather than false-reporting.
@@ -197,6 +191,13 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* `tools/coverage_gate.sh`; PR #45.
 
 ## Resolved
+
+### `_ = expr` as a statement emits an illegal Ada `_` identifier
+*Where:* `compiler/internal/emit/emit.go` — assignment-statement lowering. Blank identifiers are handled in out-call positions only (a fresh `Discard_N` local, PR #45 commit fb3cb38); a plain `_ = expr` statement still lowers the LHS through `adaIdent("_")`, which is not a legal Ada name, so the emitted program does not compile.
+*Why not fixed yet:* the PR #45 review scope was out-call positions; the statement position needs its own path (evaluate the RHS for side effects, discard the value).
+*What "fixed" looks like:* `_ = expr` lowers to a block that evaluates `expr` and discards the result; a regression test compiles and runs such a program.
+*Tracker:* none yet — file an item on the next compiler phase.
+*Resolved:* 2026-11-30, commit d4bb0da (roadmap/09-language-completeness.md "Statements" item). `_ = expr` lowers to a declare block holding `Discard_N : constant T := Expr;` (T from *types.Info), and `_ = x` of a bare identifier to `null;`. Regression tests: `TestEmitBlankAssign` (compiler/internal/emit/statements_test.go) and the conformance case `lang_blank_assign`, which now builds and matches `go run`.
 
 ### In-tree bench harness scaffolding pending
 *Resolved:* shipped 2026-05-02 alongside `Gada.Core.Memory.Total_Bytes_Allocated`. `runtime/bench/{gada_bench.{ads,adb}, memory_bench.{ads,adb}, slices_bench.{ads,adb}, maps_bench.{ads,adb}, bench_runner.adb, gada_bench_harness.gpr, run_benchmarks.sh}` in place; `runtime/PERF.md` ships with the Phase 2 baseline table; `make bench` (and `make -C runtime bench`) runs the suite. Sub-nanosecond `ns/op` formatting (`Long_Float`, 2 decimals when < 10) added so address-overlay-fast ops don't truncate.

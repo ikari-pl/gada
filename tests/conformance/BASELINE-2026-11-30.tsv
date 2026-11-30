@@ -1,0 +1,83 @@
+case	status	first_diagnostic
+lang_blank_assign	FAIL	main.adb:11:04: error: identifier cannot start with underline
+lang_closure	FAIL	translate: translate: unsupported expr *ast.FuncLit
+lang_compound_int	FAIL	translate: translate: unsupported assign token +=
+lang_forloop	FAIL	translate: translate: unsupported stmt *ast.IncDecStmt
+lang_generics	FAIL	emit: emit: type "T" is not a struct or interface; only struct and interface types are usable as value types yet (a named scalar or an undefined/cross
+lang_goroutine_closure	FAIL	translate: translate: unsupported expr *ast.FuncLit
+lang_incdec_local	FAIL	translate: translate: unsupported stmt *ast.IncDecStmt
+lang_map_str	FAIL	translate: translate: unsupported assign token +=
+lang_method_ptr	FAIL	emit: emit: := requires a literal or composite RHS, got *ir.UnaryOp
+lang_multi_ret_err	FAIL	emit: emit: multi-value return on div not supported in Phase 1
+lang_panic_str	FAIL	translate: translate: unsupported expr *ast.FuncLit
+lang_param_mut	FAIL	emit: emit: cannot determine slice instantiation for "len" (Phase 2 supports only Ident-of-known-slice-type as the first arg)
+lang_ptr	FAIL	translate: translate: unsupported stmt *ast.IncDecStmt
+lang_runes	FAIL	emit: emit: range supports only map values in Phase 2 (got non-Ident or non-map type)
+lang_slice_lit	FAIL	emit: emit: range supports only map values in Phase 2 (got non-Ident or non-map type)
+lang_slice2d	FAIL	translate: translate: composite literal with elided type not supported in Phase 2
+lang_str_concat	FAIL	emit: emit: := requires a literal or composite RHS, got *ir.BinOp
+std_adler32_Checksum	FAIL	emit: emit: call result type unknown (needs a single-value stdlib call)
+std_base64_Std	FAIL	main.adb:10:35: error: "Std_Encoding" not declared in "Base64"
+std_binary_BE	FAIL	emit: emit: call result type unknown (needs a single-value stdlib call)
+std_bufio_NewReader	FAIL	translate: translate: unsupported literal kind CHAR
+std_bytes_Contains	PASS	
+std_bytes_ToUpper	FAIL	main.adb:7:51: error: "To_Upper" not declared in "Bytes"
+std_crc32_IEEE	FAIL	emit: emit: call result type unknown (needs a single-value stdlib call)
+std_crc32_var	FAIL	translate: translate: unsupported type "uint32"
+std_crc64_Checksum	FAIL	emit: emit: call result type unknown (needs a single-value stdlib call)
+std_csv_ReadAll	FAIL	emit: emit: pointer type over *ir.NamedType not supported (v1: stdlib types only)
+std_errors_New	FAIL	main.adb:11:15: error: no selector "Error" for type "Error'Class" defined at gada-std-errors.ads:24
+std_fmt_Errorf	FAIL	main.adb:6:40: error: "Fmt" is undefined
+std_fmt_Sprintf	FAIL	main.adb:7:53: error: "Fmt" is undefined
+std_fnv_New32a	FAIL	emit: emit: type "Hash32" is not a struct or interface; only struct and interface types are usable as value types yet (a named scalar or an undefined/
+std_hex_Decode	FAIL	main.adb:7:17: error: missing "with Gada.Std.Bytes;"
+std_hex_Encode	PASS	
+std_http_StatusText	FAIL	main.adb:10:66: error: "Status_Text" not declared in "Http"
+std_idiom_base64_std	FAIL	main.adb:11:35: error: "Std_Encoding" not declared in "Base64"
+std_idiom_binary_order	FAIL	emit: emit: method call to "PutUint32": only interface (dispatching) methods are callable yet; a direct call to a non-interface method is not supporte
+std_idiom_bufio_scanner	FAIL	emit: emit: pointer type over *ir.NamedType not supported (v1: stdlib types only)
+std_idiom_bytes_buffer	FAIL	emit: emit: type "Buffer" is not a struct or interface; only struct and interface types are usable as value types yet (a named scalar or an undefined/
+std_idiom_csv_reader	FAIL	emit: emit: pointer type over *ir.NamedType not supported (v1: stdlib types only)
+std_idiom_errors_basic	FAIL	main.adb:8:40: error: "Fmt" is undefined
+std_idiom_fmt_basic	FAIL	emit: emit: method call to "Printf": only interface (dispatching) methods are callable yet; a direct call to a non-interface method is not supported
+std_idiom_hash_crc_fnv	FAIL	emit: emit: call result type unknown (needs a single-value stdlib call)
+std_idiom_hex_decode	FAIL	main.adb:12:25: error: too many arguments in call to "Gada.Std.Encoding.Hex.Decode_String"
+std_idiom_http_client	FAIL	emit: emit: := outside head of function body not supported in Phase 1
+std_idiom_http_handler	FAIL	emit: emit: method call to "Fprintf": only interface (dispatching) methods are callable yet; a direct call to a non-interface method is not supported
+std_idiom_io_readall	FAIL	main.adb:9:19: error: "Bytes" not declared in "Std"
+std_idiom_json_struct	FAIL	emit: emit: struct P field "Name": type string not yet supported (an unconstrained String record component is invalid Ada; a bounded string component 
+std_idiom_md5_sha1_sum	PASS	
+std_idiom_net_dial	FAIL	emit: emit: := outside head of function body not supported in Phase 1
+std_idiom_os_basic	FAIL	main.adb:9:53: error: "Write_File" not declared in "OS"
+std_idiom_runtime_basic	FAIL	main.adb:6:04: error: no candidate interpretations match the actuals:
+std_idiom_sha256_stream	FAIL	emit: emit: type "Hash" is not a struct or interface; only struct and interface types are usable as value types yet (a named scalar or an undefined/cr
+std_idiom_strconv_basic	FAIL	translate: translate: unsupported literal kind CHAR
+std_idiom_strings_basic	FAIL	main.adb:28:04: error: no candidate interpretations match the actuals:
+std_idiom_strings_builder	FAIL	emit: emit: type "Builder" is not a struct or interface; only struct and interface types are usable as value types yet (a named scalar or an undefined
+std_idiom_sync_basic	FAIL	translate: translate: top-level var decls not supported in Phase 1
+std_idiom_time_basic	FAIL	emit: emit: := outside head of function body not supported in Phase 1
+std_idiom_xml_marshal	FAIL	emit: emit: struct Item field "Name": type string not yet supported (an unconstrained String record component is invalid Ada; a bounded string compone
+std_io_ReadAll	FAIL	main.adb:9:16: error: "Bytes" not declared in "Std"
+std_json_Marshal_int	PASS	
+std_json_Marshal_map	FAIL	emit: emit: map keys of type string await Phase 4 (SipHash-1-3 + Unbounded_String)
+std_net_ParseIP	FAIL	main.adb:11:12: error: no selector "To_String" for type "IP" defined at gada-std-net.ads:28
+std_os_Getenv	FAIL	main.adb:10:64: error: "Getenv" not declared in "OS"
+std_os_ReadFile	PASS	
+std_runtime_GOOS	FAIL	emit: emit: := requires a literal or composite RHS, got *ir.Selector
+std_runtime_NumGoroutine	PASS	
+std_sha256_Sum	PASS	
+std_sha512_Sum	PASS	
+std_strconv_Atoi	PASS	
+std_strconv_Itoa	PASS	
+std_strconv_ParseInt	FAIL	emit: emit: 2-LHS stdlib out-call LHS must be plain identifiers with known result types
+std_strconv_Quote	PASS	
+std_strings_Contains	PASS	
+std_strings_Join	FAIL	emit: emit: composite literal of []string/[]byte not supported (vectors have no From_Array); build via strings.Split/bytes.To_Bytes
+std_strings_Repeat	PASS	
+std_strings_ReplaceAll	PASS	
+std_strings_Split	PASS	
+std_strings_ToUpper	PASS	
+std_sync_WaitGroup	FAIL	emit: emit: method call to "Done": only interface (dispatching) methods are callable yet; a direct call to a non-interface method is not supported
+std_time_Duration	FAIL	emit: emit: := requires a literal or composite RHS, got *ir.BinOp
+std_time_Now	FAIL	main.adb:9:20: error: no selector "Year" for type "Time" defined at gada-std-time.ads:58
+std_xml_Marshal_int	FAIL	main.adb:7:16: error: "Bytes" not declared in "Std"

@@ -45,9 +45,11 @@ job is to fix it.
 | 6 | Stdlib wave 2: system wrappers | DONE | [06-stdlib-wave2.md](06-stdlib-wave2.md) |
 | 7 | Stdlib wave 3: network | DONE | [07-stdlib-wave3-network.md](07-stdlib-wave3-network.md) |
 | 8 | Stdlib wave 4: crypto, hash, encoding | DONE | [08-stdlib-wave4-crypto.md](08-stdlib-wave4-crypto.md) |
-| 9 | Verification track: Go → SPARK | IN_PROGRESS | [09-verification-spark.md](09-verification-spark.md) |
-| 10 | Mixed Ada/Go codebases | NOT_STARTED | [10-mixed-codebases.md](10-mixed-codebases.md) |
-| 11 | Real-world validation & 1.0 | NOT_STARTED | [11-validation-1.0.md](11-validation-1.0.md) |
+| 9 | Go language completeness (stdlib prerequisites) | IN_PROGRESS | [09-language-completeness.md](09-language-completeness.md) |
+| 10 | Stdlib completion: claimed packages to 100% of Go API | NOT_STARTED | [10-stdlib-completion.md](10-stdlib-completion.md) |
+| 11 | Verification track: Go → SPARK | NOT_STARTED | [11-verification-spark.md](11-verification-spark.md) |
+| 12 | Mixed Ada/Go codebases | NOT_STARTED | [12-mixed-codebases.md](12-mixed-codebases.md) |
+| 13 | Real-world validation & 1.0 | NOT_STARTED | [13-validation-1.0.md](13-validation-1.0.md) |
 
 [Future / post-1.0](future.md) — items not in the 1.0 roadmap.
 

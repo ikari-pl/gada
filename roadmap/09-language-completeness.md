@@ -1,0 +1,156 @@
+# Phase 9 — Go language completeness (the stdlib's missing prerequisites)
+
+[← Phase 8](08-stdlib-wave4-crypto.md) · [Index](README.md) · Next: [Phase 10 →](10-stdlib-completion.md)
+
+**Status:** `IN_PROGRESS` (opened 2026-11-30)
+**Prerequisites:** [Phase 8](08-stdlib-wave4-crypto.md) `DONE`
+**Goal:** Lift the compiler restrictions that make ordinary Go — and
+most of the already-written `Gada.Std.*` runtime — unreachable from Go
+source. Every restriction whose diagnostic still says "not supported in
+Phase N" / "await Phase N" for an N that is `DONE` is a debt this phase
+pays.
+
+**Why this phase exists (audit, 2026-11-30).** Phases 1–4 shipped with
+explicit deferrals ("Phase 1 supports only…", "string fields ride a
+later item", "direct method calls ride a later item") whose *later
+item was never written*. Phases 5–8 then measured stdlib work with Ada
+AUnit suites and one hand-shaped example each, so nothing caught that
+idiomatic Go could not reach the ports. An end-to-end probe run
+(`gada build` + diff against `go run`) found that `n++`, `x += y`,
+`:=` after the first statement, user multi-value returns, function
+literals, `range` over a slice or string, unsigned integers, char
+literals, `string` struct fields, `map[string]V`, and direct method
+calls are all rejected — 40 `Phase N` diagnostics in
+`compiler/internal`, all for phases marked `DONE`. Of 24 idiomatic
+single-package stdlib programs, 1 built.
+This phase is sequenced before the stdlib completion
+([Phase 10](10-stdlib-completion.md)) and before SPARK
+([Phase 11](11-verification-spark.md)) by owner decision (2026-11-30):
+porting more stdlib API is wasted while Go code cannot call it.
+
+**Exit criterion:**
+
+```sh
+make conformance && \
+! grep -rnE 'not supported in Phase [0-9]|await Phase [0-9]|Phase [0-9]+ supports only' \
+    compiler/internal --include='*.go' --exclude='*_test.go'
+```
+
+`make conformance` passes with **no `lang:` entries** left in
+`tests/conformance/KNOWN_FAILURES`, and no compiler diagnostic defers to
+a numbered phase.
+
+## Items
+
+- [ ] **Conformance harness: Go-vs-GADA differential tests**
+      *Files:* `tests/conformance/` (one Go module, one `package main`
+      per case dir), `tests/conformance/KNOWN_FAILURES`,
+      `tools/conformance.sh`, `Makefile` (`conformance` target),
+      `.github/workflows/ci.yml`
+      *Verify:* `make conformance` (all cases) / `make conformance CASE=<name>`
+      *Done when:* each case is built with `gada build`, run, and its
+      stdout+exit code diffed against `go run` of the same source, both
+      produced live (no checked-in expected output to drift). Seeded with
+      every probe from the 2026-11-30 audit. A case listed in
+      `KNOWN_FAILURES` (tagged `lang:<area>` or `std:<pkg>`) must fail —
+      if it starts passing the gate fails until the line is removed
+      (ratchet), and any unlisted failure fails the gate. The harness sets
+      up the toolchain the same way locally and in CI, including the
+      macOS 26+ `MACOSX_DEPLOYMENT_TARGET` pin and the Homebrew libgc
+      `LIBRARY_PATH` that a bare `gada build` currently needs. Runs in CI.
+
+- [ ] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
+      *Files:* `compiler/internal/translate/translate.go`, `compiler/internal/emit/emit.go`, conformance cases `lang_incdec`, `lang_compound_assign`, `lang_define_anywhere`, `lang_pkg_vars`
+      *Verify:* `make conformance CASE=lang_incdec,lang_compound_assign,lang_define_anywhere,lang_pkg_vars`
+      *Done when:* `i++` (incl. on fields `p.X++` and index exprs), all
+      eleven `op=` forms, `:=` in any statement position (incl. inside
+      `if`/`for` bodies and `if x := f(); …` heads), and top-level
+      `var`/`const` blocks all match `go run`. The `_ = expr` statement
+      lowers to evaluate-and-discard (closes the imperfection).
+
+- [ ] **ADR + numeric types: sized/unsigned integers, `float32`, rune/char literals, overflow semantics**
+      *Files:* `docs/adr/00NN-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
+      *Verify:* `make conformance CASE=lang_unsigned,lang_sized_ints,lang_rune_literals,lang_overflow`
+      *Done when:* `int8…int64`, `uint`, `uint8…uint64`, `uintptr`,
+      `float32`, `'x'`/`'\n'`/`'é'` literals and conversions between
+      them match Go. The ADR settles how Go's wrap-on-overflow (signed
+      *and* unsigned) maps onto Ada (modular types vs. checked types vs.
+      suppressed checks) — Go does not trap, Ada does; this must be an
+      explicit, recorded decision, not an accident of emission.
+
+- [ ] **`range` over slices, arrays, strings, integers, channels**
+      *Files:* `compiler/internal/emit/emit.go`, cases `lang_range_slice`, `lang_range_string`, `lang_range_int`, `lang_range_chan`
+      *Verify:* `make conformance CASE=lang_range_slice,lang_range_string,lang_range_int,lang_range_chan`
+      *Done when:* all `for k, v := range x` shapes match Go, including
+      UTF-8 rune decoding with byte offsets for strings and Go 1.22
+      per-iteration loop variables.
+
+- [ ] **User multi-value returns, named results, blank identifiers**
+      *Files:* `compiler/internal/emit/emit.go`, cases `lang_multi_return`, `lang_named_results`, `lang_blank`
+      *Verify:* `make conformance CASE=lang_multi_return,lang_named_results,lang_blank`
+      *Done when:* `func f() (int, error)`, `return a, b`, `x, err := f()`,
+      `_, err := f()`, named results with bare `return`, and
+      multi-value forwarding `g(f())` match Go.
+
+- [ ] **ADR + function literals and closures**
+      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`
+      *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure`
+      *Done when:* `func(){…}` literals capture by reference, may escape
+      (returned, stored, passed to goroutines), and the idioms
+      `defer func(){ if r := recover(); r != nil {…} }()` and
+      `go func(){…}()` match Go. The ADR records the capture
+      representation (GC-allocated environment records) and its
+      Ravenscar/SPARK-mode implications.
+
+- [ ] **Strings and composites as data: `string` fields, `map[string]V`, `[]string{…}`, elided/nested literals, slice-of-slice**
+      *Files:* `compiler/internal/emit/{emit,struct}.go`, `runtime/src/gada-core-maps.*`, `runtime/src/gada-core-hash.*` (SipHash-1-3 `Hash_String`), cases `lang_struct_string`, `lang_map_string`, `lang_composite_lits`, `lang_slice_of_slice`
+      *Verify:* `make conformance CASE=lang_struct_string,lang_map_string,lang_composite_lits,lang_slice_of_slice`
+      *Done when:* structs with `string`/slice/map/struct fields,
+      `map[string]V` and `map[K]string`, `[]string{"a","b"}`,
+      `[][]int{{1},{2,3}}` and elided element types all match Go. Closes
+      the "String-keyed maps", "Slice-of-slice" and "struct string
+      field" deferrals from Phases 2 and 4.
+
+- [ ] **Methods: direct calls, pointer receivers, stdlib-typed values, pointers to stdlib types, package-level stdlib vars**
+      *Files:* `compiler/internal/{translate/stdlib.go,emit/emit.go,emit/struct.go}`, cases `lang_direct_methods`, `lang_ptr_receiver`, `std_method_values` (e.g. `h := sha256.New(); h.Write(b)`, `wg.Done()`), `std_ptr_types` (`sc := bufio.NewScanner(r)`), `std_pkg_vars` (`base64.StdEncoding.EncodeToString`, `binary.BigEndian.Uint32`)
+      *Verify:* `make conformance CASE=lang_direct_methods,lang_ptr_receiver,std_method_values,std_ptr_types,std_pkg_vars`
+      *Done when:* non-interface method calls (value and pointer
+      receivers, `c := &C{}; c.Inc()`), method calls on any `Gada.Std`
+      type, `*pkg.T` values, and selector chains through package-level
+      variables all lower correctly. Removes the "only interface
+      (dispatching) methods are callable yet" and "pointer type over
+      *ir.NamedType not supported" diagnostics.
+
+- [ ] **`fmt` routed through `Gada.Std.Fmt` for every supported type**
+      *Files:* `compiler/internal/ir/stdlib.go` (add `"fmt"`), `compiler/internal/emit/emit.go`, `runtime/src/gada-std-fmt.*`, cases `std_fmt_println_types`, `std_fmt_sprintf`, `std_fmt_errorf`, `std_fmt_fprintf`
+      *Verify:* `make conformance CASE=std_fmt_println_types,std_fmt_sprintf,std_fmt_errorf,std_fmt_fprintf`
+      *Done when:* the Phase 1 `Gada.Core.IO` special case is retired;
+      `Println`/`Printf`/`Sprintf`/`Sprint*`/`Errorf`/`Fprint*` accept
+      `bool`, `error`, all integer and float kinds, strings, slices,
+      maps, structs (`%v`/`%+v`) and `Stringer`/`error` values.
+
+- [ ] **`panic(any)` / `recover()` values**
+      *Files:* `compiler/internal/emit/emit.go`, `runtime/src/gada-core-panic.*`, case `lang_panic_values`
+      *Verify:* `make conformance CASE=lang_panic_values`
+      *Done when:* `panic("msg")`, `panic(err)`, `panic(fmt.Sprintf(…))`
+      and the recovered value (`r.(string)`, `r.(error)`) match Go,
+      including the uncaught-panic message and exit code 2. Closes the
+      "Phase 2 panic payload type is fixed at Integer" imperfection.
+
+- [ ] **Generics: type parameters on functions and types**
+      *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
+      *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`
+      *Done when:* generic functions and types with `any`,
+      `comparable`, union and method constraints match Go. Needed for
+      100% of the claimed stdlib surface (`sync.OnceValue[T]`,
+      `atomic.Pointer[T]`, `slices`/`maps`-style helpers). The ADR
+      records the lowering (Ada generic instantiation per type-argument
+      set vs. dictionary passing).
+
+- [ ] **Exit sweep: no phase-deferral diagnostics remain**
+      *Files:* `compiler/internal/**`, `docs/imperfections.md`
+      *Verify:* the phase exit criterion above.
+      *Done when:* every remaining unsupported construct has a
+      diagnostic that names the construct and links an open roadmap item
+      or an `imperfections.md` entry — never a completed phase — and
+      `tests/conformance/KNOWN_FAILURES` has no `lang:` lines.

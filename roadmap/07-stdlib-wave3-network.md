@@ -3,6 +3,9 @@
 [← Phase 6](06-stdlib-wave2.md) · [Index](README.md) · Next: [Phase 8 →](08-stdlib-wave4-crypto.md)
 
 **Status:** `DONE` (opened 2026-11-26, closed 2026-11-27, CI green on f9ceb5e, run 45991722582)
+
+**Scope note (2026-11-30).** `DONE` here means the criteria below were met — not that the listed packages are complete. Those criteria (hand-picked function lists, Ada-side AUnit suites, one example program) could not detect a partial port, and a later audit measured these packages at a fraction of their Go API, with much of the Ada code unreachable from Go source. Completion to 100% of each package's Go API, proven by its own Go tests, is [Phase 10](10-stdlib-completion.md); the compiler gaps blocking it are [Phase 9](09-language-completeness.md). The done-notes below are kept unedited as history.
+
 **Prerequisites:** [Phase 6](06-stdlib-wave2.md) `DONE`, [Phase 4](04-interfaces-reflection.md) `DONE`
 **Goal:** Port `net`, `net/http`, `encoding/json`. This is where GADA
 proves it can run real-world Go libraries: `encoding/json` exercises

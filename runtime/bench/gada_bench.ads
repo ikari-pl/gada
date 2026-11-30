@@ -11,7 +11,7 @@
 --      delta around the inner loop — libgc gives us the cumulative
 --      total for free, so per-op B/op falls out of two snapshots.
 --    - Output format compatible with `benchstat` so a future Go-side
---      comparison harness (Phase 11 validation) can ingest both
+--      comparison harness (Phase 13 validation) can ingest both
 --      sides without reformatting.
 --
 --  Per docs/adr/0006-runtime-performance-bar.md.

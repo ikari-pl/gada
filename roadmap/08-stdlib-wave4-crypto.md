@@ -1,8 +1,11 @@
 # Phase 8 — Stdlib wave 4: crypto, hash, encoding/*
 
-[← Phase 7](07-stdlib-wave3-network.md) · [Index](README.md) · Next: [Phase 9 →](09-verification-spark.md)
+[← Phase 7](07-stdlib-wave3-network.md) · [Index](README.md) · Next: [Phase 9 →](09-language-completeness.md)
 
 **Status:** `DONE` (closed 2026-11-28, CI green on 1d94826, run 46105858181)
+
+**Scope note (2026-11-30).** `DONE` here means the criteria below were met — not that the listed packages are complete. Those criteria (hand-picked function lists, Ada-side AUnit suites, one example program) could not detect a partial port, and a later audit measured these packages at a fraction of their Go API, with much of the Ada code unreachable from Go source. Completion to 100% of each package's Go API, proven by its own Go tests, is [Phase 10](10-stdlib-completion.md); the compiler gaps blocking it are [Phase 9](09-language-completeness.md). The done-notes below are kept unedited as history.
+
 **Prerequisites:** [Phase 5](05-stdlib-wave1.md) `DONE`
 **Goal:** Port `crypto/*`, `hash/*`, the rest of `encoding/*`. These
 are pure-Go packages; the work is mostly about correctness against

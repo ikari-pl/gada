@@ -28,6 +28,24 @@ section at the bottom with the resolution commit / PR reference.
 
 ## Active
 
+### Everyday Go statements and types are rejected by the compiler
+*Where:* `compiler/internal/{translate,emit}` — 40 diagnostics of the form "not supported in Phase N" / "await Phase N" / "Phase N supports only", all for phases marked `DONE`. An end-to-end probe run on 2026-11-30 (`gada build` + diff against `go run`) found these rejected: `x++`/`x--`, compound assignment (`+=` …), `:=` after the head of a function body, package-level `var`, user-defined multi-value returns, function literals (so closures, `defer func(){ recover() }()` and `go func(){…}()`), `range` over slices/strings/arrays, unsigned and sized integer types, char/rune literals, `string` struct fields, `map[string]V`, `[]string{…}` literals, elided composite-literal types, direct (non-interface) method calls, method calls on stdlib-typed values, pointers to stdlib types, and selector chains through package-level stdlib vars (`base64.StdEncoding.…`). The shipped examples avoid all of these by construction (e.g. `i = i + 1`, hand-written bubble sort).
+*Why not fixed yet:* Phases 1–4 deferred each to "a later item" that was never added to the roadmap; Phases 5–8 measured stdlib work in Ada (AUnit) and with one hand-shaped example each, so nothing exercised idiomatic Go.
+*What "fixed" looks like:* `make conformance` (Go-vs-GADA differential corpus) passes with no `lang:` known failures, and no compiler diagnostic defers to a numbered phase. This entry absorbs the narrower entries below on slice-of-slice, string-keyed maps, the Integer-only panic payload, parameter mutation, and `_ = expr`.
+*Tracker:* [`roadmap/09-language-completeness.md`](../roadmap/09-language-completeness.md).
+
+### "Ported" stdlib packages are partial — 21% of the claimed Go API
+*Where:* `runtime/src/gada-std-*.ads` and `compiler/internal/ir/stdlib.go`. A name-level audit (2026-11-30) found 261 of 1,234 exported funcs+methods of the 30 claimed packages present in the Ada specs; per-package figures range from 100% (`crypto/hmac`, `md5`, `sha1`) to ~0% (`encoding/base64`, whose codec exists but is unreachable as `base64.StdEncoding.…`). Reachability from Go is lower still: 15 of 40 single-call Go probes matched `go run`. Missing examples: `strings.Builder`/`Reader`, `bytes.Buffer`, `strconv.ParseInt`/`FormatInt`, `fmt.Sprintf` from Go, `os.Getenv`/`WriteFile`/`Remove`/`Exit`, `time.Format`/`Parse`, `sync.Map`/`Pool`, `json.Encoder`/`Decoder`.
+*Why not fixed yet:* each stdlib item's "Done when" listed a hand-picked subset, and the verify commands were Ada-side only; no gate compared against the Go API.
+*What "fixed" looks like:* `make stdlib-api-gate` reports 100% per package net of owner-approved exclusions, and each package's own Go tests pass when transpiled. Absorbs "Stdlib wave 1 API gaps" and "Stdlib wave 1 is byte-oriented" below.
+*Tracker:* [`roadmap/10-stdlib-completion.md`](../roadmap/10-stdlib-completion.md).
+
+### Runtime test suite intermittently hangs after the ping-pong benchmark
+*Where:* `runtime/tests` full AUnit run (`make -C runtime test`, inside `make ci`). The suite prints `[info] ping-pong … / 1000000 iterations` and then makes no progress until the 600 s `timeout` kills it (exit 124). The same commit passes on a rerun in about 3 minutes. Seen locally on 2026-11-27 (the scheduler suites were reliable in isolation but sometimes hung in the full run) and in CI on 2026-11-30: run 46445645298 (PR #50, pull_request event) hung while the push-event run 46445627230 of the same SHA passed; the rerun passed.
+*Why not fixed yet:* not yet investigated; the suites pass in isolation, which points at cross-suite state (scheduler workers, timer service, or a parked goroutine left behind by an earlier suite) rather than at one test.
+*What "fixed" looks like:* root cause found and fixed; the full suite passes 50 consecutive runs (`for i in $(seq 50); do make -C runtime test || break; done`), and a regression test reproduces the original interleaving.
+*Tracker:* none yet. Every hang costs a CI rerun, and a flaky gate trains people to ignore red CI.
+
 ### libgc switches must be redeclared in every executable project
 *Where:* `runtime/tests/aunit_harness.gpr` re-declares `GC_Switches := external_as_list ("GADA_GC_LDFLAGS", " ") & ("-lgc");` independently from `runtime/gada_core.gpr`.
 *Why not fixed yet:* GNAT does not propagate `Linker.Default_Switches` from imported library projects to the importing executable; gada_core (a static library) emits the warning *"Linker switches not taken into account in library projects"* if you try, so the package was removed there. Each new executable project that links gada_core has to redeclare GC_Switches.

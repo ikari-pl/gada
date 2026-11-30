@@ -1,9 +1,9 @@
-# Phase 9 — Verification track: Go → SPARK
+# Phase 11 — Verification track: Go → SPARK
 
-[← Phase 8](08-stdlib-wave4-crypto.md) · [Index](README.md) · Next: [Phase 10 →](10-mixed-codebases.md)
+[← Phase 10](10-stdlib-completion.md) · [Index](README.md) · Next: [Phase 12 →](12-mixed-codebases.md)
 
-**Status:** `IN_PROGRESS` (opened 2026-11-28)
-**Prerequisites:** [Phase 5](05-stdlib-wave1.md) `DONE`
+**Status:** `NOT_STARTED` (opened 2026-11-28 as Phase 9 with 0 of 6 items done; paused and renumbered 2026-11-30 by owner decision so the language gaps and stdlib completion land first — see [Phase 9](09-language-completeness.md))
+**Prerequisites:** [Phase 10](10-stdlib-completion.md) `DONE`
 **Goal:** Add `gada build -mode=spark` that emits SPARK-compatible
 Ada for the Go subset that respects SPARK rules. Wire `gnatprove`.
 Deliver a verified Go program.

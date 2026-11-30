@@ -8,7 +8,7 @@ Per-module micro-benchmark numbers and the GADA-vs-Go ratio. Per
   and libco-scheduler workloads (≤ 5× allowed; Phase 3 land).
 - **CI gate:** regressions of >10% on any row fail PR; the 2× bar
   itself is checked at phase exit. Once the cross-comparison
-  harness lands (Phase 11), the Go column is populated by
+  harness lands (Phase 13), the Go column is populated by
   `compiler/bench/` building Go-equivalent code with `gc` on the
   same hardware.
 
@@ -41,7 +41,7 @@ the cycle count of Go's `gc`-emitted SSA on the same hardware.
 | `Maps_Delete_Reinsert` | 33.2 | 0 | ~40–80 | ~1.0× | Delete then re-insert at the same key — exercises the tombstone-reuse fast path. |
 
 **Go-side reference column is currently expert-estimate**, not
-measured. Phase 11's cross-comparison harness replaces estimates
+measured. Phase 13's cross-comparison harness replaces estimates
 with measured numbers from a parallel `gc`-built corpus on the
 same hardware. Treat ratios above as ±20% accurate until then.
 

@@ -1,9 +1,9 @@
-# Phase 11 — Real-world validation & 1.0
+# Phase 13 — Real-world validation & 1.0
 
-[← Phase 10](10-mixed-codebases.md) · [Index](README.md) · [Future →](future.md)
+[← Phase 12](12-mixed-codebases.md) · [Index](README.md) · [Future →](future.md)
 
 **Status:** `NOT_STARTED`
-**Prerequisites:** [Phase 6](06-stdlib-wave2.md), [Phase 7](07-stdlib-wave3-network.md), [Phase 8](08-stdlib-wave4-crypto.md) `DONE`
+**Prerequisites:** [Phase 10](10-stdlib-completion.md), [Phase 11](11-verification-spark.md), [Phase 12](12-mixed-codebases.md) `DONE`
 **Goal:** Pick 3 real Go programs, transpile them, run them, fix every
 bug surfaced. Establish a performance baseline against stock Go. Cut a
 1.0 release.
@@ -13,17 +13,10 @@ performance ratio against stock Go.
 
 ## Items
 
-- [ ] **Adapted Go stdlib test corpus** (carried over from Phase 5's
-      original exit criterion, accepted as replaced on 2026-11-27 —
-      PR #45 review #15)
-      *Files:* `testing`-package support in the compiler, adapted corpus
-      under `stdlib/go-tests/` (or similar)
-      *Verify:* `make stdlib-go-test PKG=$p` transpiles and runs a sample
-      of Go's own stdlib tests (adapted) for each ported package.
-      *Done when:* ≥ 80% pass per package with remaining failures
-      documented per package. Until then, Phase 5's exit evidence is the
-      per-package AUnit replacement recorded in
-      [05-stdlib-wave1.md](05-stdlib-wave1.md).
+> **Moved 2026-11-30:** the *Adapted Go stdlib test corpus* item (Phase 5's
+> original exit criterion) now lives in
+> [Phase 10](10-stdlib-completion.md), where it gates each package's
+> completion at 100% rather than 80%.
 
 - [ ] **Pick the 3 target programs**
       *Files:* `docs/v1_targets.md`

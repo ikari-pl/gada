@@ -340,7 +340,7 @@ func TestErrorCases(t *testing.T) {
 			name: "multi-value return",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{litInt("1"), litInt("2")}})),
-			wantErr: "multi-value return",
+			wantErr: "2 operands in a single-result function",
 		},
 		{
 			name: "multi-value return on function signature",
@@ -349,7 +349,7 @@ func TestErrorCases(t *testing.T) {
 				Results: []*ir.Param{{Type: &ir.IntType{}}, {Type: &ir.IntType{}}},
 				Body:    []ir.Stmt{&ir.Return{Results: []ir.Expr{litInt("1")}}},
 			}),
-			wantErr: "multi-value return on two",
+			wantErr: "return in two: one operand for 2 results",
 		},
 		{
 			name: "unsupported binary op",

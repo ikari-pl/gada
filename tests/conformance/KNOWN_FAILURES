@@ -31,7 +31,7 @@ std_crc32_var             lang:numeric          uint32 type unsupported
 std_idiom_strconv_basic   lang:numeric          rune literal 'x' (CHAR) unsupported
 std_time_Duration         lang:methods          method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          direct (non-interface) method call resp.Body.Close
-std_idiom_sync_basic      lang:pkg_vars         top-level `var` declarations unsupported
+std_idiom_sync_basic      lang:methods          direct (non-interface) method call wg.Done
 std_strconv_ParseInt      lang:multi_return     2-LHS out-call needs plain identifiers with known types
 std_idiom_json_struct     lang:composites       `string` struct field unsupported
 std_idiom_xml_marshal     lang:composites       `string` struct field unsupported

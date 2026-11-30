@@ -38,6 +38,7 @@ with Process_Suite;
 with Maps_Suite;
 with Hash_Suite;
 with Bits_Suite;
+with UTF8_Suite;
 with Stress_Gc_Suite;
 with Stress_Scheduler_Suite;
 with Stress_Goroutines_Suite;
@@ -98,6 +99,7 @@ procedure Test_Runner is
       or else Pkg = "core.maps"
       or else Pkg = "core.hash"
       or else Pkg = "core.bits"
+      or else Pkg = "core.utf8"
       or else Pkg = "async.context"
       or else Pkg = "async.scheduler"
       or else Pkg = "async.channels.bounded"
@@ -179,6 +181,9 @@ procedure Test_Runner is
       end if;
       if Should_Register ("core.bits") then
          Add_Test (Result, new Bits_Suite.Bits_Test);
+      end if;
+      if Should_Register ("core.utf8") then
+         Add_Test (Result, new UTF8_Suite.UTF8_Test);
       end if;
       if Should_Register ("async.context") then
          Add_Test (Result, new Context_Suite.Context_Test);
@@ -304,6 +309,7 @@ begin
          "test_runner: unknown PKG filter '" & Selected_Pkg
          & "'. Known suites: core.io, core.memory, core.slices,"
          & " core.defer, core.panic, core.maps, core.hash, core.bits,"
+         & " core.utf8,"
          & " async.context, async.scheduler, async.channels.bounded,"
          & " async.channels.unbounded, async.select, async.race,"
          & " reflect.type, reflect, reflect.values, reflect.interfaces,"

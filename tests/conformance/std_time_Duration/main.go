@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"time")
+	"time"
+)
 
 func main() {
 	x := time.Duration(1500) * time.Millisecond

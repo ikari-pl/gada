@@ -1,8 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
-	"bytes")
+)
 
 func main() {
 	x := bytes.ToUpper([]byte("abc"))

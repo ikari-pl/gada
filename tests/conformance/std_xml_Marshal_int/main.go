@@ -1,8 +1,9 @@
 package main
 
 import (
+	"encoding/xml"
 	"fmt"
-	"encoding/xml")
+)
 
 func main() {
 	x, err := xml.Marshal(42)

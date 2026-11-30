@@ -1,8 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
-	"encoding/hex")
+)
 
 func main() {
 	x, err := hex.DecodeString("6761")

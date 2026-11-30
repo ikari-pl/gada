@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"net")
+	"net"
+)
 
 func main() {
 	x := net.ParseIP("127.0.0.1")

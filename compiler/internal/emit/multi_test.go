@@ -381,3 +381,131 @@ func TestMultiValueIRRejections(t *testing.T) {
 		})
 	}
 }
+
+// TestNamedResultsOfCompositeTypesAreZeroed is the regression for named
+// results of struct/slice/map/chan type starting with garbage, the
+// caller's value (copy-in) or an alias of an argument
+// (review-tranche1, blocker).
+func TestNamedResultsOfCompositeTypesAreZeroed(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+type Pt struct{ X, Y int }
+func f(k int) (q Pt, s []int, m map[int]int, c chan int, ok bool) {
+	if k > 0 {
+		q.X = k
+	}
+	return
+}
+func one() (q Pt) {
+	q.X = 1
+	return
+}
+func main() {
+	a, s, m, c, ok := f(0)
+	_, _, _, _, _ = a, s, m, c, ok
+	var z Pt
+	_ = z
+	_ = one()
+}`)
+	wantInOrder(t, out,
+		"procedure F (K : Integer; Q : out Pt;",
+		"Q := Pt'(X => 0, Y => 0);",
+		"S := Slices_Of_Integer.Empty;",
+		"M := Maps_Of_Integer_To_Integer.Make_Map (0);",
+		"C := Channels_Of_Integer.No_Channel;",
+		"Ok := False;",
+		"function One return Pt is",
+		"Q : Pt := Pt'(X => 0, Y => 0);",
+		"Z : Pt := Pt'(X => 0, Y => 0);")
+}
+
+// TestOutActualsThatCouldAliasGoThroughTemps: `v, ok = f(v)` with v a
+// record would pass v both as the in argument and the (by-reference)
+// out actual; the callee zeroes its result on entry and clobbers its
+// own argument. Such targets, package variables, and our own results
+// forwarded by `return f(q)` receive the value through a temp.
+func TestOutActualsThatCouldAliasGoThroughTemps(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+type Pt struct{ X, Y int }
+var g Pt
+func sw(p Pt) (q Pt, ok int) {
+	q.X = p.Y
+	ok = 1
+	return
+}
+func fwd(p Pt) (q Pt, n int) {
+	return sw(q)
+}
+func main() {
+	v := Pt{X: 1}
+	ok := 0
+	v, ok = sw(v)
+	w, ok := sw(v)
+	g, ok = sw(w)
+	println(v.X, w.X, ok)
+}`)
+	wantInOrder(t, out,
+		"procedure Fwd",
+		"Sw (Q, Gada_Out_1, Gada_Out_2);",
+		"Q := Gada_Out_1;",
+		"N := Gada_Out_2;",
+		"Sw (V, Gada_Out_3, Ok);",
+		"V := Gada_Out_3;",
+		"Sw (W, Gada_Out_4, Ok);",
+		"G := Gada_Out_4;")
+}
+
+// TestTupleAssignCapturesIndexOperands: Go evaluates the index operands
+// of the targets before any store (`i, a[i] = 1, 9` writes the old
+// a[i]); both the tuple and the multi-value call form capture them.
+func TestTupleAssignCapturesIndexOperands(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func two() (int, int) { return 1, 9 }
+func main() {
+	a := []int{0, 0, 0}
+	m := map[int]int{}
+	i := 0
+	i, a[i] = two()
+	i, a[i], m[i] = 0, 5, 6
+	println(i, a[0], m[0])
+}`)
+	wantInOrder(t, out,
+		"Gada_Idx_1 : Integer := I;",
+		"Two (I, Gada_Out_2);",
+		"Slices_Of_Integer.Set_Element (A, Gada_Idx_1 + 1, Gada_Out_2);",
+		"Gada_Idx_3 : Integer := I;",
+		"Gada_Idx_4 : Integer := I;",
+		"I := Gada_Par_5;",
+		"Gada_Idx_3 + 1",
+		"Gada_Idx_4")
+}
+
+func TestTupleAssignRejectsReassignedContainer(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+func main() {
+	a := []int{1}
+	b := []int{2}
+	a, a[0] = b, 3
+	println(a[0])
+}`)
+	if err == nil || !strings.Contains(err.Error(), "both re-assigns a and stores into an element") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestNamedResultWithoutZeroIsRejected(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+type I interface{ M() int }
+func two() (a int, b I) { return }
+func main() {
+	x, _ := two()
+	println(x)
+}`)
+	if err == nil || !strings.Contains(err.Error(), `named result "b" of two`) {
+		t.Fatalf("got %v", err)
+	}
+}

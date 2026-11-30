@@ -229,6 +229,7 @@ type emitter struct {
 type pendingOutCall struct {
 	call *ir.Call
 	lhs  []string
+	post []string // `X := Temp;` copies run after the call (aliasing targets)
 }
 
 // pendingHeadInit is one head-of-body define whose initialisation is
@@ -2579,7 +2580,7 @@ func inferRHSType(x ir.Expr) (ir.Type, bool) {
 // pendingOutCall; emitSubprogram/emitMainProc drain the queue at the
 // top of the body, emitting `Gada.Std.OS.Read_File (P, Data, Err);`.
 func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
-	var lhs []string
+	var lhs, post []string
 	for i, l := range a.LHS {
 		id, ok := l.(*ir.Ident)
 		if !ok || c.ResultTypes[i] == nil {
@@ -2588,8 +2589,18 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 		}
 		if isRedeclared(a, i) {
 			// `n, err := f()` with err already declared: the call
-			// writes the existing variable.
-			lhs = append(lhs, adaIdent(id.Name))
+			// writes the existing variable — through a temp when
+			// passing it directly could alias (`v, ok := f(v)`).
+			if !e.outActualAliases(id.Name, e.localTypes[id.Name], c) {
+				lhs = append(lhs, adaIdent(id.Name))
+				continue
+			}
+			tp, ok := e.declareTemp("Out", c.ResultTypes[i], "")
+			if !ok {
+				return
+			}
+			lhs = append(lhs, adaIdent(tp.goName))
+			post = append(post, adaIdent(id.Name)+" := "+adaIdent(tp.goName)+";")
 			continue
 		}
 		typ, err := e.typeName(c.ResultTypes[i])
@@ -2629,7 +2640,7 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 		lhs = append(lhs, name)
 	}
 	e.pendingHead = append(e.pendingHead,
-		pendingHeadInit{outCall: &pendingOutCall{call: c, lhs: lhs}})
+		pendingHeadInit{outCall: &pendingOutCall{call: c, lhs: lhs, post: post}})
 	// Key by the *Go* name — refsDeferred matches on ir.Ident.Name,
 	// which is still the un-capitalised Go spelling.
 	for _, l := range a.LHS {
@@ -2693,6 +2704,9 @@ func (e *emitter) emitPendingHead() {
 				continue
 			}
 			e.emitOutCallStmt(po.call, po.lhs)
+			for _, p := range po.post {
+				e.println(p)
+			}
 		} else {
 			rhs := e.emitExpr(ph.rhs)
 			if e.unboundedStrings[ph.name] {
@@ -3667,12 +3681,20 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 			z = zeroLiteralOf(zv.Type)
 		default:
 			// Stdlib scalar value types (time.Duration) zero to 0;
-			// protected types and records default-initialise bare.
+			// protected types default-initialise bare. A local
+			// struct's record has no component defaults, so it gets
+			// its zero aggregate.
 			if nt, ok := zv.Type.(*ir.NamedType); ok && nt.Name == "Duration" {
 				z = "0"
 			}
+			if isLocalStruct {
+				var err error
+				if z, err = e.goZero(zv.Type); err != nil {
+					e.fail(err)
+					return
+				}
+			}
 		}
-		_ = isLocalStruct
 		if z != "" {
 			e.println(adaIdent(id.Name) + " : " + typ + " := " + z + ";")
 		} else {

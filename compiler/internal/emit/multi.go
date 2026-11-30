@@ -121,23 +121,85 @@ func (e *emitter) recordResults(fn *ir.Function) {
 	}
 }
 
-// resultZero is the explicit Go zero value assigned to a result before
-// the body runs, or "" when the Ada object default-initialises (records,
-// slices, maps). Scalars and access types need it: an out parameter of
-// a scalar type is uninitialised, and one of an access type carries the
-// caller's actual in.
-func resultZero(t ir.Type) string {
-	switch t.(type) {
+// goZero renders the Go zero value of t as an Ada expression, for the
+// places where Ada would otherwise leave an object holding something
+// else: a named result (an `out` parameter or a function-local), and a
+// `var x T` of a record type. "" with a nil error means t has no zero
+// to write (the caller keeps the object as is).
+//
+// Every by-copy `out` parameter of a type with default-initialised
+// parts (slices, maps, channels, access types) starts with the
+// caller's actual copied in (RM 6.4.1(12-15)), a by-reference one
+// (records GNAT passes by reference, Unbounded_String) *is* the
+// caller's object, and a scalar or record without component defaults
+// starts uninitialised; none of those is Go's zero, so each needs an
+// explicit assignment.
+func (e *emitter) goZero(t ir.Type) (string, error) {
+	switch t := t.(type) {
 	case *ir.IntType, *ir.BoolType, *ir.Float64Type:
-		return zeroLiteralOf(t)
+		return zeroLiteralOf(t), nil
 	case *ir.StringType:
-		return "Ada.Strings.Unbounded.Null_Unbounded_String"
-	case *ir.ErrorType:
-		return "null"
+		return "Ada.Strings.Unbounded.Null_Unbounded_String", nil
+	case *ir.ErrorType, *ir.PointerType:
+		return "null", nil
 	case *ir.ByteType:
-		return "Character'Val (0)"
+		return "Character'Val (0)", nil
+	case *ir.SliceType:
+		if v := vectorEmptyInit(t); v != "" {
+			return v, nil
+		}
+		pkg, err := slicePkgFor(t.Elem)
+		if err != nil {
+			return "", err
+		}
+		return pkg + ".Empty", nil
+	case *ir.MapType:
+		// A deferred-allocation map (no backing store) is Go's nil
+		// map: len 0, lookups miss.
+		pkg, err := mapPkgFor(t)
+		if err != nil {
+			return "", err
+		}
+		return pkg + ".Make_Map (0)", nil
+	case *ir.ChanType:
+		pkg, err := e.chanPkgForT(t.Elem)
+		if err != nil {
+			return "", err
+		}
+		return pkg + ".No_Channel", nil
+	case *ir.NamedType:
+		if st, ok := e.structByName[t.Name]; ok {
+			return e.structZeroLit(adaIdent(t.Name), st)
+		}
+		if t.Name == "Duration" {
+			if _, ok := e.stdlibValueType(t.Name); ok {
+				return "0", nil
+			}
+		}
 	}
-	return ""
+	return "", nil
+}
+
+// resultZero is goZero for a function result. A named result must
+// start at its zero value (Go code reads it before any `return`), so a
+// type with no renderable zero is rejected for named results instead of
+// leaving garbage or the caller's value in it. An unnamed result is
+// written by every `return`, so its zero is best effort.
+func (e *emitter) resultZero(fn *ir.Function, i int) (string, bool) {
+	r := fn.Results[i]
+	z, err := e.goZero(r.Type)
+	named := r.Name != "" && r.Name != "_"
+	if !named {
+		return z, true
+	}
+	if err == nil && z == "" {
+		err = fmt.Errorf("no Go zero value can be written for this type")
+	}
+	if err != nil {
+		e.fail(fmt.Errorf("emit: named result %q of %s: %w", r.Name, fn.Name, err))
+		return "", false
+	}
+	return z, true
 }
 
 // emitNamedSingleResultDecl declares a single-result function's named
@@ -152,13 +214,11 @@ func (e *emitter) emitNamedSingleResultDecl(fn *ir.Function) {
 		e.fail(err)
 		return
 	}
-	decl := adaIdent(r.Name) + " : " + typ
-	if z := resultZero(r.Type); z != "" {
-		decl += " := " + z
-	} else if init := declInit(r.Type); init != "" {
-		decl += " := " + init
+	z, ok := e.resultZero(fn, 0)
+	if !ok {
+		return
 	}
-	e.println(decl + ";")
+	e.println(adaIdent(r.Name) + " : " + typ + " := " + z + ";")
 }
 
 // emitResultZeroInits writes the zero-value assignments to a
@@ -169,13 +229,57 @@ func (e *emitter) emitResultZeroInits(fn *ir.Function) bool {
 		return false
 	}
 	emitted := false
-	for i, r := range fn.Results {
-		if z := resultZero(r.Type); z != "" {
+	for i := range fn.Results {
+		z, ok := e.resultZero(fn, i)
+		if !ok {
+			return emitted
+		}
+		if z != "" {
 			e.println(adaIdent(resultGoName(fn, i)) + " := " + z + ";")
 			emitted = true
 		}
 	}
 	return emitted
+}
+
+// isByCopyScalar reports whether t lowers to an Ada elementary type
+// that is always passed by copy, so an `out` actual of that type can
+// never alias another operand of the call.
+func isByCopyScalar(t ir.Type) bool {
+	switch t.(type) {
+	case *ir.IntType, *ir.BoolType, *ir.Float64Type, *ir.ByteType, *ir.ErrorType:
+		return true
+	}
+	return false
+}
+
+// outActualAliases reports whether passing the variable name straight
+// as an `out` actual of c could alias something c reads: an object of
+// a record/controlled/vector type may be passed by reference, and the
+// callee zeroes its named results on entry (and assigns them one by
+// one), so a target that c's arguments mention (`v, ok = f(v)`) or a
+// package variable (which the callee may read directly) must receive
+// its value through a temp after the call instead.
+func (e *emitter) outActualAliases(name string, t ir.Type, c *ir.Call) bool {
+	if t != nil && isByCopyScalar(t) {
+		return false
+	}
+	if _, global := e.globalTypes[name]; global {
+		return true
+	}
+	mentions := func(x ir.Expr) bool {
+		id, ok := x.(*ir.Ident)
+		return ok && strings.EqualFold(id.Name, name)
+	}
+	for _, a := range c.Args {
+		if exprAny(a, mentions) {
+			return true
+		}
+	}
+	if sel, ok := c.Fun.(*ir.Selector); ok && exprAny(sel.X, mentions) {
+		return true
+	}
+	return false
 }
 
 // assignResult renders `Out := value;` for a result out parameter
@@ -208,10 +312,38 @@ func (e *emitter) emitMultiReturn(fn *ir.Function, r *ir.Return) {
 			return
 		}
 		outs := make([]string, n)
+		aliased := false
 		for i := range outs {
 			outs[i] = adaIdent(resultGoName(fn, i))
+			if e.outActualAliases(resultGoName(fn, i), fn.Results[i].Type, c) {
+				aliased = true
+			}
 		}
-		e.emitOutCallStmt(c, outs)
+		if !aliased {
+			e.emitOutCallStmt(c, outs)
+			break
+		}
+		// `return f(q)` with q one of our (by-reference) results:
+		// f's results land in temps, then become ours.
+		e.println("declare")
+		e.indent++
+		temps := make([]string, n)
+		for i := range temps {
+			tp, ok := e.declareTemp("Out", fn.Results[i].Type, "")
+			if !ok {
+				return
+			}
+			temps[i] = adaIdent(tp.goName)
+		}
+		e.indent--
+		e.println("begin")
+		e.indent++
+		e.emitOutCallStmt(c, temps)
+		for i, t := range temps {
+			e.println(outs[i] + " := " + t + ";")
+		}
+		e.indent--
+		e.println("end;")
 	case len(r.Results) != n:
 		e.fail(fmt.Errorf("emit: return in %s: %d operands for %d results", fn.Name, len(r.Results), n))
 		return
@@ -368,18 +500,23 @@ func (e *emitter) declareTemp(prefix string, t ir.Type, init string) (temp, bool
 }
 
 // emitMultiCallAssign lowers the plain `x, err = f()`. Plain-identifier
-// targets are passed straight as out actuals; a `_` target gets a
-// Discard local, and any other target (`a[i], err = f()`) receives its
-// value through a temp assigned after the call, since an out actual
-// must be a variable.
+// targets are passed straight as out actuals when that cannot alias
+// (outActualAliases); a `_` target gets a Discard local, and any other
+// target (`a[i], err = f()`, or `v, ok = f(v)` with v a record) receives
+// its value through a temp assigned after the call. Go evaluates the
+// index operands of the targets before the call and assigns left to
+// right, so a target's operands are captured in temps first too
+// (`i, a[i] = f()` stores into the old a[i]).
 func (e *emitter) emitMultiCallAssign(a *ir.Assign, c *ir.Call) {
-	direct := true
-	for _, l := range a.LHS {
-		if id, ok := l.(*ir.Ident); !ok || id.Name == "_" {
-			direct = false
-		}
+	direct := func(i int) bool {
+		id, ok := a.LHS[i].(*ir.Ident)
+		return ok && id.Name != "_" && !e.outActualAliases(id.Name, e.localTypes[id.Name], c)
 	}
-	if direct {
+	allDirect := true
+	for i := range a.LHS {
+		allDirect = allDirect && direct(i)
+	}
+	if allDirect {
 		outs := make([]string, len(a.LHS))
 		for i, l := range a.LHS {
 			outs[i] = adaIdent(l.(*ir.Ident).Name)
@@ -392,11 +529,15 @@ func (e *emitter) emitMultiCallAssign(a *ir.Assign, c *ir.Call) {
 	}
 	e.println("declare")
 	e.indent++
+	targets, ok := e.captureTargets(a.LHS)
+	if !ok {
+		return
+	}
 	outs := make([]string, len(a.LHS))
 	var after []*ir.Assign
-	for i, l := range a.LHS {
-		if id, ok := l.(*ir.Ident); ok && id.Name != "_" {
-			outs[i] = adaIdent(id.Name)
+	for i, l := range targets {
+		if direct(i) {
+			outs[i] = adaIdent(l.(*ir.Ident).Name)
 			continue
 		}
 		t := c.ResultTypes[i]
@@ -431,6 +572,10 @@ func (e *emitter) emitMultiCallAssign(a *ir.Assign, c *ir.Call) {
 func (e *emitter) emitParallelAssign(a *ir.Assign) {
 	e.println("declare")
 	e.indent++
+	targets, ok := e.captureTargets(a.LHS)
+	if !ok {
+		return
+	}
 	var after []*ir.Assign
 	for i, x := range a.RHS {
 		if id, ok := a.LHS[i].(*ir.Ident); ok && id.Name == "_" {
@@ -461,7 +606,7 @@ func (e *emitter) emitParallelAssign(a *ir.Assign) {
 		if id, ok := a.LHS[i].(*ir.Ident); ok && id.Name == "_" {
 			continue
 		}
-		after = append(after, &ir.Assign{LHS: []ir.Expr{a.LHS[i]}, RHS: []ir.Expr{&ir.Ident{Name: tp.goName}}})
+		after = append(after, &ir.Assign{LHS: []ir.Expr{targets[i]}, RHS: []ir.Expr{&ir.Ident{Name: tp.goName}}})
 	}
 	e.indent--
 	e.println("begin")
@@ -700,4 +845,94 @@ func (e *emitter) renderForward(c *ir.Call) (string, bool) {
 		parts[i] = e.emitExpr(&ir.Ident{Name: n})
 	}
 	return strings.Join(parts, ", "), true
+}
+
+// --- left-hand operands of tuple assignments ---------------------------
+//
+// Go assigns a tuple in two phases (spec, "Assignment statements"): the
+// index operands on the left and every right operand are evaluated
+// first, then the stores happen left to right. A store `a[i]` after an
+// earlier target re-assigned i must still use the old i, so an index
+// operand that mentions a variable the same statement assigns (or that
+// calls a function) is evaluated into a temp in the statement's
+// declare block before anything is stored.
+
+// captureTargets returns lhs with every such index operand replaced by
+// a temp declared at the current indent (the caller's declarative
+// region). A target whose base slice/map is itself re-assigned by the
+// same statement (`a, a[0] = b, 1`) would need the old container
+// captured by reference; that shape is rejected.
+func (e *emitter) captureTargets(lhs []ir.Expr) ([]ir.Expr, bool) {
+	assigned := map[string]bool{}
+	for _, l := range lhs {
+		if id, ok := l.(*ir.Ident); ok && id.Name != "_" {
+			assigned[strings.ToLower(id.Name)] = true
+		}
+	}
+	unstable := func(x ir.Expr) bool {
+		return exprAny(x, func(y ir.Expr) bool {
+			switch y := y.(type) {
+			case *ir.Ident:
+				return assigned[strings.ToLower(y.Name)]
+			case *ir.Call:
+				return true
+			}
+			return false
+		})
+	}
+	out := make([]ir.Expr, len(lhs))
+	for i, l := range lhs {
+		x, ok := e.captureOperands(l, unstable)
+		if !ok {
+			return nil, false
+		}
+		out[i] = x
+	}
+	return out, true
+}
+
+// captureOperands rewrites one target (see captureTargets).
+func (e *emitter) captureOperands(x ir.Expr, unstable func(ir.Expr) bool) (ir.Expr, bool) {
+	switch x := x.(type) {
+	case *ir.IndexExpr:
+		if id, ok := x.X.(*ir.Ident); ok && unstable(id) {
+			e.fail(fmt.Errorf("emit: a tuple assignment that both re-assigns %s and stores into an element of it is not supported; split the statement", id.Name))
+			return nil, false
+		}
+		base, ok := e.captureOperands(x.X, unstable)
+		if !ok {
+			return nil, false
+		}
+		idx := x.Index
+		if unstable(idx) {
+			kt := ir.Type(&ir.IntType{})
+			if id, isID := x.X.(*ir.Ident); isID {
+				if mt, isMap := e.localTypes[id.Name].(*ir.MapType); isMap {
+					kt = mt.Key
+				}
+			} else if _, isSlice := e.sliceElemForExpr(x.X); !isSlice {
+				e.fail(fmt.Errorf("emit: tuple assignment: cannot type the index operand of a target whose container is not a named slice or map"))
+				return nil, false
+			}
+			tp, ok := e.declareTemp("Idx", kt, e.emitExpr(idx))
+			if !ok {
+				return nil, false
+			}
+			idx = &ir.Ident{Name: tp.goName}
+		}
+		if base == x.X && idx == x.Index {
+			return x, true
+		}
+		return &ir.IndexExpr{X: base, Index: idx}, true
+	case *ir.Selector:
+		base, ok := e.captureOperands(x.X, unstable)
+		if !ok {
+			return nil, false
+		}
+		if base == x.X {
+			return x, true
+		}
+		return &ir.Selector{X: base, Sel: x.Sel}, true
+	}
+	return x, true
 }

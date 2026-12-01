@@ -87,3 +87,69 @@ func translateErr(t *testing.T, src string) error {
 	_, err = File(af, info)
 	return err
 }
+
+// A conversion through an alias of a numeric kind is a numeric
+// conversion to the target kind; a struct alias names its target in
+// composite literals and receivers.
+func TestTypeAliasConversionLiteralReceiver(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+type U = uint64
+type PT = Point
+type Point struct{ X int }
+func (p PT) Get() int { return p.X }
+func (p *PT) Set() { p.X = 1 }
+func conv(x int) U { return U(x) }
+func lit() Point { return PT{X: 3} }`)
+	for _, d := range f.Decls {
+		fn, ok := d.(*ir.Function)
+		if !ok {
+			continue
+		}
+		switch fn.Name {
+		case "Get", "Set":
+			if fn.Receiver == nil || fn.Receiver.Type != "Point" {
+				t.Fatalf("%s receiver = %#v, want Point", fn.Name, fn.Receiver)
+			}
+		case "conv":
+			c, ok := fn.Body[0].(*ir.Return).Results[0].(*ir.Convert)
+			if !ok {
+				t.Fatalf("conv body = %#v, want a Convert", fn.Body[0])
+			}
+			if it, ok := c.To.(*ir.IntType); !ok || it.Kind != "uint64" {
+				t.Fatalf("conv target = %#v, want uint64", c.To)
+			}
+		case "lit":
+			sl, ok := fn.Body[0].(*ir.Return).Results[0].(*ir.StructLit)
+			if !ok || sl.TypeName != "Point" {
+				t.Fatalf("lit body = %#v, want a Point literal", fn.Body[0])
+			}
+		}
+	}
+}
+
+// Without *types.Info a type name is carried as written.
+func TestUnaliasTypeNameWithoutInfo(t *testing.T) {
+	t.Parallel()
+	tr := &translator{}
+	if got := tr.unaliasTypeName(&ast.Ident{Name: "PT"}); got != "PT" {
+		t.Fatalf("got %q, want PT", got)
+	}
+}
+
+// An alias of an unnamed struct type has no declared name to map to;
+// its literal keeps the alias name (the emitter rejects it loudly).
+func TestUnaliasTypeNameOfUnnamedTarget(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+type S = struct{ X int }
+func lit() int { return S{X: 3}.X }`)
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ir.Function); ok && fn.Name == "lit" {
+			sel := fn.Body[0].(*ir.Return).Results[0].(*ir.Selector)
+			if sl, ok := sel.X.(*ir.StructLit); !ok || sl.TypeName != "S" {
+				t.Fatalf("lit body = %#v, want an S literal", sel.X)
+			}
+		}
+	}
+}

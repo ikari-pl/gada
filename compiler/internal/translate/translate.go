@@ -264,14 +264,14 @@ func (tr *translator) transReceiver(fl *ast.FieldList) (*ir.Receiver, error) {
 	}
 	switch t := field.Type.(type) {
 	case *ast.Ident:
-		recv.Type = t.Name
+		recv.Type = tr.unaliasTypeName(t)
 	case *ast.StarExpr:
 		id, ok := t.X.(*ast.Ident)
 		if !ok {
 			return nil, fmt.Errorf(
 				"translate: unsupported pointer receiver type %T", t.X)
 		}
-		recv.Type = id.Name
+		recv.Type = tr.unaliasTypeName(id)
 		recv.Pointer = true
 	default:
 		return nil, fmt.Errorf("translate: unsupported receiver type %T", field.Type)
@@ -1657,10 +1657,27 @@ func (tr *translator) transCompositeLit(c *ast.CompositeLit) (ir.Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ir.StructLit{TypeName: ct.Name, Fields: fields}, nil
+		return &ir.StructLit{TypeName: tr.unaliasTypeName(ct), Fields: fields}, nil
 	default:
 		return nil, fmt.Errorf("translate: only []T, map[K]V and named-struct composite literals are supported in Phase 4 (got %T)", c.Type)
 	}
+}
+
+// unaliasTypeName returns the name of the defined type id denotes:
+// the identifier itself, unless it names an alias (`type PT = Point`)
+// of a defined type, whose name (Point) is what the emitter declared.
+func (tr *translator) unaliasTypeName(id *ast.Ident) string {
+	if tr.info == nil {
+		return id.Name
+	}
+	tn, ok := tr.info.Uses[id].(*types.TypeName)
+	if !ok || !tn.IsAlias() {
+		return id.Name
+	}
+	if n, ok := types.Unalias(tn.Type()).(*types.Named); ok {
+		return n.Obj().Name()
+	}
+	return id.Name
 }
 
 // transStructFields lifts a struct composite literal's element list into
@@ -2035,7 +2052,7 @@ func (tr *translator) tryNumericConvert(c *ast.CallExpr) (*ir.Convert, bool, err
 	if !ok || !tv.IsType() {
 		return nil, false, nil
 	}
-	if _, basic := tv.Type.(*types.Basic); !basic {
+	if _, basic := types.Unalias(tv.Type).(*types.Basic); !basic {
 		return nil, false, nil
 	}
 	to := tr.goOneToIR(tv.Type)

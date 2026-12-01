@@ -2,8 +2,11 @@
 --
 --  Builds a single suite (`Gada_Suite`) that aggregates every per-package
 --  test suite shipped in this runtime crate, then dispatches to AUnit's
---  generic `Test_Runner` to drive it. Exit code: 0 if all suites pass,
---  non-zero otherwise (AUnit-defined).
+--  generic `Test_Runner_With_Status` to drive it. Exit code: 0 iff every
+--  registered test passed (no failed assertion, no unexpected error);
+--  1 otherwise. AUnit's plain `Test_Runner` only reports — the process
+--  exited 0 with failed assertions, so `make test` / `make ci` never
+--  went red on an AUnit failure.
 --
 --  Optional command-line argument: a suite-name filter (e.g. "core.io")
 --  forwarded by `tests/run_tests.sh` from `make -C runtime test PKG=...`.
@@ -23,6 +26,7 @@ pragma Warnings (Off, "use of an anonymous access type allocator");
 with Ada.Command_Line;
 with Ada.Text_IO;
 
+with AUnit;
 with AUnit.Run;
 with AUnit.Reporter.Text;
 with AUnit.Test_Suites; use AUnit.Test_Suites;
@@ -78,9 +82,10 @@ with Std_Encoding_Text_Suite;
 procedure Test_Runner is
 
    --  Selected_Pkg captures the optional first command-line arg. The
-   --  builder generic `AUnit.Run.Test_Runner` instantiates a closure
-   --  over `Gada_Suite`, which in turn reads this constant — that's why
-   --  it lives at the procedure scope rather than inside Gada_Suite.
+   --  builder generic `AUnit.Run.Test_Runner_With_Status` instantiates
+   --  a closure over `Gada_Suite`, which in turn reads this constant —
+   --  that's why it lives at the procedure scope rather than inside
+   --  Gada_Suite.
    Selected_Pkg : constant String :=
      (if Ada.Command_Line.Argument_Count >= 1
       then Ada.Command_Line.Argument (1)
@@ -151,8 +156,8 @@ procedure Test_Runner is
 
    function Gada_Suite return Access_Test_Suite;
    --  Aggregator returning every per-package suite shipped in this
-   --  runtime crate. AUnit.Run.Test_Runner is generic over a function
-   --  of exactly this signature.
+   --  runtime crate. AUnit.Run.Test_Runner_With_Status is generic over
+   --  a function of exactly this signature.
 
    function Gada_Suite return Access_Test_Suite is
       Result : constant Access_Test_Suite := New_Suite;
@@ -303,7 +308,9 @@ procedure Test_Runner is
       return Result;
    end Gada_Suite;
 
-   procedure Run is new AUnit.Run.Test_Runner (Gada_Suite);
+   function Run is new AUnit.Run.Test_Runner_With_Status (Gada_Suite);
+
+   use type AUnit.Status;
 
    Reporter : AUnit.Reporter.Text.Text_Reporter;
 
@@ -322,5 +329,7 @@ begin
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
       return;
    end if;
-   Run (Reporter);
+   if Run (Reporter) /= AUnit.Success then
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+   end if;
 end Test_Runner;

@@ -57,6 +57,7 @@ with Runtime_Suite;
 with Sync_Suite;
 with Time_Suite;
 with Errors_Suite;
+with Any_Values_Suite;
 with Strings_Suite;
 with Strconv_Suite;
 with Bytes_Suite;
@@ -112,6 +113,7 @@ procedure Test_Runner is
       or else Pkg = "reflect.values"
       or else Pkg = "reflect.interfaces"
       or else Pkg = "stdlib.errors"
+      or else Pkg = "stdlib.any_values"
       or else Pkg = "stdlib.strings"
       or else Pkg = "stdlib.strconv"
       or else Pkg = "stdlib.bytes"
@@ -224,6 +226,9 @@ procedure Test_Runner is
       end if;
       if Should_Register ("stdlib.errors") then
          Add_Test (Result, new Errors_Suite.Errors_Test);
+      end if;
+      if Should_Register ("stdlib.any_values") then
+         Add_Test (Result, new Any_Values_Suite.Any_Values_Test);
       end if;
       if Should_Register ("stdlib.strings") then
          Add_Test (Result, new Strings_Suite.Strings_Test);

@@ -56,6 +56,7 @@ func TestNodeKind(t *testing.T) {
 		{"MapLit", &MapLit{}, "MapLit"},
 		{"StructLit", &StructLit{}, "StructLit"},
 		{"RangeStmt", &RangeStmt{}, "RangeStmt"},
+		{"Branch", &Branch{}, "Branch"},
 		{"DeferStmt", &DeferStmt{}, "DeferStmt"},
 		{"GoStmt", &GoStmt{}, "GoStmt"},
 		{"ChanType", &ChanType{}, "ChanType"},
@@ -66,6 +67,7 @@ func TestNodeKind(t *testing.T) {
 		{"SelectStmt", &SelectStmt{}, "SelectStmt"},
 		{"TypeSwitch", &TypeSwitch{}, "TypeSwitch"},
 		{"TypeDecl", &TypeDecl{}, "TypeDecl"},
+		{"VarDecl", &VarDecl{}, "VarDecl"},
 		{"StructType", &StructType{}, "StructType"},
 		{"InterfaceType", &InterfaceType{}, "InterfaceType"},
 	}
@@ -99,6 +101,7 @@ func TestSealedInterfaces(t *testing.T) {
 	var _ Stmt = &ExprStmt{}
 	var _ Stmt = &BuiltinCall{} // panic(x) at statement position
 	var _ Stmt = &RangeStmt{}
+	var _ Stmt = &Branch{}
 	var _ Stmt = &DeferStmt{}
 	var _ Stmt = &GoStmt{}
 	var _ Stmt = &ChanSend{}
@@ -255,6 +258,19 @@ func TestRoundTripMapCorpus(t *testing.T) {
 							Body: []Stmt{
 								&ExprStmt{X: &Ident{Name: "k"}},
 								&ExprStmt{X: &Ident{Name: "v"}},
+							},
+						},
+						// `for i, r := range s { continue; break }` with the
+						// range expression's type recorded.
+						&RangeStmt{
+							KeyName:   "i",
+							ValueName: "r",
+							Define:    true,
+							X:         &Ident{Name: "s"},
+							XType:     &StringType{},
+							Body: []Stmt{
+								&Branch{Tok: "continue"},
+								&Branch{Tok: "break", Label: "Outer"},
 							},
 						},
 						// `for range m {}` — both names absent, nil X allowed by the
@@ -755,6 +771,34 @@ func TestDeferStmtMissingCall(t *testing.T) {
 	}
 }
 
+// TestDeferStmtArgTypesRoundTrip: the argument types the emitter
+// captures at the defer statement survive JSON, nil entries included.
+func TestDeferStmtArgTypesRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &DeferStmt{
+		Call:     &Call{Fun: &Ident{Name: "f"}, Args: []Expr{&Ident{Name: "x"}, &Ident{Name: "y"}}},
+		ArgTypes: []Type{&IntType{}, nil},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.(*DeferStmt)
+	if len(d.ArgTypes) != 2 || d.ArgTypes[1] != nil {
+		t.Fatalf("got %#v", d.ArgTypes)
+	}
+	if _, ok := d.ArgTypes[0].(*IntType); !ok {
+		t.Fatalf("got %#v", d.ArgTypes[0])
+	}
+	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"DeferStmt","call":{"kind":"Call","fun":{"kind":"Ident","name":"f"}},"argTypes":[{"kind":"Nope"}]}`)); err == nil {
+		t.Fatal("bad arg type accepted")
+	}
+}
+
 // TestGoStmtMissingCall mirrors the DeferStmt guard for GoStmt — a
 // `go` with no callee is rejected at unmarshal time so the emit
 // layer never sees a nil Call.
@@ -867,6 +911,7 @@ func TestSentinels(t *testing.T) {
 	t.Parallel()
 
 	(&Function{}).irDecl()
+	(&VarDecl{}).irDecl()
 
 	(&Assign{}).irStmt()
 	(&If{}).irStmt()
@@ -888,6 +933,7 @@ func TestSentinels(t *testing.T) {
 	(&MapLit{}).irExpr()
 	(&MakeChan{}).irExpr()
 	(&RangeStmt{}).irStmt()
+	(&Branch{}).irStmt()
 	(&DeferStmt{}).irStmt()
 	(&GoStmt{}).irStmt()
 	(&ChanSend{}).irStmt()
@@ -980,6 +1026,8 @@ func TestPropagatedDecodeErrors(t *testing.T) {
 		{"BuiltinCall stmt", `{"kind":"BuiltinCall","args":"not-array"}`, stmtErr},
 		{"MapLit", `{"kind":"MapLit","entries":"not-array"}`, exprErr},
 		{"RangeStmt", `{"kind":"RangeStmt","body":"not-array"}`, stmtErr},
+		{"Branch", `{"kind":"Branch","tok":42}`, stmtErr},
+		{"Branch tok", `{"kind":"Branch","tok":"goto"}`, stmtErr},
 		{"DeferStmt", `{"kind":"DeferStmt","call":42}`, stmtErr},
 		{"GoStmt", `{"kind":"GoStmt","call":42}`, stmtErr},
 		{"MakeChan", `{"kind":"MakeChan","elem":{"kind":"IntType"},"capacity":42}`, exprErr},
@@ -1051,6 +1099,7 @@ func TestPropagatedChildErrors(t *testing.T) {
 		{"MapLit.Entries[0].Value bad child", `{"kind":"MapLit","key":{"kind":"IntType"},"value":{"kind":"IntType"},"entries":[{"value":` + bad + `}]}`, exprErr},
 		{"RangeStmt.X bad child", `{"kind":"RangeStmt","x":` + bad + `}`, stmtErr},
 		{"RangeStmt.Body bad child", `{"kind":"RangeStmt","body":[` + bad + `]}`, stmtErr},
+		{"RangeStmt.XType bad type", `{"kind":"RangeStmt","xType":` + bad + `}`, stmtErr},
 		{"DeferStmt.Call bad child", `{"kind":"DeferStmt","call":` + bad + `}`, stmtErr},
 		{"GoStmt.Call bad child", `{"kind":"GoStmt","call":` + bad + `}`, stmtErr},
 		{"ChanType.Elem bad type", `{"kind":"ChanType","elem":` + bad + `}`, func(b json.RawMessage) error { _, err := unmarshalType(b); return err }},
@@ -1405,4 +1454,101 @@ func TestFileAliasesRoundTrip(t *testing.T) {
 	if strings.Contains(string(plain), "aliases") {
 		t.Fatalf("unaliased file must not encode an aliases key: %s", plain)
 	}
+}
+
+// TestRoundTripStatementTypes covers the type annotations the
+// statements item added: Assign.Types (with null entries), BinOp.Type
+// and If.Init.
+func TestRoundTripStatementTypes(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{Name: "main", Files: []*File{{
+		Name: "main.go",
+		Decls: []Decl{&Function{Name: "main", Body: []Stmt{
+			&Assign{
+				LHS:    []Expr{&Ident{Name: "_"}, &Ident{Name: "s"}},
+				Define: true,
+				RHS: []Expr{&BinOp{Op: "+", X: &Ident{Name: "a"}, Y: &Ident{Name: "b"},
+					Type: &StringType{}}},
+				Types: []Type{nil, &StringType{}},
+			},
+			&If{
+				Init: &Assign{LHS: []Expr{&Ident{Name: "x"}}, Define: true,
+					RHS: []Expr{&Lit{Kind: LitInt, Value: "1"}}},
+				Cond: &Ident{Name: "ok"},
+			},
+		}}},
+	}}}
+	roundTrip(t, pkg)
+}
+
+func TestStatementTypesMalformed(t *testing.T) {
+	t.Parallel()
+	var a Assign
+	if err := json.Unmarshal([]byte(`{"kind":"Assign","lhs":[],"rhs":[],"types":[{"kind":"Bogus"}]}`), &a); err == nil {
+		t.Error("Assign with a bad type entry must not decode")
+	}
+	var b BinOp
+	if err := json.Unmarshal([]byte(`{"kind":"BinOp","op":"+","type":{"kind":"Bogus"}}`), &b); err == nil {
+		t.Error("BinOp with a bad type must not decode")
+	}
+	var s If
+	if err := json.Unmarshal([]byte(`{"kind":"If","init":{"kind":"Bogus"}}`), &s); err == nil {
+		t.Error("If with a bad init must not decode")
+	}
+}
+
+func TestVarDeclRoundTrip(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{Name: "main", Files: []*File{{
+		Name: "main.go",
+		Decls: []Decl{
+			&VarDecl{Name: "total", Type: &IntType{}},
+			&VarDecl{Name: "name", Type: &StringType{}, Value: &Lit{Kind: LitString, Value: `"gada"`}},
+		},
+	}}}
+	roundTrip(t, pkg)
+}
+
+func TestVarDeclMalformed(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"kind":"VarDecl","name":"x"}`,
+		`{"kind":"VarDecl","name":"x","type":{"kind":"Bogus"}}`,
+		`{"kind":"VarDecl","name":"x","type":{"kind":"IntType"},"value":{"kind":"Bogus"}}`,
+		`{"kind":"VarDecl","name":7}`,
+	} {
+		if _, err := unmarshalDecl(json.RawMessage(raw)); err == nil {
+			t.Errorf("decoded malformed %s", raw)
+		}
+	}
+}
+
+// TestRoundTripRedeclaredDefine pins the JSON form of a `:=` that
+// re-assigns an existing name (`n, err := g()` with err in scope): the
+// emitter must pass the existing variable, not declare a shadow.
+func TestRoundTripRedeclaredDefine(t *testing.T) {
+	t.Parallel()
+	pkg := &Package{
+		Name: "p",
+		Files: []*File{{
+			Name: "p.go",
+			Decls: []Decl{
+				&Function{
+					Name:    "f",
+					Results: []*Param{{Name: "err", Type: &ErrorType{}}},
+					Body: []Stmt{
+						&Assign{
+							LHS:        []Expr{&Ident{Name: "n"}, &Ident{Name: "err"}},
+							Define:     true,
+							RHS:        []Expr{&Call{Fun: &Ident{Name: "g"}}},
+							Types:      []Type{&IntType{}, nil},
+							Redeclared: []bool{false, true},
+						},
+						&Return{},
+					},
+				},
+			},
+		}},
+	}
+	roundTrip(t, pkg)
 }

@@ -42,7 +42,7 @@ a numbered phase.
 
 ## Items
 
-- [ ] **Conformance harness: Go-vs-GADA differential tests**
+- [x] **Conformance harness: Go-vs-GADA differential tests**
       *Files:* `tests/conformance/` (one Go module, one `package main`
       per case dir), `tests/conformance/KNOWN_FAILURES`,
       `tools/conformance.sh`, `Makefile` (`conformance` target),
@@ -58,8 +58,20 @@ a numbered phase.
       up the toolchain the same way locally and in CI, including the
       macOS 26+ `MACOSX_DEPLOYMENT_TARGET` pin and the Homebrew libgc
       `LIBRARY_PATH` that a bare `gada build` currently needs. Runs in CI.
+      *Done (2026-11-30):* `tools/conformance.sh` + `make conformance
+      [CASE=a,b]` (parallel cases, per-case logs and `summary.tsv` under
+      `build/conformance/`, 60 s run timeout); the `conformance` CI job
+      uploads those logs. First run: 82 cases, 16 pass, 66 listed in
+      `KNOWN_FAILURES` (43 `lang:`, 23 `std:`), matching the baseline
+      TSV. `std_os_ReadFile` was vacuous (read a `go.mod` that is not in
+      the case dir) and now reads its own source. Only verified on
+      macOS arm64 locally; a Linux-only divergence would surface as a
+      red `conformance` CI job on first push.
+      *Review fix (2026-11-30):* each `KNOWN_FAILURES` line also records
+      the stage it fails at (`build` | `run` | `diff`); a listed case
+      failing at another stage fails the gate (`STAGE` verdict).
 
-- [ ] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
+- [x] **Statements: `++`/`--`, compound assignment, `:=` anywhere, package-level `var`/`const`**
       *Files:* `compiler/internal/translate/translate.go`, `compiler/internal/emit/emit.go`, conformance cases `lang_incdec`, `lang_compound_assign`, `lang_define_anywhere`, `lang_pkg_vars`
       *Verify:* `make conformance CASE=lang_incdec,lang_compound_assign,lang_define_anywhere,lang_pkg_vars`
       *Done when:* `i++` (incl. on fields `p.X++` and index exprs), all
@@ -67,6 +79,76 @@ a numbered phase.
       `if`/`for` bodies and `if x := f(); …` heads), and top-level
       `var`/`const` blocks all match `go run`. The `_ = expr` statement
       lowers to evaluate-and-discard (closes the imperfection).
+      *Done (2026-11-30):* `x++`/`x--` and the eleven `op=` forms lower
+      to `x = x op y` (locals, fields, slice and map index exprs,
+      floats, string `+=`); the integer bitwise/shift operators call the
+      new `Gada.Core.Bits` runtime package (AUnit suite `core.bits`). A
+      `:=` anywhere opens an Ada `declare … begin <rest> end;` block;
+      if-init heads (also on `else if`) wrap the whole chain the same
+      way; `*types.Info` types a define whose RHS shape does not
+      (`ir.Assign.Types`, `ir.BinOp.Type`). Constants are inlined as
+      literals at each use (iota folded); package `var`s are declared
+      ahead of the subprograms, with call-initialised ones assigned at
+      program start. `_ = expr` lowers to a throw-away constant
+      (imperfection moved to Resolved). Fixed on the way: `%` was Ada
+      `mod` (now `rem`), hex/octal/binary literals were emitted
+      verbatim, `var s string` did not compile, negative constants after
+      an operator needed parentheses. All four cases plus the seeds
+      `lang_incdec_local`, `lang_compound_int`, `lang_forloop`,
+      `lang_blank_assign` match `go run`. Deliberate gaps: an `op=` /
+      `++` operand containing a call (`a[f()]++`) is rejected rather
+      than evaluated twice; package-var initialisation keeps source
+      order, not Go's dependency order (a forward reference fails to
+      compile); a `:=` re-declaring an existing name with others
+      (`a, err := f()` with `err` in scope) is the multi-return item's;
+      Go names that differ only in case (`p := P{…}`) collide in Ada
+      (new `docs/imperfections.md` entry). Expression `switch` (and so
+      its init statement), non-counting `for` loops and
+      `break`/`continue` have no lowering at all; they are scheduled as
+      the control-flow item below.
+      *Review fixes (2026-11-30):* the done-note above overstated four
+      things, now true: a self-referential shadowing `:=` (`x := x + 1`,
+      `v := v`, `if x := x*2`) compiled to an Ada self-reference — it
+      now declares a hidden object and renames it (`emit/shadow.go`);
+      `Gada.Core.Bits` shifts wrapped at 32 bits — they now compute
+      Go's 64-bit result and raise when it does not fit GADA's 32-bit
+      `int` (`docs/imperfections.md`); only constant identifiers were
+      inlined — constant expressions are now folded from go/types'
+      exact values; `f += 2` on a float64 and `++`/`op=` on `[]byte`
+      elements did not compile — they do (byte arithmetic wraps modulo
+      256). `defer` now evaluates its arguments at the defer statement
+      and runs only if reached (`emit/defer.go`); a defer inside a loop
+      is rejected (closures sub-item). Cases `lang_shadow_define`,
+      `lang_shift_width`, `lang_const_fold`, `lang_compound_float_byte`,
+      `lang_defer_semantics`. Remaining gap: a shadowing `:=` that
+      changes a name between `string` and another type fails to compile
+      (the emitter's per-function type tables are keyed by Go name).
+      *Round 3:* a for-init that shadows the name it reads (`for y :=
+      y; y < 5; y++`) failed in GNAT; its start now goes through a
+      hidden object declared before the loop (case
+      `lang_shadow_for_init`). Names that differ only in case (`X :=
+      1; { x := X + 1 }`) printed wrong answers silently; the build now
+      rejects every pair that would meet in one Ada scope
+      (`compiler/internal/casefold`, cases `lang_case_names`,
+      `lang_case_collision`), and renaming them is the case-names item
+      below.
+
+- [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
+      *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`
+      *Verify:* `make conformance CASE=lang_switch,lang_for_general,lang_break_continue`
+      *Done when:* `switch x {…}`, tagless `switch {…}`, `switch v :=
+      f(); v {…}` (init statement), multi-value cases, `fallthrough`
+      and `default`; `for cond {}`, `for i := 0; i < n; i += 2`,
+      `for ; ; i++`, loops whose body mutates the counter, and
+      `break`/`continue` (bare and labelled, also out of a `switch` or
+      `select` inside a loop) all match `go run`. Found while closing
+      the statements item: none of these had a lowering or a roadmap
+      item (only the counting loop `for i := a; i < b; i++` and bare
+      `for {}` are emitted).
+      Bare `break`/`continue` in loops shipped with the range item
+      (`ir.Branch`, `compiler/internal/emit/range.go`); this item adds
+      labels, `break` out of a `select`/`switch`, and the new loop
+      shapes on the same loop-frame stack.
 
 - [ ] **ADR + numeric types: sized/unsigned integers, `float32`, rune/char literals, overflow semantics**
       *Files:* `docs/adr/0012-integer-overflow-semantics.md`, `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*` as needed, cases `lang_unsigned`, `lang_sized_ints`, `lang_rune_literals`, `lang_overflow`
@@ -84,23 +166,135 @@ a numbered phase.
       *Done when:* all `for k, v := range x` shapes match Go, including
       UTF-8 rune decoding with byte offsets for strings and Go 1.22
       per-iteration loop variables.
+      *Decomposed (2026-11-30):* arrays turned out to have no
+      representation at all (`[N]T` is rejected by the translator), so
+      ranging over them waits on a sub-item that adds the type itself.
 
-- [ ] **User multi-value returns, named results, blank identifiers**
+  - [x] **Range over slices, strings, `int` and channels; bare `break`/`continue`**
+        *Files:* `compiler/internal/{ir,translate}`, `compiler/internal/emit/range.go`, `runtime/src/gada-core-utf8.*`, cases `lang_range_slice`, `lang_range_string`, `lang_range_int`, `lang_range_chan`
+        *Verify:* `make conformance CASE=lang_range_slice,lang_range_string,lang_range_int,lang_range_chan`
+        *Done when:* every `for k, v := range` / `for k := range` /
+        `for range` shape and the `=` form match `go run` over those four
+        kinds, with break/continue.
+        *Done (2026-11-30):* the translator records the range
+        expression's type (`ir.RangeStmt.XType`); every shape lowers to
+        a hidden once-evaluated range value, a hidden cursor and an inner
+        per-iteration `declare` of the Go variables, which gives Go 1.22
+        per-iteration variables and keeps body assignments to k/v from
+        moving the iteration. Strings decode by rune through the new
+        `Gada.Core.UTF8.Decode_Rune` (byte offsets; invalid bytes →
+        U+FFFD, width 1; AUnit suite `core.utf8`). The `=` form assigns
+        the existing variables (maps included). Bare `break`/`continue`
+        (new `ir.Branch`) lower for every emitted loop, range and `for`:
+        a named-loop `exit` and a `goto` to a label before the cursor
+        advance. The seed cases `lang_runes` and `lang_slice_lit` now
+        pass. Deliberate gaps: the rune value is an `Integer` and rune
+        literals (`'b'`) are not accepted — the numeric-types item adds
+        `rune`; the per-iteration freshness is only observable through
+        closures or `&v`, which the closures/methods items bring (no
+        case can observe it yet); a `break` inside a `select` or type
+        switch, labelled forms, `goto`/`fallthrough` are the
+        control-flow item's; ranging over a `[]string`/`[]byte` vector
+        snapshots its elements (new `docs/imperfections.md` entry, the
+        composites item); a range over a map still needs a map
+        variable.
+        *Review fix (2026-11-30):* the hidden range state (`Index_N`,
+        `Count_N`, …) could capture a user identifier of the same name;
+        every emitter-invented name is now `Gada_<Kind>_N`, a namespace
+        no Go identifier maps to (`adaIdent`, case `lang_hidden_names`).
+
+  - [ ] **Fixed-size arrays `[N]T`, and range over them**
+        *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_arrays`, `lang_range_array`
+        *Verify:* `make conformance CASE=lang_arrays,lang_range_array`
+        *Done when:* `[N]T` and `[...]T{…}` locals, parameters, results
+        and struct fields, zero values (`var a [3]int`), indexing (read
+        and write), `len(a)`, value-copy assignment and `==`, and
+        `for i, v := range a` (which ranges over a copy of the array, so
+        writes during the loop are not seen; `range &a` / `range a[:]`
+        see them) match Go. Removes the "fixed-size array types not
+        supported in Phase 2" diagnostic. The `[N]byte` results of the
+        crypto ports keep mapping to `[]byte` until this lands.
+
+- [x] **User multi-value returns, named results, blank identifiers**
       *Files:* `compiler/internal/emit/emit.go`, cases `lang_multi_return`, `lang_named_results`, `lang_blank`
       *Verify:* `make conformance CASE=lang_multi_return,lang_named_results,lang_blank`
       *Done when:* `func f() (int, error)`, `return a, b`, `x, err := f()`,
       `_, err := f()`, named results with bare `return`, and
       multi-value forwarding `g(f())` match Go.
+      *Done (2026-11-30):* a function with two or more results lowers to
+      an Ada procedure with trailing `out` parameters — the shape the
+      stdlib (value, error) ports already have, so user and stdlib call
+      sites share one path (`compiler/internal/emit/multi.go` records
+      the choice). Named results are the out parameters (zeroed on
+      entry; bare `return`; `return b, a` goes through constants first),
+      a named single result is a local; string results are
+      `Unbounded_String` out parameters. Call sites: `x, err := f()`
+      (any arity, `_` as a Discard local, and a redeclared name —
+      `n, err := g()` with `err` in scope, new `ir.Assign.Redeclared` —
+      writes the existing variable), `x, err = f()` (non-variable
+      targets via temps), a discarded `f()` statement, `return f()`
+      straight into the out parameters, and forwarding `g(f())` /
+      `fmt.Println(f())` hoisted into a block of temps (statement heads,
+      define RHS, if conditions and if-init; not folded into `elsif`).
+      Also: parallel `x, y := a, b` and `x, y = y, x`, blank parameters,
+      and package-level `var _ = f()`. All three cases match `go run`;
+      the seed `lang_multi_ret_err` now builds and is re-tagged
+      `std:fmt` (`fmt.Println` of an error), `std_strconv_ParseInt`
+      `lang:numeric` (int64 result). Deliberate gaps: methods with
+      multiple results (methods item); a forward inside a loop
+      condition is rejected; a parallel `:=` re-assigning an existing
+      name is rejected; package-level `var a, b = f()` stays rejected;
+      a hoisted forward runs before the statement's other calls (new
+      `docs/imperfections.md` entry on Go call order); a deferred write
+      to a *single* named result after `return x` is lost (needs a
+      deferred closure — closures item below; multi-result functions
+      already get Go's order from out-parameter copy-back).
+      *Review fixes (2026-11-30):* "zeroed on entry" was false for
+      struct, slice, map and channel results (garbage, the caller's
+      value, or an alias of an argument); every named result now starts
+      at Go's zero, an out actual the call also reads (`v, ok = f(v)`)
+      or that is a package variable goes through a temp, and a tuple
+      assignment evaluates its targets' index operands before any store
+      (`i, a[i] = f()`). Cases `lang_named_results_zero`,
+      `lang_tuple_assign_order`. *Round 3:* that capture only covered
+      indices reading a plain-identifier target; every non-literal
+      index operand of a target is now captured before any store, so
+      `p.X, ps[p.X] = 1, 7` and `a[0], a[a[0]] = f()` match Go (case
+      `lang_tuple_assign_targets`). Pointer-indirection targets (`*p`)
+      have no lowering yet (pointers to non-receiver values are the
+      methods item's).
 
 - [ ] **ADR + function literals and closures**
-      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`
-      *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure`
+      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`
+      *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure,lang_defer_named_result`
       *Done when:* `func(){…}` literals capture by reference, may escape
       (returned, stored, passed to goroutines), and the idioms
       `defer func(){ if r := recover(); r != nil {…} }()` and
       `go func(){…}()` match Go. The ADR records the capture
       representation (GC-allocated environment records) and its
-      Ravenscar/SPARK-mode implications.
+      Ravenscar/SPARK-mode implications. Includes `defer func(){ err = … }()`
+      modifying named results: multi-result functions already lower to
+      out-parameter procedures whose defers run before copy-back
+      (multi-value item); a single named result is an Ada function local
+      returned by value, so `return x` must assign it before the defers
+      run (case `lang_defer_named_result`).
+
+  - [ ] **`defer` inside a loop**
+        *Files:* `compiler/internal/emit/defer.go`, `runtime/src/gada-core-defer.*`, case `lang_defer_loop`
+        *Verify:* `make conformance CASE=lang_defer_loop`
+        *Done when:* `for i := range 3 { defer fmt.Println(i) }` (and a
+        defer in a `for cond {}` body) registers one deferred call per
+        executed iteration, each with the arguments of its iteration,
+        and they run in LIFO order at function exit, matching `go run`;
+        the "defer inside a loop is not supported yet" diagnostic is
+        removed. Found fixing review finding 8 (2026-11-30): defer
+        sites are static `Defer_Block`s of the function's declarative
+        region, armed by their defer statement with the arguments
+        captured there (`compiler/internal/emit/defer.go`), which models
+        every defer that executes at most once per call; a per-iteration
+        defer needs a dynamic list of deferred closures over captured
+        environments, i.e. this item's representation. Until then the
+        compiler rejects it rather than run it once at exit.
 
 - [ ] **Strings and composites as data: `string` fields, `map[string]V`, `[]string{…}`, elided/nested literals, slice-of-slice**
       *Files:* `compiler/internal/emit/{emit,struct}.go`, `runtime/src/gada-core-maps.*`, `runtime/src/gada-core-hash.*` (SipHash-1-3 `Hash_String`), cases `lang_struct_string`, `lang_map_string`, `lang_composite_lits`, `lang_slice_of_slice`
@@ -110,6 +304,10 @@ a numbered phase.
       `[][]int{{1},{2,3}}` and elided element types all match Go. Closes
       the "String-keyed maps", "Slice-of-slice" and "struct string
       field" deferrals from Phases 2 and 4.
+      - [ ] **Nil maps panic on write** — `var m map[int]int; m[1] = 2`
+        must panic ("assignment to entry in nil map", exit 2) instead of
+        silently allocating. *Verify:* `make conformance
+        CASE=lang_nil_map_write` (leaves `KNOWN_FAILURES`).
 
 - [ ] **Methods: direct calls, pointer receivers, stdlib-typed values, pointers to stdlib types, package-level stdlib vars**
       *Files:* `compiler/internal/{translate/stdlib.go,emit/emit.go,emit/struct.go}`, cases `lang_direct_methods`, `lang_ptr_receiver`, `std_method_values` (e.g. `h := sha256.New(); h.Write(b)`, `wg.Done()`), `std_ptr_types` (`sc := bufio.NewScanner(r)`), `std_pkg_vars` (`base64.StdEncoding.EncodeToString`, `binary.BigEndian.Uint32`)
@@ -136,6 +334,13 @@ a numbered phase.
       and the recovered value (`r.(string)`, `r.(error)`) match Go,
       including the uncaught-panic message and exit code 2. Closes the
       "Phase 2 panic payload type is fixed at Integer" imperfection.
+      *Already in place (round-3 review, 2026-12-01):* every Go main
+      routes an escaping exception to `Gada.Core.Process`, which
+      writes `panic: <v>` / `panic: runtime error: …` as the first
+      stderr line and exits 2 (an Integer payload's image is the
+      exception message; ADR-0011 amended). Cases `lang_panic_exit`,
+      `lang_runtime_error_exit`, `lang_panic_recover_exit`. Left for
+      this item: the message of a non-Integer payload.
 
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
@@ -146,6 +351,19 @@ a numbered phase.
       `atomic.Pointer[T]`, `slices`/`maps`-style helpers). The ADR
       records the lowering (Ada generic instantiation per type-argument
       set vs. dictionary passing).
+
+- [ ] **Go names that differ only in case: rename instead of reject**
+      *Files:* `compiler/internal/{casefold,emit}`, cases `lang_case_collision`, `lang_case_names`
+      *Verify:* `make conformance CASE=lang_case_collision,lang_case_names`
+      *Done when:* two Go objects whose Ada names fold together and meet
+      in one Ada scope (`X`/`x` in nested blocks, `p := P{…}`,
+      `func (c *C)`) are renamed deterministically by the emitter
+      instead of rejected by `internal/casefold`, `lang_case_collision`
+      matches `go run` and leaves KNOWN_FAILURES, and `lang_ptr` /
+      `lang_method_ptr` are re-tagged to their next blocker. Found in
+      the round-3 review (2026-12-01): the nested-scope shape printed
+      wrong answers silently, so it is rejected until then
+      (`docs/imperfections.md`).
 
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`

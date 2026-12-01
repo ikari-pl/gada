@@ -255,7 +255,7 @@ func TestJsonStructWalkArms(t *testing.T) {
 		"procedure Json_Marshal_Size",
 		"Json_Marshal_Point (P, B, Err);",
 		"Json_Marshal_Size (S, B2, Err2);",
-		"Json_Unmarshal_Point (B, P, Err);",
+		"Json_Unmarshal_Point (B, P, Gada_Err);",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

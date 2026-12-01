@@ -15,64 +15,71 @@ package body P is
          Channels_Of_Integer.Channel) is
    begin
       declare
-         V_1_1 : constant Selectors_Of_Integer.Element_Ptr := new Integer'(0);
-         V_1_2 : constant Selectors_Of_Integer.Element_Ptr := new Integer'(0);
-         OK_1_2 : constant Selectors_Of_Integer.Boolean_Ptr := new
+         Gada_V_1_1 : constant Selectors_Of_Integer.Element_Ptr := new
+               Integer'(0);
+         Gada_V_1_2 : constant Selectors_Of_Integer.Element_Ptr := new
+               Integer'(0);
+         Gada_OK_1_2 : constant Selectors_Of_Integer.Boolean_Ptr := new
                Boolean'(False);
-         OK_1_3 : constant Selectors_Of_Integer.Boolean_Ptr := new
+         Gada_OK_1_3 : constant Selectors_Of_Integer.Boolean_Ptr := new
                Boolean'(False);
-         Sel_Cases_1 : Selectors_Of_Integer.Case_Array (1 .. 6);
-         Sel_Idx_1 : Positive;
+         Gada_Sel_Cases_1 : Selectors_Of_Integer.Case_Array (1 .. 6);
+         Gada_Sel_Idx_1 : Positive;
       begin
-         Sel_Cases_1 (1) := (Kind             => Selectors_Of_Integer.Recv_Op,
+         Gada_Sel_Cases_1 (1) := (Kind             =>
+               Selectors_Of_Integer.Recv_Op,
                          Chan             => C1,
                          Send_V           => 0,
-                         Recv_V_Out       => V_1_1,
+                         Recv_V_Out       => Gada_V_1_1,
                          Recv_OK_Out      => null,
                          Timeout_Duration => 0.0);
-         Sel_Cases_1 (2) := (Kind             => Selectors_Of_Integer.Recv_Op,
+         Gada_Sel_Cases_1 (2) := (Kind             =>
+               Selectors_Of_Integer.Recv_Op,
                          Chan             => C1,
                          Send_V           => 0,
-                         Recv_V_Out       => V_1_2,
-                         Recv_OK_Out      => OK_1_2,
+                         Recv_V_Out       => Gada_V_1_2,
+                         Recv_OK_Out      => Gada_OK_1_2,
                          Timeout_Duration => 0.0);
-         Sel_Cases_1 (3) := (Kind             => Selectors_Of_Integer.Recv_Op,
+         Gada_Sel_Cases_1 (3) := (Kind             =>
+               Selectors_Of_Integer.Recv_Op,
                          Chan             => C1,
                          Send_V           => 0,
                          Recv_V_Out       => null,
-                         Recv_OK_Out      => OK_1_3,
+                         Recv_OK_Out      => Gada_OK_1_3,
                          Timeout_Duration => 0.0);
-         Sel_Cases_1 (4) := (Kind             => Selectors_Of_Integer.Recv_Op,
+         Gada_Sel_Cases_1 (4) := (Kind             =>
+               Selectors_Of_Integer.Recv_Op,
                          Chan             => C1,
                          Send_V           => 0,
                          Recv_V_Out       => null,
                          Recv_OK_Out      => null,
                          Timeout_Duration => 0.0);
-         Sel_Cases_1 (5) := (Kind             => Selectors_Of_Integer.Send_Op,
+         Gada_Sel_Cases_1 (5) := (Kind             =>
+               Selectors_Of_Integer.Send_Op,
                          Chan             => C2,
                          Send_V           => 42,
                          Recv_V_Out       => null,
                          Recv_OK_Out      => null,
                          Timeout_Duration => 0.0);
-         Sel_Cases_1 (6) := (Kind             =>
+         Gada_Sel_Cases_1 (6) := (Kind             =>
                Selectors_Of_Integer.Default_Op,
                          Chan             => Channels_Of_Integer.No_Channel,
                          Send_V           => 0,
                          Recv_V_Out       => null,
                          Recv_OK_Out      => null,
                          Timeout_Duration => 0.0);
-         Sel_Idx_1 := Selectors_Of_Integer.Select_One (Sel_Cases_1);
-         case Sel_Idx_1 is
+         Gada_Sel_Idx_1 := Selectors_Of_Integer.Select_One (Gada_Sel_Cases_1);
+         case Gada_Sel_Idx_1 is
             when 1 =>
                declare
-                  V : Integer := V_1_1.all;
+                  V : Integer := Gada_V_1_1.all;
                begin
                   Channels_Of_Integer.Send (C2, V);
                end;
             when 2 =>
                declare
-                  V : Integer := V_1_2.all;
-                  Ok : Boolean := OK_1_2.all;
+                  V : Integer := Gada_V_1_2.all;
+                  Ok : Boolean := Gada_OK_1_2.all;
                begin
                   if Ok then
                      Channels_Of_Integer.Send (C2, V);
@@ -80,7 +87,7 @@ package body P is
                end;
             when 3 =>
                declare
-                  Ok : Boolean := OK_1_3.all;
+                  Ok : Boolean := Gada_OK_1_3.all;
                begin
                   if Ok then
                      Channels_Of_Integer.Send (C2, 0);

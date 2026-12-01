@@ -24,19 +24,23 @@ procedure Main is
 
 begin
    declare
-      procedure Defer_Closure_1 is
+      Gada_Defer_Armed_1 : Boolean := False;
+      procedure Gada_Defer_Closure_1 is
       begin
-         Rescue;
-      end Defer_Closure_1;
-      Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
-            Defer_Closure_1'Unrestricted_Access);
+         if Gada_Defer_Armed_1 then
+            Rescue;
+         end if;
+      end Gada_Defer_Closure_1;
+      Gada_Defer_1 : Gada.Core.Defer.Defer_Block (Op =>
+            Gada_Defer_Closure_1'Unrestricted_Access);
    begin
+      Gada_Defer_Armed_1 := True;
       Panic_Of_Integer.Do_Panic (42);
    end;
 exception
    when E : Panic_Of_Integer.Panicking =>
       if Panic_Of_Integer.Is_Panicking then
-         Gada.Core.Process.Unhandled (E);
+         Gada.Core.Process.Unhandled_Panic (E);
       end if;
    when E : others =>
       Gada.Core.Process.Unhandled (E);

@@ -11,9 +11,9 @@ package body P is
       V : Integer;
    begin
       declare
-         Discard_OK : Boolean;
+         Gada_Discard_OK : Boolean;
       begin
-         Channels_Of_Integer.Receive (C, V, Discard_OK);
+         Channels_Of_Integer.Receive (C, V, Gada_Discard_OK);
       end;
       Channels_Of_Integer.Send (C, V + 1);
    end RecvInt;
@@ -22,9 +22,9 @@ package body P is
       S : String;
    begin
       declare
-         Discard_OK : Boolean;
+         Gada_Discard_OK : Boolean;
       begin
-         Channels_Of_String.Receive (C, S, Discard_OK);
+         Channels_Of_String.Receive (C, S, Gada_Discard_OK);
       end;
       Channels_Of_String.Send (C, S);
    end RecvString;

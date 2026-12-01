@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"strings")
+	"strings"
+)
 
 func main() {
 	x := strings.Join([]string{"a", "b"}, "-")

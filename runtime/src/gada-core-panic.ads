@@ -43,7 +43,8 @@ package Gada.Core.Panic is
    --  wrapper catches this name.
    Panicking : exception;
 
-   --  Push Value onto the panic stack and raise Panicking. Never
+   --  Push Value onto the panic stack and raise Panicking, with
+   --  Value's image as the exception message. Never
    --  returns; the `with No_Return` aspect tells GNAT (and the
    --  caller) the control-flow guarantee.
    procedure Do_Panic (Value : Payload_Type)

@@ -17,6 +17,9 @@ import (
 type translator struct {
 	imports map[string]string // local import name → import path
 	info    *types.Info
+	// blankVars numbers the synthetic variables standing in for
+	// package-level `var _ = expr`.
+	blankVars int
 }
 
 // newTranslator builds the context for one file (the driver loads
@@ -232,6 +235,11 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		// (vectors), so map a byte array to the []byte slice type.
 		if _, isByte := tr.goOneToIR(t.Elem()).(*ir.ByteType); isByte {
 			return &ir.SliceType{Elem: &ir.ByteType{}}
+		}
+	case *types.Map:
+		k, v := tr.goOneToIR(t.Key()), tr.goOneToIR(t.Elem())
+		if k != nil && v != nil {
+			return &ir.MapType{Key: k, Value: v}
 		}
 	case *types.Interface:
 		if t.NumMethods() == 1 && t.Method(0).Name() == "Error" {

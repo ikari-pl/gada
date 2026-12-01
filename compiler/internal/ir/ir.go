@@ -94,6 +94,22 @@ type TypeDecl struct {
 func (*TypeDecl) irDecl()          {}
 func (*TypeDecl) NodeKind() string { return "TypeDecl" }
 
+// VarDecl is one package-level `var` name. Type is the variable's Go
+// type (from *types.Info); Value is its initialiser, nil for the zero
+// value. `var a, b = 1, 2` yields one VarDecl per name. Package-level
+// constants have no IR node: the translator inlines each use as a
+// literal of the constant's value.
+type VarDecl struct {
+	Name  string
+	Type  Type
+	Value Expr
+}
+
+func (*VarDecl) irDecl() {}
+
+// NodeKind implements Node.
+func (*VarDecl) NodeKind() string { return "VarDecl" }
+
 // Param is one parameter or named result.
 //
 // Phase 1 keeps it minimal: a name (possibly empty for unnamed
@@ -116,6 +132,19 @@ type Assign struct {
 	LHS    []Expr
 	Define bool
 	RHS    []Expr
+	// Types is parallel to LHS for a define: the Go type of each newly
+	// declared name, resolved from *types.Info (nil entries for `_`,
+	// for names the define re-assigns, and when translating without
+	// info). The emitter falls back on it when it cannot type a `:=`
+	// target from the RHS shape alone. For the plain `_ = expr` it
+	// holds expr's type (the emitter evaluates expr into a throw-away
+	// object of that type).
+	Types []Type
+	// Redeclared is parallel to LHS for a define: true for a name the
+	// `:=` re-assigns rather than declares (Go's redeclaration rule,
+	// `n, err := g()` with err already in the same scope — e.g. a
+	// named result). Nil without *types.Info.
+	Redeclared []bool
 }
 
 func (*Assign) irStmt()          {}
@@ -124,6 +153,9 @@ func (*Assign) NodeKind() string { return "Assign" }
 // If is a Go `if`/`else` chain. `else if` is represented by Else
 // containing a single nested If.
 type If struct {
+	// Init is the optional simple statement of `if init; cond {…}`
+	// (nil when absent); names it declares scope over the whole chain.
+	Init Stmt
 	Cond Expr
 	Then []Stmt
 	Else []Stmt
@@ -236,6 +268,10 @@ type BinOp struct {
 	Op string
 	X  Expr
 	Y  Expr
+	// Type is the operation's Go result type when *types.Info resolved
+	// it (nil otherwise); the emitter needs it where the Ada operator
+	// differs by operand type (string `+` is Ada `&`).
+	Type Type
 }
 
 func (*BinOp) irExpr()          {}
@@ -376,18 +412,34 @@ func (*StructLit) NodeKind() string { return "StructLit" }
 // means the corresponding bound was absent or blank-identifier in
 // the source). Define discriminates `:=` (true) from `=` (false).
 //
-// Phase 2 emits range-over-map; range-over-slice arrives when the
-// emitter learns the integer-index iteration shape.
+// XType is the Go type of the range expression (from *types.Info:
+// a MapType, SliceType, StringType, IntType for Go 1.22 range-over-int,
+// or ChanType). It selects the iteration shape and types the bound
+// names; nil without type information, when the emitter falls back to
+// the type it tracks for an identifier X.
 type RangeStmt struct {
 	KeyName   string
 	ValueName string
 	Define    bool
 	X         Expr
+	XType     Type
 	Body      []Stmt
 }
 
 func (*RangeStmt) irStmt()          {}
 func (*RangeStmt) NodeKind() string { return "RangeStmt" }
+
+// Branch is Go `break` or `continue` (Tok "break" / "continue") inside
+// a loop. Label is the target loop's label; empty for the bare form.
+type Branch struct {
+	Tok   string
+	Label string
+}
+
+func (*Branch) irStmt() {}
+
+// NodeKind returns the JSON envelope tag for Branch.
+func (*Branch) NodeKind() string { return "Branch" }
 
 // DeferStmt is Go `defer f(args)`. Call captures the receiver and
 // arguments at the defer site (Go's defer evaluates the call's
@@ -405,8 +457,14 @@ func (*RangeStmt) NodeKind() string { return "RangeStmt" }
 // fires — Ada finalises in reverse declaration order at scope exit
 // *including under exception unwind*, which is exactly Go's LIFO
 // defer-during-panic semantics with no defer-chain bookkeeping.
+//
+// ArgTypes is the Go type of each argument of Call, as *types.Info
+// gives it (an entry is nil for a type the IR does not model, and the
+// slice is nil without type info). The emitter evaluates the arguments
+// into captures of these types when the defer statement runs.
 type DeferStmt struct {
-	Call Stmt
+	Call     Stmt
+	ArgTypes []Type
 }
 
 func (*DeferStmt) irStmt()          {}
@@ -793,6 +851,12 @@ func unmarshalDecl(raw json.RawMessage) (Decl, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "VarDecl":
+		var n VarDecl
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	default:
 		return nil, fmt.Errorf("ir: unknown decl kind %q", env.Kind)
 	}
@@ -850,6 +914,12 @@ func unmarshalStmt(raw json.RawMessage) (Stmt, error) {
 		return &n, nil
 	case "RangeStmt":
 		var n RangeStmt
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
+	case "Branch":
+		var n Branch
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, err
 		}
@@ -1069,6 +1139,27 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 
 // unmarshalStmtList preserves the nil-vs-empty distinction so
 // round-trips remain reflect.DeepEqual-stable.
+// unmarshalNullableTypes decodes a type list whose entries may be JSON
+// null (an unknown or not-applicable type).
+func unmarshalNullableTypes(raws []json.RawMessage) ([]Type, error) {
+	if raws == nil {
+		return nil, nil
+	}
+	out := make([]Type, 0, len(raws))
+	for _, r := range raws {
+		if string(r) == "null" {
+			out = append(out, nil)
+			continue
+		}
+		t, err := unmarshalType(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func unmarshalStmtList(raws []json.RawMessage) ([]Stmt, error) {
 	if raws == nil {
 		return nil, nil
@@ -1276,11 +1367,13 @@ func (p *Param) UnmarshalJSON(b []byte) error {
 
 func (a *Assign) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind   string `json:"kind"`
-		LHS    []Expr `json:"lhs"`
-		Define bool   `json:"define"`
-		RHS    []Expr `json:"rhs"`
-	}{"Assign", a.LHS, a.Define, a.RHS})
+		Kind       string `json:"kind"`
+		LHS        []Expr `json:"lhs"`
+		Define     bool   `json:"define"`
+		RHS        []Expr `json:"rhs"`
+		Types      []Type `json:"types,omitempty"`
+		Redeclared []bool `json:"redeclared,omitempty"`
+	}{"Assign", a.LHS, a.Define, a.RHS, a.Types, a.Redeclared})
 }
 
 func (a *Assign) UnmarshalJSON(b []byte) error {
@@ -1288,11 +1381,19 @@ func (a *Assign) UnmarshalJSON(b []byte) error {
 		LHS    []json.RawMessage `json:"lhs"`
 		Define bool              `json:"define"`
 		RHS    []json.RawMessage `json:"rhs"`
+		Types  []json.RawMessage `json:"types"`
+		Redecl []bool            `json:"redeclared"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	a.Define = aux.Define
+	a.Redeclared = aux.Redecl
+	types, err := unmarshalNullableTypes(aux.Types)
+	if err != nil {
+		return err
+	}
+	a.Types = types
 	lhs, err := unmarshalExprList(aux.LHS)
 	if err != nil {
 		return err
@@ -1312,11 +1413,13 @@ func (s *If) MarshalJSON() ([]byte, error) {
 		Cond Expr   `json:"cond"`
 		Then []Stmt `json:"then"`
 		Else []Stmt `json:"else"`
-	}{"If", s.Cond, s.Then, s.Else})
+		Init Stmt   `json:"init,omitempty"`
+	}{"If", s.Cond, s.Then, s.Else, s.Init})
 }
 
 func (s *If) UnmarshalJSON(b []byte) error {
 	var aux struct {
+		Init json.RawMessage   `json:"init"`
 		Cond json.RawMessage   `json:"cond"`
 		Then []json.RawMessage `json:"then"`
 		Else []json.RawMessage `json:"else"`
@@ -1324,6 +1427,11 @@ func (s *If) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	init, err := unmarshalOptionalStmt(aux.Init)
+	if err != nil {
+		return err
+	}
+	s.Init = init
 	cond, err := unmarshalOptionalExpr(aux.Cond)
 	if err != nil {
 		return err
@@ -1514,19 +1622,28 @@ func (e *BinOp) MarshalJSON() ([]byte, error) {
 		Op   string `json:"op"`
 		X    Expr   `json:"x"`
 		Y    Expr   `json:"y"`
-	}{"BinOp", e.Op, e.X, e.Y})
+		Type Type   `json:"type,omitempty"`
+	}{"BinOp", e.Op, e.X, e.Y, e.Type})
 }
 
 func (e *BinOp) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Op string          `json:"op"`
-		X  json.RawMessage `json:"x"`
-		Y  json.RawMessage `json:"y"`
+		Op   string          `json:"op"`
+		X    json.RawMessage `json:"x"`
+		Y    json.RawMessage `json:"y"`
+		Type json.RawMessage `json:"type"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	e.Op = aux.Op
+	if len(aux.Type) > 0 {
+		t, err := unmarshalType(aux.Type)
+		if err != nil {
+			return err
+		}
+		e.Type = t
+	}
 	x, err := unmarshalOptionalExpr(aux.X)
 	if err != nil {
 		return err
@@ -1831,6 +1948,43 @@ func (d *TypeDecl) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	d.Underlying = u
+	return nil
+}
+
+// MarshalJSON encodes a VarDecl with its "VarDecl" kind tag.
+func (d *VarDecl) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind  string `json:"kind"`
+		Name  string `json:"name"`
+		Type  Type   `json:"type"`
+		Value Expr   `json:"value,omitempty"`
+	}{"VarDecl", d.Name, d.Type, d.Value})
+}
+
+// UnmarshalJSON decodes a VarDecl; the type is required.
+func (d *VarDecl) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Name  string          `json:"name"`
+		Type  json.RawMessage `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	d.Name = aux.Name
+	if len(aux.Type) == 0 || string(aux.Type) == "null" {
+		return fmt.Errorf("ir: VarDecl %q missing type", aux.Name)
+	}
+	t, err := unmarshalType(aux.Type)
+	if err != nil {
+		return err
+	}
+	d.Type = t
+	v, err := unmarshalOptionalExpr(aux.Value)
+	if err != nil {
+		return err
+	}
+	d.Value = v
 	return nil
 }
 
@@ -2196,8 +2350,9 @@ func (s *RangeStmt) MarshalJSON() ([]byte, error) {
 		ValueName string `json:"valueName"`
 		Define    bool   `json:"define"`
 		X         Expr   `json:"x"`
+		XType     Type   `json:"xType,omitempty"`
 		Body      []Stmt `json:"body"`
-	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.Body})
+	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.XType, s.Body})
 }
 
 func (s *RangeStmt) UnmarshalJSON(b []byte) error {
@@ -2206,10 +2361,18 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 		ValueName string            `json:"valueName"`
 		Define    bool              `json:"define"`
 		X         json.RawMessage   `json:"x"`
+		XType     json.RawMessage   `json:"xType"`
 		Body      []json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
+	}
+	if len(aux.XType) != 0 && string(aux.XType) != "null" {
+		t, err := unmarshalType(aux.XType)
+		if err != nil {
+			return err
+		}
+		s.XType = t
 	}
 	s.KeyName = aux.KeyName
 	s.ValueName = aux.ValueName
@@ -2227,16 +2390,44 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON encodes a Branch with its kind envelope.
+func (s *Branch) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind  string `json:"kind"`
+		Tok   string `json:"tok"`
+		Label string `json:"label,omitempty"`
+	}{"Branch", s.Tok, s.Label})
+}
+
+// UnmarshalJSON decodes a Branch, rejecting a tok other than break or
+// continue.
+func (s *Branch) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Tok   string `json:"tok"`
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.Tok != "break" && aux.Tok != "continue" {
+		return fmt.Errorf("ir: Branch tok %q is not break or continue", aux.Tok)
+	}
+	s.Tok, s.Label = aux.Tok, aux.Label
+	return nil
+}
+
 func (s *DeferStmt) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		Call Stmt   `json:"call"`
-	}{"DeferStmt", s.Call})
+		Kind     string `json:"kind"`
+		Call     Stmt   `json:"call"`
+		ArgTypes []Type `json:"argTypes,omitempty"`
+	}{"DeferStmt", s.Call, s.ArgTypes})
 }
 
 func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Call json.RawMessage `json:"call"`
+		Call     json.RawMessage   `json:"call"`
+		ArgTypes []json.RawMessage `json:"argTypes"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
@@ -2249,6 +2440,17 @@ func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	s.Call = c
+	for _, raw := range aux.ArgTypes {
+		if string(raw) == "null" {
+			s.ArgTypes = append(s.ArgTypes, nil)
+			continue
+		}
+		t, err := unmarshalType(raw)
+		if err != nil {
+			return err
+		}
+		s.ArgTypes = append(s.ArgTypes, t)
+	}
 	return nil
 }
 

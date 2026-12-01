@@ -1,5 +1,6 @@
 --  Panic_Suite body — see spec for test rationale.
 
+with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Core.Defer;
@@ -61,6 +62,23 @@ package body Panic_Suite is
    --  Tests
    ---------------------------------------------------------------
 
+   --  Do_Panic (V)'s occurrence carries V's image without Ada's
+   --  leading blank, which Gada.Core.Process.Unhandled_Panic prints
+   --  as Go's "panic: <v>".
+   procedure Check_Message (V : Integer; Want : String);
+
+   procedure Check_Message (V : Integer; Want : String) is
+      Ignored : Integer;
+   begin
+      Int_Panic.Do_Panic (V);
+   exception
+      when E : Int_Panic.Panicking =>
+         Ignored := Int_Panic.Recover;
+         Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                 "panic message should be """ & Want & """, got """
+                 & Ada.Exceptions.Exception_Message (E) & """");
+   end Check_Message;
+
    procedure Test_Panic_And_Recover
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -79,6 +97,8 @@ package body Panic_Suite is
       Assert (Got = 123, "Recover should return the panic payload");
       Assert (not Int_Panic.Is_Panicking,
               "Panic state should be cleared after Recover");
+      Check_Message (123, "123");
+      Check_Message (-5, "-5");
    end Test_Panic_And_Recover;
 
    procedure Test_Recover_When_Not_Panicking

@@ -5,9 +5,9 @@
 # Every PR to main and every push to any branch must pass it. Per CLAUDE.md
 # the rule is "green CI or it does not land."
 #
-# Three jobs run on `ubuntu-latest`. `build-test-coverage` and
-# `roadmap-consistency` start in parallel; `examples` runs after
-# `build-test-coverage` succeeds (see `needs:` below).
+# Four jobs run on `ubuntu-latest`. `build-test-coverage` and
+# `roadmap-consistency` start in parallel; `examples` and `conformance`
+# run after `build-test-coverage` succeeds (see `needs:` below).
 #
 #   build-test-coverage
 #     Installs Go 1.22, lcov, golangci-lint, and Alire (via the official
@@ -29,6 +29,12 @@
 #     gates the (heavyweight) Ada toolchain install behind the cheaper
 #     unit-test pass — no point burning gprbuild minutes if `go test`
 #     already failed.
+#
+#   conformance
+#     Phase-9 Go-vs-GADA differential gate: `make conformance` builds and
+#     runs every tests/conformance/ case with Go and with `gada build`,
+#     diffs stdout + exit code, and ratchets against KNOWN_FAILURES. Runs
+#     after build-test-coverage, in parallel with examples.
 #
 #   roadmap-consistency
 #     A redundant-on-success but useful-on-drift sentinel: it runs only
@@ -431,6 +437,83 @@ jobs:
         with:
           name: example-hello-binary
           path: examples/hello/hello
+          if-no-files-found: warn
+
+  conformance:
+    name: conformance (Go vs GADA)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Phase 9's differential gate (roadmap/09-language-completeness.md,
+    # "Conformance harness"). Every case under tests/conformance/ is
+    # built and run with Go and with `gada build`; stdout + exit code
+    # must match, ratcheted against tests/conformance/KNOWN_FAILURES
+    # (a listed case that starts passing or fails at another stage than
+    # listed, or an unlisted failure, turns this job red). Toolchain
+    # install mirrors the examples job; the harness itself does the rest
+    # of the environment setup, the same way it does on a developer
+    # machine.
+    needs: build-test-coverage
+
+    env:
+      # Must match build-test-coverage / examples (same gnat_native).
+      ALIRE_VERSION: "2.0.2"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Install Ada-side system packages (libgc, pkg-config)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgc-dev pkg-config
+          pkg-config --modversion bdw-gc
+
+      - name: Install Alire (official tarball)
+        run: |
+          set -euo pipefail
+          ALR_TARBALL="alr-${ALIRE_VERSION}-bin-x86_64-linux.zip"
+          curl -sSfL \
+            "https://github.com/alire-project/alire/releases/download/v${ALIRE_VERSION}/${ALR_TARBALL}" \
+            -o /tmp/alr.zip
+          mkdir -p "$HOME/.local/share/alire"
+          unzip -q /tmp/alr.zip -d "$HOME/.local/share/alire"
+          echo "$HOME/.local/share/alire/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/share/alire/bin/alr" --version
+
+      - name: Configure Alire toolchain (non-interactive)
+        run: |
+          set -euo pipefail
+          alr -n toolchain --select gnat_native gprbuild
+          alr -n index --update-all
+
+      - name: Expose gprbuild on PATH
+        # Same as the examples job. tools/conformance.sh additionally
+        # prefers the Alire toolchain dirs itself, so this is belt and
+        # braces for CONFORMANCE_TOOLCHAIN=path debugging.
+        run: |
+          set -euo pipefail
+          cd runtime
+          GPRBUILD_BIN="$(alr -n exec -- which gprbuild)"
+          echo "$(dirname "$GPRBUILD_BIN")" >> "$GITHUB_PATH"
+
+      - name: Run make conformance
+        run: make conformance
+
+      - name: Upload conformance logs
+        # Per-case build/run logs and the summary table, for diagnosing
+        # a red run without reproducing it locally.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-logs
+          path: build/conformance/
           if-no-files-found: warn
 
   roadmap-consistency:

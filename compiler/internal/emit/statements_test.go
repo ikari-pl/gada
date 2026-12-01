@@ -1,0 +1,803 @@
+package emit
+
+import (
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"strings"
+	"testing"
+
+	"github.com/gada-lang/gada/compiler/internal/ir"
+	"github.com/gada-lang/gada/compiler/internal/translate"
+)
+
+// goToAda runs the real front end (parse + type-check + translate with
+// *types.Info) over a `package main` source and returns main.adb, or
+// the emit error.
+func goToAda(t *testing.T, src string) (string, error) {
+	t.Helper()
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "main.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	conf := types.Config{Importer: importer.Default()}
+	if _, err := conf.Check("main", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	pkg, err := translate.File(af, info)
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	pkg.Files[0].Name = "main.go"
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		return "", err
+	}
+	checkHiddenNames(t, "main.adb", files["main.adb"])
+	return files["main.adb"], nil
+}
+
+func mustGoToAda(t *testing.T, src string) string {
+	t.Helper()
+	out, err := goToAda(t, src)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	return out
+}
+
+// wantInOrder asserts each fragment occurs in out, in the given order.
+// Whitespace runs compare equal (the emitter wraps long lines).
+func wantInOrder(t *testing.T, out string, frags ...string) {
+	t.Helper()
+	flat := strings.Join(strings.Fields(out), " ")
+	pos := 0
+	for _, f := range frags {
+		f = strings.Join(strings.Fields(f), " ")
+		i := strings.Index(flat[pos:], f)
+		if i < 0 {
+			t.Fatalf("missing (in order) %q in:\n%s", f, out)
+		}
+		pos += i + len(f)
+	}
+}
+
+func TestEmitIncDecAndCompoundAssign(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+type Q struct{ X int }
+func main() {
+	n := 0
+	p := Q{X: 1}
+	a := []int{1, 2}
+	n++
+	n--
+	p.X += 2
+	a[1] *= 3
+	n %= 4
+	n /= 2
+	n -= 1
+}`)
+	wantInOrder(t, out,
+		"N := N + 1;",
+		"N := N - 1;",
+		"P.X := P.X + 2;",
+		"Slices_Of_Integer.Set_Element (A, 1 + 1, Slices_Of_Integer.Element (A, 1 + 1) * 3);",
+		"N := N rem 4;",
+		"N := N / 2;",
+		"N := N - 1;")
+	if strings.Contains(out, "Gada.Core.Bits") {
+		t.Errorf("no bitwise op: Gada.Core.Bits must not be withed:\n%s", out)
+	}
+}
+
+func TestEmitBitwiseOpsUseCoreBits(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	b := 1
+	b &= 3
+	b |= 4
+	b ^= 5
+	b &^= 6
+	b <<= 7
+	b >>= 8
+	b = ^b
+}`)
+	wantInOrder(t, out,
+		"with Gada.Core.Bits;",
+		"B := Gada.Core.Bits.Bit_And (B, 3);",
+		"B := Gada.Core.Bits.Bit_Or (B, 4);",
+		"B := Gada.Core.Bits.Bit_Xor (B, 5);",
+		"B := Gada.Core.Bits.Bit_And_Not (B, 6);",
+		"B := Gada.Core.Bits.Shift_Left (B, 7);",
+		"B := Gada.Core.Bits.Shift_Right (B, 8);",
+		"B := Gada.Core.Bits.Bit_Not (B);")
+}
+
+func TestEmitStringConcatIsAmpersand(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	s := "a"
+	s += "b"
+	u := s + "c"
+	_ = u
+}`)
+	wantInOrder(t, out,
+		`S := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (S) & "b");`,
+		"U : Ada.Strings.Unbounded.Unbounded_String :=")
+}
+
+func TestEmitIntegerLiteralBases(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	x := 0xFF
+	x = 0o17
+	x = 0b101
+	x = 1_000
+	x = 017
+	_ = x
+}`)
+	wantInOrder(t, out, "X : Integer := 255;", "X := 15;", "X := 5;", "X := 1000;", "X := 15;")
+	e := newEmitter("main", &ir.File{})
+	if got := e.emitLit(&ir.Lit{Kind: ir.LitInt, Value: "0xZZ"}); got != "0xZZ" || e.err == nil {
+		t.Errorf("bad int literal: got %q, err %v", got, e.err)
+	}
+}
+
+func TestEmitDefineAnywhereOpensDeclareBlock(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	fmt.Println("a")
+	x := 1
+	fmt.Println(x)
+	if x > 0 {
+		y := x + 1
+		fmt.Println(y)
+	}
+	for i := 0; i < 2; i++ {
+		z := i * 2
+		_ = z
+	}
+}`)
+	wantInOrder(t, out,
+		"begin",
+		`Print ("a");`,
+		"declare",
+		"X : Integer := 1;",
+		"begin",
+		"Print (X);",
+		"if X > 0 then",
+		"declare",
+		"Y : Integer := X + 1;",
+		"begin",
+		"Print (Y);",
+		"end;",
+		"end if;",
+		"for I in 0 .. 2 - 1 loop",
+		"declare",
+		"Z : Integer := I * 2;",
+		"begin",
+		"null;",
+		"end;",
+		"end loop;",
+		"end;",
+		"end Main;")
+}
+
+func TestEmitDefineOnlyBlockGetsNull(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	fmt.Println("a")
+	var v int
+	_ = v
+}`)
+	wantInOrder(t, out, "declare", "V : Integer := 0;", "begin", "null;", "end;")
+}
+
+func TestEmitIfInit(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func half(n int) int { return n / 2 }
+func main() {
+	x := 3
+	if h := half(x); h > 0 {
+		fmt.Println(h)
+	} else if q := h + 10; q > 5 {
+		fmt.Println(q)
+	} else if h < -5 {
+		fmt.Println(x)
+	}
+	if x = 4; x > 1 {
+		fmt.Println(x)
+	}
+}`)
+	wantInOrder(t, out,
+		"declare",
+		"H : Integer := Half (X);",
+		"begin",
+		"if H > 0 then",
+		"Print (H);",
+		"else",
+		"declare",
+		"Q : Integer := H + 10;",
+		"begin",
+		"if Q > 5 then",
+		"elsif H < (-5) then",
+		"end if;",
+		"end;",
+		"end if;",
+		"end;",
+		"X := 4;",
+		"if X > 1 then")
+}
+
+func TestEmitEmptyIfBranchesGetNull(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	x := 1
+	if x > 0 {
+	} else if x < 0 {
+	} else {
+	}
+}`)
+	// An empty Go `else {}` has no statements: no Ada else part.
+	wantInOrder(t, out, "if X > 0 then", "null;", "elsif X < 0 then", "null;", "end if;")
+}
+
+func TestEmitNestedDefineDrainsOutCall(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"fmt"
+	"strconv"
+)
+func main() {
+	fmt.Println("go")
+	if true {
+		n, err := strconv.Atoi("42")
+		fmt.Println(n)
+		_ = err
+	}
+}`)
+	wantInOrder(t, out,
+		"if True then",
+		"declare",
+		"N : Integer",
+		"Err : Gada.Std.Errors.Error_Access",
+		"begin",
+		`Gada.Std.Strconv.Atoi ("42", N, Err);`,
+		"Print (N);",
+		"end;",
+		"end if;")
+}
+
+func TestEmitBlankAssign(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func f() int { return 3 }
+func main() {
+	x := 1
+	_ = f()
+	_ = x
+	_ = x + f()
+}`)
+	wantInOrder(t, out,
+		"declare",
+		"Gada_Discard_1 : constant Integer := F;",
+		"pragma Unreferenced (Gada_Discard_1);",
+		"begin",
+		"null;",
+		"end;",
+		"null;",
+		"Gada_Discard_2 : constant Integer := X + F;")
+}
+
+func TestEmitBlankAssignUnknownType(t *testing.T) {
+	t.Parallel()
+	// Hand-built IR without *types.Info: the value's type is unknown.
+	_, err := emitMainErr(&ir.Assign{
+		LHS: []ir.Expr{&ir.Ident{Name: "_"}},
+		RHS: []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Ident{Name: "a"}, Y: &ir.Ident{Name: "b"}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "type of expr is unknown") {
+		t.Fatalf("want unknown-type error, got %v", err)
+	}
+	_, err = emitMainErr(&ir.Assign{
+		LHS:   []ir.Expr{&ir.Ident{Name: "_"}},
+		RHS:   []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Ident{Name: "a"}, Y: &ir.Ident{Name: "b"}}},
+		Types: []ir.Type{&ir.NamedType{Name: "Nope"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Nope") {
+		t.Fatalf("want typeName error, got %v", err)
+	}
+}
+
+func TestEmitDefineFallsBackOnDeclaredType(t *testing.T) {
+	t.Parallel()
+	// Without a declared type, a define whose RHS shape is untypeable
+	// still fails loudly.
+	_, err := emitMainErr(&ir.Assign{
+		Define: true,
+		LHS:    []ir.Expr{&ir.Ident{Name: "x"}},
+		RHS:    []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Lit{Kind: ir.LitInt, Value: "1"}, Y: &ir.Lit{Kind: ir.LitInt, Value: "2"}}},
+	})
+	if err == nil {
+		t.Fatal("want an error for an untyped binop define")
+	}
+	// A declared type the emitter cannot render surfaces its error.
+	_, err = emitMainErr(&ir.Assign{
+		Define: true,
+		LHS:    []ir.Expr{&ir.Ident{Name: "x"}},
+		RHS:    []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Lit{Kind: ir.LitInt, Value: "1"}, Y: &ir.Lit{Kind: ir.LitInt, Value: "2"}}},
+		Types:  []ir.Type{&ir.NamedType{Name: "Nope"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Nope") {
+		t.Fatalf("want typeName error, got %v", err)
+	}
+	out, err := emitMainErr(&ir.Assign{
+		Define: true,
+		LHS:    []ir.Expr{&ir.Ident{Name: "x"}},
+		RHS:    []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Lit{Kind: ir.LitInt, Value: "1"}, Y: &ir.Lit{Kind: ir.LitInt, Value: "2"}}},
+		Types:  []ir.Type{&ir.IntType{}},
+	})
+	if err != nil || !strings.Contains(out, "X : Integer := 1 + 2;") {
+		t.Fatalf("declared-type define: err %v\n%s", err, out)
+	}
+}
+
+// emitMainErr emits `func main() { stmts }` from hand-built IR.
+func emitMainErr(stmts ...ir.Stmt) (string, error) {
+	pkg := &ir.Package{Name: "main", Files: []*ir.File{{
+		Name:  "main.go",
+		Decls: []ir.Decl{&ir.Function{Name: "main", Body: stmts}},
+	}}}
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		return "", err
+	}
+	return files["main.adb"], nil
+}
+
+func TestPrescanDefinesSeesNestedStrings(t *testing.T) {
+	t.Parallel()
+	// The only string local is nested in a select / type switch / range
+	// body: the with-clause pre-pass must still see it.
+	for _, src := range []string{
+		`package main
+func main() {
+	m := map[int]int{1: 1}
+	for k := range m {
+		s := "x"
+		_ = s
+		_ = k
+	}
+}`,
+		`package main
+type I interface{ M() }
+type T struct{}
+func (T) M() {}
+func pick(x I) {
+	switch x.(type) {
+	case T:
+		s := "x"
+		_ = s
+	}
+}
+func main() { pick(T{}) }`,
+		`package main
+func main() {
+	c := make(chan int, 1)
+	c <- 1
+	select {
+	case <-c:
+		s := "x"
+		_ = s
+	}
+}`,
+		`package main
+func main() {
+	x := 1
+	if s := "x"; x > 0 {
+		_ = s
+	} else {
+		t := "y"
+		_ = t
+	}
+	for i := 0; i < 1; i++ {
+		u := "z"
+		_ = u
+	}
+}`,
+	} {
+		out := mustGoToAda(t, src)
+		if !strings.Contains(out, "with Ada.Strings.Unbounded;") {
+			t.Errorf("nested string define: missing Unbounded with-clause:\n%s", out)
+		}
+	}
+}
+
+func TestEmitPackageVarsInMain(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+const Limit = 3
+var counter int
+var name = "gada"
+var label string
+var squares = []int{1, 4}
+var start = seed() + Limit
+var after = start + 1
+func seed() int { return 40 }
+func bump(name string) {
+	counter += Limit
+	_ = name
+}
+func main() {
+	bump("x")
+	name += "!"
+	var local string
+	_ = local
+	fmt.Println(counter, start, len(squares))
+}`)
+	wantInOrder(t, out,
+		"package Slices_Of_Integer is new",
+		"Counter : Integer := 0;",
+		`Name : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("gada");`,
+		"Label : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;",
+		"Squares : Slices_Of_Integer.Slice := Slices_Of_Integer.From_Array ([1, 4]);",
+		"Start : Integer := 0;",
+		"After : Integer := 0;",
+		"function Seed return Integer is",
+		"procedure Bump (Name : String) is",
+		"Counter := Counter + 3;",
+		"begin",
+		"Start := Seed + 3;",
+		"After := Start + 1;",
+		"Bump (\"x\");",
+		`Name := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (Name) & "!");`,
+		"Local : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;")
+	// The parameter `name` shadows the package string var: it stays a
+	// plain String inside Bump (no To_String wrapper).
+	if strings.Contains(out, "Discard") {
+		t.Errorf("`_ = name` of a parameter must be null;\n%s", out)
+	}
+}
+
+func TestEmitPackageVarsInMainTypesSpec(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+type Shape interface{ Area() int }
+type Sq struct{ S int }
+func (q Sq) Area() int { return q.S * q.S }
+var total int
+var first = Sq{S: 2}.Area()
+func main() {
+	var s Shape = Sq{S: 3}
+	total += s.Area()
+	_ = first
+}`)
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	wantInOrder(t, files["main_types.ads"], "package Main_Types is", "Total : Integer := 0;", "First : Integer := 0;", "end Main_Types;")
+	wantInOrder(t, files["main.adb"], "begin", "First := ", "Total := Total +")
+}
+
+func TestEmitPackageVarsInLibraryPackage(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package lib
+var hits int
+var base = f()
+func f() int { return 2 }
+func Hit() { hits += base }`)
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	wantInOrder(t, files["main.adb"],
+		"package body Lib is",
+		"Hits : Integer := 0;",
+		"Base : Integer := 0;",
+		"function F return Integer is",
+		"procedure Hit is",
+		"begin",
+		"Base := F;",
+		"end Lib;")
+}
+
+// mustTranslate type-checks and translates src (any package name).
+func mustTranslate(t *testing.T, src string) *ir.Package {
+	t.Helper()
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	conf := types.Config{Importer: importer.Default()}
+	if _, err := conf.Check(af.Name.Name, fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	pkg, err := translate.File(af, info)
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	pkg.Files[0].Name = "x.go"
+	return pkg
+}
+
+func TestEmitNegativeConstParenthesised(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+const Neg = -4
+const NegF = -1.5
+func main() {
+	ten, two := 10, 2.0
+	x := ten - Neg
+	f := two * NegF
+	_ = x
+	_ = f
+}`)
+	wantInOrder(t, out, "X : Integer := Ten - (-4);", "F : Long_Float := Two * (-1.5);")
+}
+
+func TestExprAnyFindsCalls(t *testing.T) {
+	t.Parallel()
+	call := &ir.Call{Fun: &ir.Ident{Name: "f"}}
+	lit := &ir.Lit{Kind: ir.LitInt, Value: "1"}
+	for _, c := range []struct {
+		name string
+		x    ir.Expr
+		want bool
+	}{
+		{"call", call, true},
+		{"lit", lit, false},
+		{"binop", &ir.BinOp{Op: "+", X: lit, Y: call}, true},
+		{"unary", &ir.UnaryOp{Op: "-", X: call}, true},
+		{"selector", &ir.Selector{X: call, Sel: "X"}, true},
+		{"index", &ir.IndexExpr{X: &ir.Ident{Name: "a"}, Index: call}, true},
+		{"slice lit", &ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit, call}}, true},
+		{"slice lit pure", &ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit}}, false},
+		{"map lit", &ir.MapLit{Entries: []*ir.MapEntry{{Key: lit, Value: call}}}, true},
+		{"map lit pure", &ir.MapLit{Entries: []*ir.MapEntry{{Key: lit, Value: lit}}}, false},
+		{"struct lit", &ir.StructLit{TypeName: "P", Fields: []*ir.StructLitField{{Name: "X", Value: call}}}, true},
+		{"struct lit pure", &ir.StructLit{TypeName: "P", Fields: []*ir.StructLitField{{Name: "X", Value: lit}}}, false},
+		{"builtin", &ir.BuiltinCall{Name: "len", Args: []ir.Expr{call}}, true},
+		{"builtin pure", &ir.BuiltinCall{Name: "len", Args: []ir.Expr{lit}}, false},
+		{"slice expr", &ir.SliceExpr{X: &ir.Ident{Name: "s"}, High: call}, true},
+		{"slice expr pure", &ir.SliceExpr{X: &ir.Ident{Name: "s"}}, false},
+		{"type assert", &ir.TypeAssert{X: call, Type: &ir.IntType{}}, true},
+		{"call args", &ir.UnaryOp{Op: "-", X: &ir.Call{Fun: &ir.Ident{Name: "g"}, Args: []ir.Expr{lit}}}, true},
+	} {
+		isCall := func(x ir.Expr) bool { _, ok := x.(*ir.Call); return ok }
+		if got := exprAny(c.x, isCall); got != c.want {
+			t.Errorf("%s: exprAny(isCall) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestEmitPackageChanVar(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+var done = make(chan int, 1)
+func main() {
+	done <- 1
+	close(done)
+}`)
+	wantInOrder(t, out, "Done : Channels_Of_Integer.Channel", "Channels_Of_Integer.Send (Done, 1);", "Channels_Of_Integer.Close (Done);")
+}
+
+// TestEmitDefinePrefersPinnedStdlibType is the regression test for a
+// crypto_suite break: Go types `hmac.New(...)` as hash.Hash, but the
+// translator pins the port's concrete Hmac type, which the method-call
+// lowering needs. The *types.Info type must only fill in when the RHS
+// shape gives none.
+func TestEmitDefinePrefersPinnedStdlibType(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"fmt"
+)
+func main() {
+	fmt.Println("x")
+	mac := hmac.New(sha256.New, []byte("k"))
+	mac.Write([]byte("m"))
+}`)
+	wantInOrder(t, out, "Mac : Gada.Std.Crypto.Hmac.Hmac", "Gada.Std.Crypto.Hmac.Write (Mac,")
+}
+
+// TestEmitFoldsConstantExpressions: go/types' exact value of a constant
+// expression is emitted, not its operations (review-tranche1, finding
+// 6: `Big >> 38` with `Big = 1 << 40` raised at run time).
+func TestEmitFoldsConstantExpressions(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+const Big = 1 << 40
+func main() {
+	n := Big >> 38
+	f := 1.5 + 2
+	var g float64 = 1 << 3
+	s := "a" + "b"
+	b := 3 > 2
+	k := -(2 + 3)
+	l := len("abc") * 2
+	_, _, _, _, _, _, _ = n, f, g, s, b, k, l
+}`)
+	wantInOrder(t, out,
+		"N : Integer := 4;",
+		"F : Long_Float := 3.5;",
+		"G : Long_Float := 8.0;",
+		`To_Unbounded_String ("ab")`,
+		"B : Boolean := True;",
+		"K : Integer := (-5);",
+		"L : Integer := 6;")
+}
+
+// TestEmitFloatAndByteCompoundAssign: an untyped integer constant in a
+// float context is spelled as an Ada real (`f += 2`), and ++/op= on a
+// []byte element writes the vector with Replace_Element and wraps
+// modulo 256 (review-tranche1, finding 7).
+func TestEmitFloatAndByteCompoundAssign(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func main() {
+	f := 1.5
+	f += 2
+	if f == 1 {
+		println(1)
+	}
+	bs := []byte("ab")
+	bs[0]++
+	bs[1] |= 32
+	bs[1] = bs[0] - bs[1]
+}`)
+	wantInOrder(t, out,
+		"F := F + 2.0;",
+		"if F = 1.0 then",
+		"Gada.Std.Bytes.Byte_Vectors.Replace_Element (Bs, 0 + 1, Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) + 1) mod 256));",
+		"Character'Val ((Gada.Core.Bits.Bit_Or (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1)), 32)) mod 256)",
+		"Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) - Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1))) mod 256)")
+}
+
+func TestEmitByteShiftRejected(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+func main() {
+	bs := []byte("ab")
+	bs[0] <<= 1
+}`)
+	if err == nil || !strings.Contains(err.Error(), `byte operator "<<" is not supported yet`) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestEmitDeferArmsAndCapturesArguments: a defer statement evaluates
+// its arguments into captures and arms its site; the closure runs the
+// call only when armed (review-tranche1, finding 8).
+func TestEmitDeferArmsAndCapturesArguments(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func k(flag int) {
+	fmt.Println("start")
+	x := 1
+	if flag > 0 {
+		defer fmt.Println("taken", x)
+	}
+	x = 2
+}
+func main() { k(1) }`)
+	wantInOrder(t, out,
+		"Gada_Defer_Armed_1 : Boolean := False;",
+		"Gada_Defer_Arg_1 : Integer;",
+		"procedure Gada_Defer_Closure_1 is",
+		"if Gada_Defer_Armed_1 then",
+		"Print (Gada_Defer_Arg_1);",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"X : Integer := 1;",
+		"if Flag > 0 then",
+		"Gada_Defer_Arg_1 := X;",
+		"Gada_Defer_Armed_1 := True;",
+		"X := 2;")
+}
+
+func TestEmitDeferUnknownArgTypeRejected(t *testing.T) {
+	t.Parallel()
+	pkg := wrapPkg(&ir.Function{Name: "f", Body: []ir.Stmt{
+		&ir.DeferStmt{Call: &ir.Call{Fun: idn("g"), Args: []ir.Expr{idn("x")}}},
+	}})
+	_, err := PackageFiles(pkg)
+	if err == nil || !strings.Contains(err.Error(), "defer: the type of argument 1 is unknown") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestCalleePanicReachesUnhandledPanic: a panic raised in a callee of a
+// main that does not itself panic or recover is still reported as a Go
+// panic ("panic: <v>", exit 2), not as a runtime error.
+func TestCalleePanicReachesUnhandledPanic(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func boom(n int) {
+	if n > 2 {
+		panic(n)
+	}
+}
+func main() {
+	boom(3)
+}`)
+	wantInOrder(t, out,
+		"with Gada.Core.Process;",
+		"procedure Main is",
+		"exception",
+		"when E : Panic_Of_Integer.Panicking =>",
+		"Gada.Core.Process.Unhandled_Panic (E);",
+		"when E : others =>",
+		"Gada.Core.Process.Unhandled (E);",
+		"end Main;")
+}
+
+// TestMainDefersFinaliseBeforeCrashHandler: main's Defer_Blocks live in
+// the inner block, so an escaping panic or runtime error runs them
+// before Main's handler ends the process; a callee panic that main's
+// deferred call recovered (Is_Panicking False) returns normally and,
+// for a program owning runtime tasks, still ends through Exit_Main.
+func TestMainDefersFinaliseBeforeCrashHandler(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "time"
+func rescue() {
+	if recover() != 0 {
+		println("recovered")
+	}
+}
+func work() {
+	panic(7)
+}
+func main() {
+	defer rescue()
+	time.Sleep(time.Millisecond)
+	work()
+}`)
+	wantInOrder(t, out,
+		"procedure Main is",
+		"begin",
+		"declare",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"begin",
+		"end;",
+		"Gada.Core.Process.Exit_Main;",
+		"exception",
+		"when E : Panic_Of_Integer.Panicking =>",
+		"if Panic_Of_Integer.Is_Panicking then",
+		"Gada.Core.Process.Unhandled_Panic (E);",
+		"end if;",
+		"Gada.Core.Process.Exit_Main;",
+		"when E : others =>",
+		"Gada.Core.Process.Unhandled (E);",
+		"end Main;")
+}

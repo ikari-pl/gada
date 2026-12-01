@@ -114,6 +114,12 @@ package body Gada.Core.Panic is
       end return;
    end Get_State;
 
+   --  Value'Image without the leading blank Ada gives a non-negative
+   --  number.
+   function Trim_Image (S : String) return String is
+     (if S'Length > 0 and then S (S'First) = ' '
+      then S (S'First + 1 .. S'Last) else S);
+
    procedure Do_Panic (Value : Payload_Type) is
       S : constant State_Access := Get_State;
    begin
@@ -126,7 +132,10 @@ package body Gada.Core.Panic is
       end if;
       S.Pending_Count := @ + 1;
       S.Pending (S.Pending_Count) := Value;
-      raise Panicking;
+      --  The message carries the value's image so an unrecovered
+      --  panic can report it as Go does ("panic: 42";
+      --  Gada.Core.Process.Unhandled_Panic).
+      raise Panicking with Trim_Image (Value'Image);
    end Do_Panic;
 
    function Recover return Payload_Type is

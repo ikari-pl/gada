@@ -196,8 +196,10 @@ func TestErrorCases(t *testing.T) {
 		// Top-level constructs. (`type` declarations are supported as of
 		// Phase 4 — see the type_decl corpus fixture and the two cases
 		// below — so only var / const remain deferred.)
-		{"top var", `package p; var x = 1`, "Phase 1"},
-		{"top const", `package p; const c = 1`, "Phase 1"},
+		{"top var without info", `package p; var x = 1`, "needs *types.Info"},
+		{"top const without info", `package p; const c = 1`, "needs *types.Info"},
+		{"local const without info", `package p
+func f() { const c = 1 }`, "const with type information"},
 		// A type decl whose underlying type emit can't render yet rejects
 		// at transType rather than producing a half-formed TypeDecl.
 		{"type decl func underlying", `package p
@@ -211,12 +213,20 @@ type I interface{ M(x complex128) }`, "unsupported type"},
 		{"interface method bad result", `package p
 type I interface{ M() complex128 }`, "unsupported type"},
 		// Statement-level features that are out of Phase 1 scope.
-		{"compound assign", `package p
-func f() { x := 1; x += 1 }`, "assign token"},
-		{"increment stmt", `package p
-func f() { x := 1; x++ }`, "unsupported stmt"},
-		{"if init", `package p
-func f() { if x := 1; x > 0 {} }`, "if-with-init"},
+		{"compound assign multi", `package p
+func f() { x, y := 1, 2; x, y += 1, 2 }`, "exactly one operand"},
+		{"increment of call operand", `package p
+func g() int { return 0 }
+func f(a []int) { a[g()]++ }`, "evaluated twice"},
+		{"compound assign to call operand", `package p
+func g() int { return 0 }
+func f(a []int) { a[g()] += 2 }`, "evaluated twice"},
+		{"compound assign bad rhs", `package p
+func f() { x := 1; x += 1i }`, "literal kind"},
+		{"increment bad operand", `package p
+func f() { (1i)++ }`, "literal kind"},
+		{"if init bad stmt", `package p
+func f() { if x := 1i; true {} }`, "literal kind"},
 		{"go with bad call subexpr", `package p
 func f() { go g(1i) }`, "literal kind"},
 		{"go panic with bad subexpr", `package p
@@ -353,9 +363,9 @@ func f() { []int{1i} = nil }`, "literal kind"},
 		{"if cond err", `package p
 func f() { if 1i {} }`, "literal kind"},
 		{"if then err", `package p
-func f() { if true { x++ } }`, "unsupported stmt"},
+func f() { if true { goto L } }`, "goto is not supported yet"},
 		{"if else block err", `package p
-func f() { if true {} else { x++ } }`, "unsupported stmt"},
+func f() { if true {} else { goto L } }`, "goto is not supported yet"},
 		{"if nested else err", `package p
 func f() { if true {} else if 1i {} }`, "literal kind"},
 		{"for init err", `package p
@@ -365,12 +375,12 @@ func f() { for ; 1i; {} }`, "literal kind"},
 		{"for post err", `package p
 func f() { for ; ; x = 1i {} }`, "literal kind"},
 		{"for body err", `package p
-func f() { for { x++ } }`, "unsupported stmt"},
+func f() { for { goto L } }`, "goto is not supported yet"},
 		// Range-statement edge cases.
 		{"range x bad", `package p
 func f() { for k := range (1i) { _ = k } }`, "literal kind"},
 		{"range body err", `package p
-func f(m map[int]int) { for range m { x++ } }`, "unsupported stmt"},
+func f(m map[int]int) { for range m { goto L } }`, "goto is not supported yet"},
 	}
 
 	for _, tc := range cases {

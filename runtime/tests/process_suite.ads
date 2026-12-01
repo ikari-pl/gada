@@ -17,6 +17,8 @@ package Process_Suite is
 
    procedure Test_Exit_Main (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Unhandled (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Unhandled_Panic
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Finish_Code (T : in out
       AUnit.Test_Cases.Test_Case'Class);
 

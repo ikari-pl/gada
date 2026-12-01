@@ -20,9 +20,11 @@ package translate
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"strconv"
+	"strings"
 
 	"github.com/gada-lang/gada/compiler/internal/ir"
 )
@@ -75,11 +77,25 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 		case *ast.GenDecl:
 			// Imports are already collected via f.Imports above. `type`
 			// declarations become *ir.TypeDecl (Phase 4 — the reflect
-			// layer registers metadata per defined type). Var / Const
-			// are still deferred.
+			// layer registers metadata per defined type), `var` names
+			// *ir.VarDecl; constants are inlined at each use.
 			switch d.Tok {
 			case token.IMPORT:
 				// already handled via f.Imports above
+			case token.CONST:
+				// Every use is inlined as a literal (constLit), which
+				// needs *types.Info; the declaration emits nothing.
+				if info == nil {
+					return nil, fmt.Errorf("translate: package-level const needs *types.Info (uses are inlined as literals)")
+				}
+			case token.VAR:
+				vds, err := tr.transPkgVars(d)
+				if err != nil {
+					return nil, err
+				}
+				for _, vd := range vds {
+					irFile.Decls = append(irFile.Decls, vd)
+				}
 			case token.TYPE:
 				for _, spec := range d.Specs {
 					td, err := tr.transTypeDecl(spec.(*ast.TypeSpec))
@@ -88,8 +104,6 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 					}
 					irFile.Decls = append(irFile.Decls, td)
 				}
-			default:
-				return nil, fmt.Errorf("translate: top-level %s decls not supported in Phase 1", d.Tok)
 			}
 		case *ast.FuncDecl:
 			fn, err := tr.transFunc(d)
@@ -104,6 +118,51 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 
 	pkg.Files = []*ir.File{irFile}
 	return pkg, nil
+}
+
+// transPkgVars lowers a package-level `var` declaration to one
+// *ir.VarDecl per name, typed from *types.Info.
+func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
+	if tr.info == nil {
+		return nil, fmt.Errorf("translate: package-level var needs *types.Info")
+	}
+	var out []*ir.VarDecl
+	for _, spec := range d.Specs {
+		vs := spec.(*ast.ValueSpec)
+		if len(vs.Values) != 0 && len(vs.Values) != len(vs.Names) {
+			return nil, fmt.Errorf("translate: package-level var initialised from a multi-value expression is not supported")
+		}
+		for i, name := range vs.Names {
+			goName := name.Name
+			if goName == "_" {
+				if len(vs.Values) == 0 {
+					continue // `var _ T`: nothing to evaluate
+				}
+				// `var _ = f()` runs f at package init for its effect:
+				// a synthetic, never-read variable carries it.
+				tr.blankVars++
+				goName = fmt.Sprintf("gada_Blank_%d", tr.blankVars)
+			}
+			obj := tr.info.Defs[name]
+			if obj == nil {
+				return nil, fmt.Errorf("translate: package-level var %s has no type information", name.Name)
+			}
+			t := tr.goOneToIR(obj.Type())
+			if t == nil {
+				return nil, fmt.Errorf("translate: package-level var %s: unsupported type %s", name.Name, obj.Type())
+			}
+			vd := &ir.VarDecl{Name: goName, Type: t}
+			if len(vs.Values) != 0 {
+				v, err := tr.transExpr(vs.Values[i])
+				if err != nil {
+					return nil, err
+				}
+				vd.Value = v
+			}
+			out = append(out, vd)
+		}
+	}
+	return out, nil
 }
 
 // transFunc produces the IR for a top-level function or method
@@ -411,6 +470,10 @@ func (tr *translator) transStmtList(stmts []ast.Stmt) ([]ir.Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		if ts == nil {
+			// A declaration that lowers to nothing (local const).
+			continue
+		}
 		out = append(out, ts)
 	}
 	return out, nil
@@ -420,12 +483,16 @@ func (tr *translator) transStmt(s ast.Stmt) (ir.Stmt, error) {
 	switch s := s.(type) {
 	case *ast.AssignStmt:
 		return tr.transAssign(s)
+	case *ast.IncDecStmt:
+		return tr.transIncDec(s)
 	case *ast.IfStmt:
 		return tr.transIf(s)
 	case *ast.ForStmt:
 		return tr.transFor(s)
 	case *ast.RangeStmt:
 		return tr.transRange(s)
+	case *ast.BranchStmt:
+		return tr.transBranch(s)
 	case *ast.DeferStmt:
 		return tr.transDefer(s)
 	case *ast.GoStmt:
@@ -454,8 +521,13 @@ func (tr *translator) transStmt(s ast.Stmt) (ir.Stmt, error) {
 // machinery declares `X : T;` bare.
 func (tr *translator) transDeclStmt(s *ast.DeclStmt) (ir.Stmt, error) {
 	gd, ok := s.Decl.(*ast.GenDecl)
+	if ok && gd.Tok == token.CONST && tr.info != nil {
+		// Local constants: every use is inlined (constLit), so the
+		// declaration itself lowers to no statement.
+		return nil, nil
+	}
 	if !ok || gd.Tok != token.VAR {
-		return nil, fmt.Errorf("translate: unsupported DeclStmt (only var)")
+		return nil, fmt.Errorf("translate: unsupported DeclStmt (only var, and const with type information)")
 	}
 	if len(gd.Specs) != 1 {
 		return nil, fmt.Errorf("translate: multi-spec var decl not supported")
@@ -523,8 +595,45 @@ func (tr *translator) transRange(s *ast.RangeStmt) (*ir.RangeStmt, error) {
 		ValueName: valueName,
 		Define:    s.Tok == token.DEFINE,
 		X:         x,
+		XType:     tr.rangeXType(s.X),
 		Body:      body,
 	}, nil
+}
+
+// rangeXType resolves the Go type of a range expression for the
+// emitter's choice of iteration shape. Untyped constants (`range 10`,
+// `range "abc"`) take their default type; nil without type info or
+// for a type the IR does not model.
+func (tr *translator) rangeXType(x ast.Expr) ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	t := tr.info.TypeOf(x)
+	if t == nil {
+		return nil
+	}
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		switch {
+		case b.Kind() == types.UntypedInt, b.Kind() == types.Int:
+			return &ir.IntType{}
+		case b.Info()&types.IsString != 0:
+			return &ir.StringType{}
+		}
+	}
+	return tr.goOneToIR(t)
+}
+
+// transBranch lowers `break` and `continue` (bare: the innermost
+// loop). Labelled forms, goto and fallthrough belong to the
+// control-flow item (roadmap/09-language-completeness.md).
+func (tr *translator) transBranch(s *ast.BranchStmt) (*ir.Branch, error) {
+	if s.Tok != token.BREAK && s.Tok != token.CONTINUE {
+		return nil, fmt.Errorf("translate: %s is not supported yet (roadmap/09-language-completeness.md, control-flow item)", s.Tok)
+	}
+	if s.Label != nil {
+		return nil, fmt.Errorf("translate: labelled %s is not supported yet (roadmap/09-language-completeness.md, control-flow item)", s.Tok)
+	}
+	return &ir.Branch{Tok: s.Tok.String()}, nil
 }
 
 // transDefer handles `defer f(args)`. The Go AST's `*ast.DeferStmt`
@@ -539,13 +648,25 @@ func (tr *translator) transDefer(s *ast.DeferStmt) (*ir.DeferStmt, error) {
 	if b, ok, err := tr.tryBuiltinCall(s.Call); err != nil {
 		return nil, err
 	} else if ok {
-		return &ir.DeferStmt{Call: b}, nil
+		return &ir.DeferStmt{Call: b, ArgTypes: tr.argTypes(s.Call)}, nil
 	}
 	c, err := tr.transCall(s.Call)
 	if err != nil {
 		return nil, err
 	}
-	return &ir.DeferStmt{Call: c}, nil
+	return &ir.DeferStmt{Call: c, ArgTypes: tr.argTypes(s.Call)}, nil
+}
+
+// argTypes is the IR type of each argument of c (nil without info).
+func (tr *translator) argTypes(c *ast.CallExpr) []ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	out := make([]ir.Type, len(c.Args))
+	for i, a := range c.Args {
+		out[i] = tr.typeOf(a)
+	}
+	return out
 }
 
 // transGo handles `go f(args)`. Mirrors transDefer — the Go AST's
@@ -734,7 +855,160 @@ func identNameOrBlank(e ast.Expr) (string, error) {
 	return id.Name, nil
 }
 
+// compoundOps maps each of Go's eleven `op=` assignment tokens to the
+// binary operator it applies.
+var compoundOps = map[token.Token]string{
+	token.ADD_ASSIGN:     "+",
+	token.SUB_ASSIGN:     "-",
+	token.MUL_ASSIGN:     "*",
+	token.QUO_ASSIGN:     "/",
+	token.REM_ASSIGN:     "%",
+	token.AND_ASSIGN:     "&",
+	token.OR_ASSIGN:      "|",
+	token.XOR_ASSIGN:     "^",
+	token.SHL_ASSIGN:     "<<",
+	token.SHR_ASSIGN:     ">>",
+	token.AND_NOT_ASSIGN: "&^",
+}
+
+// transIncDec lowers `x++` / `x--` to the plain assignment
+// `x = x + 1` / `x = x - 1`. The operand is translated twice so the
+// LHS and the RHS operand are distinct IR nodes. Go evaluates the
+// operand's index/selector sub-expressions once; re-evaluating them is
+// only observable when they have side effects (`a[f()]++`), which the
+// translator rejects rather than silently double-calling.
+func (tr *translator) transIncDec(s *ast.IncDecStmt) (*ir.Assign, error) {
+	op := "+"
+	if s.Tok == token.DEC {
+		op = "-"
+	}
+	one := &ir.Lit{Kind: ir.LitInt, Value: "1"}
+	if tr.isFloat(s.X) {
+		one = &ir.Lit{Kind: ir.LitFloat, Value: "1.0"}
+	}
+	return tr.selfOpAssign(s.X, op, one)
+}
+
+// selfOpAssign builds `lhs = lhs op rhs` for `x++` and `x op= y`.
+func (tr *translator) selfOpAssign(x ast.Expr, op string, rhs ir.Expr) (*ir.Assign, error) {
+	if hasCall(x) {
+		return nil, fmt.Errorf("translate: %s-assignment to an operand containing a call is not supported (the operand would be evaluated twice)", op)
+	}
+	lhs, err := tr.transExpr(x)
+	if err != nil {
+		return nil, err
+	}
+	operand, err := tr.transExpr(x)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.Assign{
+		LHS: []ir.Expr{lhs},
+		RHS: []ir.Expr{&ir.BinOp{Op: op, X: operand, Y: rhs, Type: tr.typeOf(x)}},
+	}, nil
+}
+
+// typeOf is the IR type *types.Info gives e (nil without info or for
+// a type the IR does not model).
+func (tr *translator) typeOf(e ast.Expr) ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil {
+		return nil
+	}
+	return tr.goOneToIR(t)
+}
+
+// defineTypes resolves, for a `:=` LHS, the Go type of each name the
+// statement declares (nil for `_` and for re-assigned names).
+func (tr *translator) defineTypes(lhs []ast.Expr) []ir.Type {
+	if tr.info == nil {
+		return nil
+	}
+	out := make([]ir.Type, len(lhs))
+	found := false
+	for i, l := range lhs {
+		id, ok := l.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		if obj := tr.info.Defs[id]; obj != nil {
+			out[i] = tr.goOneToIR(obj.Type())
+			found = found || out[i] != nil
+		}
+	}
+	if !found {
+		return nil
+	}
+	return out
+}
+
+// redeclared marks the targets of a `:=` that re-assign an existing
+// variable instead of declaring one (*types.Info records no
+// definition for them). Nil when there is none or info is absent.
+func (tr *translator) redeclared(lhs []ast.Expr) []bool {
+	if tr.info == nil {
+		return nil
+	}
+	var out []bool
+	for i, l := range lhs {
+		id, ok := l.(*ast.Ident)
+		if !ok || id.Name == "_" || tr.info.Defs[id] != nil {
+			continue
+		}
+		if out == nil {
+			out = make([]bool, len(lhs))
+		}
+		out[i] = true
+	}
+	return out
+}
+
+// isBlank reports whether e is the blank identifier `_`.
+func isBlank(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "_"
+}
+
+// hasCall reports whether e contains a call expression anywhere.
+func hasCall(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if _, ok := n.(*ast.CallExpr); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// isFloat reports whether *types.Info types e as a floating-point
+// value (false without info).
+func (tr *translator) isFloat(e ast.Expr) bool {
+	if tr.info == nil {
+		return false
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsFloat != 0
+}
+
 func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
+	if op, ok := compoundOps[s.Tok]; ok {
+		if len(s.Lhs) != 1 || len(s.Rhs) != 1 {
+			return nil, fmt.Errorf("translate: %s needs exactly one operand on each side", s.Tok)
+		}
+		rhs, err := tr.transExpr(s.Rhs[0])
+		if err != nil {
+			return nil, err
+		}
+		return tr.selfOpAssign(s.Lhs[0], op, rhs)
+	}
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		return nil, fmt.Errorf("translate: unsupported assign token %s", s.Tok)
 	}
@@ -760,12 +1034,35 @@ func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
 			r.CommaOK = true
 		}
 	}
-	return &ir.Assign{LHS: lhs, Define: s.Tok == token.DEFINE, RHS: rhs}, nil
+	a := &ir.Assign{LHS: lhs, Define: s.Tok == token.DEFINE, RHS: rhs}
+	if a.Define {
+		a.Types = tr.defineTypes(s.Lhs)
+		a.Redeclared = tr.redeclared(s.Lhs)
+	} else if len(s.Lhs) == 1 && len(s.Rhs) == 1 && isBlank(s.Lhs[0]) {
+		// `_ = expr`: the emitter declares a throw-away object of the
+		// value's type to evaluate expr.
+		if t := tr.typeOf(s.Rhs[0]); t != nil {
+			a.Types = []ir.Type{t}
+		}
+	} else if len(s.Lhs) > 1 && len(s.Lhs) == len(s.Rhs) {
+		// Parallel `x, y = a, b`: the emitter evaluates every operand
+		// into a temp of the operand's type before assigning.
+		a.Types = make([]ir.Type, len(s.Rhs))
+		for i, r := range s.Rhs {
+			a.Types[i] = tr.typeOf(r)
+		}
+	}
+	return a, nil
 }
 
 func (tr *translator) transIf(s *ast.IfStmt) (*ir.If, error) {
+	var init ir.Stmt
 	if s.Init != nil {
-		return nil, fmt.Errorf("translate: if-with-init not supported in Phase 1")
+		var err error
+		init, err = tr.transStmt(s.Init)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cond, err := tr.transExpr(s.Cond)
 	if err != nil {
@@ -794,7 +1091,7 @@ func (tr *translator) transIf(s *ast.IfStmt) (*ir.If, error) {
 	default:
 		return nil, fmt.Errorf("translate: unsupported else %T", e)
 	}
-	return &ir.If{Cond: cond, Then: then, Else: els}, nil
+	return &ir.If{Init: init, Cond: cond, Then: then, Else: els}, nil
 }
 
 func (tr *translator) transFor(s *ast.ForStmt) (*ir.For, error) {
@@ -1107,6 +1404,9 @@ func (tr *translator) transExprList(es []ast.Expr) ([]ir.Expr, error) {
 }
 
 func (tr *translator) transExpr(e ast.Expr) (ir.Expr, error) {
+	if lit := tr.foldConst(e); lit != nil {
+		return lit, nil
+	}
 	switch e := e.(type) {
 	case *ast.Ident:
 		return tr.transIdent(e), nil
@@ -1363,6 +1663,9 @@ func (tr *translator) transSlice(e *ast.SliceExpr) (*ir.SliceExpr, error) {
 // because they are predeclared identifiers, but the IR — and the
 // emitter — treats them as literal values.
 func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
+	if lit := tr.constLit(i); lit != nil {
+		return lit
+	}
 	switch i.Name {
 	case "true", "false":
 		return &ir.Lit{Kind: ir.LitBool, Value: i.Name}
@@ -1371,6 +1674,114 @@ func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
 	default:
 		return &ir.Ident{Name: i.Name}
 	}
+}
+
+// constLit returns the literal a use of a user-declared constant
+// (package-level or local `const`) stands for, or nil when i does not
+// denote one. Inlining the value is how constants reach Ada: no
+// declaration (and no declaration-order or typing question) is
+// emitted, iota is already folded, and the literal is spelled for the
+// type the use converts to (an untyped `3` used as a float64 becomes
+// 3.0).
+func (tr *translator) constLit(i *ast.Ident) *ir.Lit {
+	if tr.info == nil {
+		return nil
+	}
+	c, ok := tr.info.Uses[i].(*types.Const)
+	if !ok || c.Pkg() == nil {
+		// Not a constant, or a universe one (true, false, iota).
+		return nil
+	}
+	tv, ok := tr.info.Types[i]
+	if !ok || tv.Value == nil {
+		return nil
+	}
+	return constValueLit(tv.Value, tv.Type)
+}
+
+// foldConst returns the literal for a constant *expression* (an
+// operator, parenthesised or conversion/builtin-call form: `1 << 40 >>
+// 38`, `-5`, `float64(2)`, `len("abc")`) whose value go/types computed
+// exactly, spelled for the type the expression has in context. Go
+// evaluates constant expressions exactly at compile time, so emitting
+// the operations instead would compute them in GADA's (narrower) int at
+// run time and could overflow or round where Go does not. Identifiers
+// and basic literals keep their own paths (constLit, transBasicLit). A
+// constant of a named or sized type (time.Duration, byte, uint8) is left
+// to the ordinary lowering, which knows its Ada type; a folded value
+// that does not fit its Ada type is a static compile-time error, never
+// a silent wrap.
+func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
+	if tr.info == nil {
+		return nil
+	}
+	lit, isLit := e.(*ast.BasicLit)
+	switch e.(type) {
+	case *ast.BinaryExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.CallExpr, *ast.BasicLit:
+	default:
+		return nil
+	}
+	tv, ok := tr.info.Types[e]
+	if !ok || tv.Value == nil || tv.IsType() {
+		return nil
+	}
+	b, ok := types.Unalias(tv.Type).(*types.Basic)
+	if !ok {
+		return nil
+	}
+	if isLit {
+		// A literal keeps its own spelling path, except an integer
+		// literal Go converts to float (`f += 2`, `f == 5`): Ada has
+		// no implicit universal_integer -> Long_Float conversion, so
+		// it is spelled `2.0`.
+		// (go/types has already converted the value to a float.)
+		if b.Info()&types.IsFloat == 0 || lit.Kind != token.INT {
+			return nil
+		}
+	}
+	switch b.Kind() {
+	case types.Int, types.UntypedInt, types.Float64, types.UntypedFloat,
+		types.Bool, types.UntypedBool, types.String, types.UntypedString:
+		return constValueLit(tv.Value, tv.Type)
+	}
+	return nil
+}
+
+// constValueLit spells a constant value as an IR literal of type t
+// (nil for a kind the IR cannot carry, e.g. complex).
+func constValueLit(v constant.Value, t types.Type) *ir.Lit {
+	isFloat := false
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		isFloat = b.Info()&types.IsFloat != 0
+	}
+	switch v.Kind() {
+	case constant.Bool:
+		return &ir.Lit{Kind: ir.LitBool, Value: strconv.FormatBool(constant.BoolVal(v))}
+	case constant.String:
+		return &ir.Lit{Kind: ir.LitString, Value: strconv.Quote(constant.StringVal(v))}
+	case constant.Int:
+		if isFloat {
+			return &ir.Lit{Kind: ir.LitFloat, Value: v.ExactString() + ".0"}
+		}
+		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString()}
+	case constant.Float:
+		f, _ := constant.Float64Val(v)
+		return &ir.Lit{Kind: ir.LitFloat, Value: adaFloat(f)}
+	}
+	return nil
+}
+
+// adaFloat formats f as an Ada real literal, which needs a digit on
+// both sides of a decimal point ("1.0e+100", never "1e+100").
+func adaFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if strings.ContainsAny(s, ".") {
+		return s
+	}
+	if i := strings.IndexByte(s, 'e'); i >= 0 {
+		return s[:i] + ".0" + s[i:]
+	}
+	return s + ".0"
 }
 
 func (tr *translator) transBasicLit(b *ast.BasicLit) (ir.Expr, error) {
@@ -1397,7 +1808,7 @@ func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y}, nil
+	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}, nil
 }
 
 // transUnary returns *ir.ChanRecv for the channel-receive form

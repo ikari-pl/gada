@@ -1,3 +1,4 @@
+with Gada.Core.Process;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
@@ -34,4 +35,7 @@ begin
       Gada.Reflect.Registry.Register_Type (Meta);
    end;
    Describe;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

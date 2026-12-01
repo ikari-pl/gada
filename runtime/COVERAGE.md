@@ -514,8 +514,8 @@ OS_Suite, not excluded.
 22 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
 the process, so it cannot run inside the AUnit runner; Process_Suite
 installs exit handlers (one that raises, one that returns) and covers
-Exit_Main, Finish and Unhandled (with and without a message) through
-them. The real exit is exercised end to end by every example that
+Exit_Main, Finish, Unhandled (with and without a message) and
+Unhandled_Panic through them. The real exit is exercised end to end by every example that
 uses goroutines or time (`make example HELLO=timer_pool`,
 `HELLO=ping_pong`).
 

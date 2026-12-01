@@ -12,10 +12,9 @@
 --
 --    * Exit_Main — main's body and defers completed: flush standard
 --      output/error and terminate with status 0 at once.
---    * Unhandled — an unrecovered panic (or any other exception)
---      escaped main: print the message GNAT's last-chance handler
---      would have printed ("raised NAME : message") to standard
---      error and terminate with Go's panic status, 2.
+--    * Unhandled / Unhandled_Panic — a runtime error or an
+--      unrecovered panic escaped main: print Go's "panic: ..." report
+--      to standard error and terminate with Go's panic status, 2.
 --
 --  Lives in Gada.Core (not Gada.Async) so programs without goroutines
 --  still link without the scheduler.
@@ -35,9 +34,17 @@ package Gada.Core.Process is
    --  Go: main returned normally. Finish (0).
    procedure Exit_Main;
 
-   --  Go: a panic escaped main. Report E on standard error in GNAT's
-   --  unhandled-exception format, then Finish (Panic_Exit_Status).
+   --  Go: a runtime error (any Ada exception other than a Go panic:
+   --  a failed index, range or overflow check, ...) escaped main.
+   --  Report it on standard error the way Go reports one — first line
+   --  "panic: runtime error: <message>" — followed by GNAT's own line
+   --  ("raised NAME : message"), then Finish (Panic_Exit_Status).
    procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence);
+
+   --  Go: a `panic(v)` escaped main. E is a Gada.Core.Panic
+   --  Panicking occurrence, whose message is v's image: report
+   --  "panic: <v>" on standard error, then Finish (Panic_Exit_Status).
+   procedure Unhandled_Panic (E : Ada.Exceptions.Exception_Occurrence);
 
    --  Test seam: the procedure Finish calls last. The default (null)
    --  is GNAT.OS_Lib.OS_Exit; AUnit installs one that records the code

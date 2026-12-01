@@ -34,6 +34,19 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* `make conformance` (Go-vs-GADA differential corpus) passes with no `lang:` known failures, and no compiler diagnostic defers to a numbered phase. This entry absorbs the narrower entries below on slice-of-slice, string-keyed maps, the Integer-only panic payload, parameter mutation, and `_ = expr`.
 *Tracker:* [`roadmap/09-language-completeness.md`](../roadmap/09-language-completeness.md).
 
+### Go names that differ only in case collide in Ada
+*Where:* `compiler/internal/emit` — `adaIdent` keeps a Go identifier's spelling, and Ada identifiers are case-insensitive, so two Go names whose Ada forms fold together (`X`/`x`, a type `P` and a local `p`, a function `Count` and a variable `count`) become one Ada identifier. In one Go scope they are homographs in one Ada declarative region (a GNAT error such as `p := P{X: 1}` → `P : P := P'(…)`, "object "P" cannot be used before end of its declaration"). In nested scopes the inner name *hides* the outer one in Ada while Go keeps both visible, and that is silent: `X := 1; if … { x := X + 1; fmt.Println(x, X) }` printed `2 2` (Go: `2 1`), and `X := 1; { x := 5; fmt.Println(x, X) }` printed `5 5`. gprbuild does not catch the nested shape.
+*Now:* `gada build` rejects every such pair before emitting anything (`compiler/internal/casefold`, run by `cmd/gada` on the type-checked package): two folding names declared in one Go scope, or an inner one whose scope contains a reference to the outer one (a use, a declaration of the outer type, a bare `return` of an outer named result). The diagnostic gives the position and Go name of both and the shared Ada identifier. One shape slips past the check but still fails loudly: `main`'s leading `:=` locals are emitted into `Main`'s own declarative region beside the package-level declarations, so a local `double` next to a function `Double` (or a local `n` next to a package var `N`) that never meet in Go are rejected by gprbuild instead ("\"Double\" conflicts with declaration"). Names that fold together but never meet — a type `Point` and a local `point` in a function that does not use `Point`, `userID` and `userId` in sibling blocks — still compile (case `lang_case_names`). Method parameters keep their own Phase 4 check.
+*Why not fixed yet:* accepting the rejected programs needs a scope-aware renaming scheme (and a decision on how renamed names stay readable for Ada callers of exported Go API), which is larger than the items that found it. It also blocks the idiomatic `p := &P{…}` / `func (c *C)` shapes (`lang_ptr`, `lang_method_ptr`).
+*What "fixed" looks like:* the emitter renames one side of each colliding pair deterministically (e.g. a `_V` suffix for variables) instead of rejecting it, and `lang_case_collision`, `lang_ptr` and `lang_method_ptr` leave `tests/conformance/KNOWN_FAILURES` (tag `lang:names`).
+*Tracker:* [`roadmap/09-language-completeness.md`](../roadmap/09-language-completeness.md), "Go names that differ only in case: rename instead of reject".
+
+### Go's left-to-right order of calls inside one expression is not enforced
+*Where:* `compiler/internal/emit` — Go evaluates the calls of an expression in lexical left-to-right order; Ada leaves the evaluation order of operands and actual parameters unspecified, and the emitter renders `h() + k()` as `H + K`. Multi-value forwarding (`multi.go`) adds one more instance: in `x = h() + g(f())`, `f` is hoisted into a block that runs before the statement, so it runs before `h`. Found closing the Phase 9 multi-value item.
+*Why not fixed yet:* faithful ordering needs every call with a side effect lifted into a temp in source order (an ANF-style pass over expressions), which is a cross-cutting emitter change larger than the item that found it. Programs whose result depends on the order of two calls in one expression are rare; side-effect-free operands are unaffected.
+*What "fixed" looks like:* a conformance case `lang_eval_order` (two printing calls in one expression, a forwarded call beside another call) matching `go run`, produced by a lowering that sequences calls into temps whenever more than one operand has a call.
+*Tracker:* none yet — needs a roadmap item.
+
 ### "Ported" stdlib packages are partial — 21% of the claimed Go API
 *Where:* `runtime/src/gada-std-*.ads` and `compiler/internal/ir/stdlib.go`. A name-level audit (2026-11-30) found 261 of 1,234 exported funcs+methods of the 30 claimed packages present in the Ada specs; per-package figures range from 100% (`crypto/hmac`, `md5`, `sha1`) to ~0% (`encoding/base64`, whose codec exists but is unreachable as `base64.StdEncoding.…`). Reachability from Go is lower still: 15 of 40 single-call Go probes matched `go run`. Missing examples: `strings.Builder`/`Reader`, `bytes.Buffer`, `strconv.ParseInt`/`FormatInt`, `fmt.Sprintf` from Go, `os.Getenv`/`WriteFile`/`Remove`/`Exit`, `time.Format`/`Parse`, `sync.Map`/`Pool`, `json.Encoder`/`Decoder`.
 *Why not fixed yet:* each stdlib item's "Done when" listed a hand-picked subset, and the verify commands were Ada-side only; no gate compared against the Go API.
@@ -172,12 +185,6 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* each missing function ported with a Go-parity test, and the strings item's "60+ functions" bar (35 subprograms today) met or re-scoped by the owner.
 *Tracker:* `roadmap/05-stdlib-wave1.md` (strings / io / bufio / bytes / fmt items).
 
-### `_ = expr` as a statement emits an illegal Ada `_` identifier
-*Where:* `compiler/internal/emit/emit.go` — assignment-statement lowering. Blank identifiers are handled in out-call positions only (a fresh `Discard_N` local, PR #45 commit fb3cb38); a plain `_ = expr` statement still lowers the LHS through `adaIdent("_")`, which is not a legal Ada name, so the emitted program does not compile.
-*Why not fixed yet:* the PR #45 review scope was out-call positions; the statement position needs its own path (evaluate the RHS for side effects, discard the value).
-*What "fixed" looks like:* `_ = expr` lowers to a block that evaluates `expr` and discards the result; a regression test compiles and runs such a program.
-*Tracker:* none yet — file an item on the next compiler phase.
-
 ### Deadlock detection is conservative: with any goroutine alive, a true deadlock hangs
 *Where:* `runtime/src/gada-async-scheduler.adb` `Main_Block` poll loop (recorded in `roadmap/06-stdlib-wave2.md`, PR #46 finding #11). The `fatal error: all goroutines are asleep - deadlock!` report fires only when no goroutine is in flight and no timer is pending; a program whose goroutines are all parked forever still hangs instead of reporting.
 *Why not fixed yet:* distinguishing "parked forever" from "will be woken by an external event" needs liveness information the scheduler does not have; v1 errs toward hanging rather than false-reporting.
@@ -196,7 +203,38 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* either CI fails a PR whose *any* commit drops below threshold, or exclusions anchor to symbols instead of line numbers so they survive shifts.
 *Tracker:* `tools/coverage_gate.sh`; PR #45.
 
+### GADA `int` is 32 bits; Go's `int` is 64 bits
+*Where:* `compiler/internal/emit` (`typeName` maps Go `int` to Ada `Integer`, 32 bits in GNAT) and `runtime/src/gada-core-bits.*`. Every value outside −2³¹ … 2³¹−1 that a Go program computes in an `int` (a product, a sum, `1 << 31`, a hash) raises `Constraint_Error` in GADA (an unrecovered panic: `panic: runtime error: …` on stderr, exit status 2) where Go succeeds; nothing wraps silently. `Gada.Core.Bits.Shift_Left` computes Go's 64-bit result and raises only when that result does not fit `Integer`, so `0 << 40`, `x >> 40` and shifts whose 64-bit result wraps to a representable value match Go. Constant expressions are folded by the compiler from `go/types`' exact values, so an over-wide intermediate whose folded value fits (`Big >> 38` with `Big = 1 << 40`) works; one whose value does not fit is a compile-time error.
+*Why not fixed yet:* the width of `int` and the overflow semantics of every integer kind (Go wraps; Ada checks) are settled by ADR-0012 (accepted 2026-11-30: word-sized `int`, Go wrap-around; in `-mode=spark` signed overflow becomes a proof obligation); the Phase 9 numeric-types item implements it.
+*What "fixed" looks like:* `int` maps to a 64-bit type with Go's wrap-around semantics, and the conformance case `lang_overflow` matches `go run`.
+*Tracker:* `roadmap/09-language-completeness.md` "ADR + numeric types" item.
+
+### Writing to a nil map succeeds silently
+*Where:* `runtime/src/gada-core-maps.*` and the map-assignment lowering in `compiler/internal/emit`. A Go map declared without `make` (`var m map[int]int`) is nil: reads return the zero value, and `m[k] = v` panics with "assignment to entry in nil map" (exit status 2). GADA's map value is an empty container rather than a nil one, so the write succeeds and the program carries on (found by the round-3 verification, 2026-12-01; present on `main` too).
+*Why not fixed yet:* needs a distinguishable nil state for map values, which the composites item reworks anyway.
+*What "fixed" looks like:* the conformance case `lang_nil_map_write` matches `go run` (stdout, the `panic:` exit 2) and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md` composites item, sub-item "Nil maps panic on write".
+
+### `defer` inside a loop is rejected
+*Where:* `compiler/internal/emit/defer.go`. Each defer site is a static `Gada.Core.Defer.Defer_Block` in the function's declarative region, armed by its defer statement, with the arguments evaluated into captures there. That gives Go's semantics for every defer statement that executes at most once per call (conditional defers, arguments evaluated at the defer statement, locals declared mid-body), but a defer in a loop body pushes one deferred call per iteration, which a static block cannot represent. The compiler rejects it ("defer inside a loop is not supported yet") rather than run the call once at exit. Before review finding 8 (2026-11-30) such a defer, and a defer in an untaken branch, silently ran exactly once with its arguments evaluated at exit.
+*Why not fixed yet:* needs a dynamic, per-call list of deferred closures over captured environments, which is the closure representation the closures ADR (0013) settles.
+*What "fixed" looks like:* the conformance case `lang_defer_loop` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md` closures item, sub-item "`defer` inside a loop".
+
+### Ranging over a `[]string` / `[]byte` snapshots the elements
+*Where:* `compiler/internal/emit/range.go` (`emitRangeSlice`). Go's `for i, v := range s` evaluates `s` once but reads `s[i]` from the shared backing array each iteration, so a write to a later element during the loop is seen. `[]int`-style slices (`Gada.Core.Slices`) share their backing array and behave like Go; `[]string` and `[]byte` are `Ada.Containers.Vectors`, which copy by value, so the loop's snapshot does not see element writes made during the loop.
+*Why not fixed yet:* the vector-backed slices have no shared-backing representation; giving them one is the composites item's `[]string{...}` work.
+*What "fixed" looks like:* `[]string`/`[]byte` slices share backing storage like every other slice, and the range snapshot is a header copy.
+*Tracker:* `roadmap/09-language-completeness.md` "Strings and composites as data" item.
+
 ## Resolved
+
+### `_ = expr` as a statement emits an illegal Ada `_` identifier
+*Where:* `compiler/internal/emit/emit.go` — assignment-statement lowering. Blank identifiers are handled in out-call positions only (a fresh `Discard_N` local, PR #45 commit fb3cb38); a plain `_ = expr` statement still lowers the LHS through `adaIdent("_")`, which is not a legal Ada name, so the emitted program does not compile.
+*Why not fixed yet:* the PR #45 review scope was out-call positions; the statement position needs its own path (evaluate the RHS for side effects, discard the value).
+*What "fixed" looks like:* `_ = expr` lowers to a block that evaluates `expr` and discards the result; a regression test compiles and runs such a program.
+*Tracker:* none yet — file an item on the next compiler phase.
+*Resolved:* 2026-11-30, commit d4bb0da (roadmap/09-language-completeness.md "Statements" item). `_ = expr` lowers to a declare block holding `Discard_N : constant T := Expr;` (T from *types.Info), and `_ = x` of a bare identifier to `null;`. Regression tests: `TestEmitBlankAssign` (compiler/internal/emit/statements_test.go) and the conformance case `lang_blank_assign`, which now builds and matches `go run`.
 
 ### In-tree bench harness scaffolding pending
 *Resolved:* shipped 2026-05-02 alongside `Gada.Core.Memory.Total_Bytes_Allocated`. `runtime/bench/{gada_bench.{ads,adb}, memory_bench.{ads,adb}, slices_bench.{ads,adb}, maps_bench.{ads,adb}, bench_runner.adb, gada_bench_harness.gpr, run_benchmarks.sh}` in place; `runtime/PERF.md` ships with the Phase 2 baseline table; `make bench` (and `make -C runtime bench`) runs the suite. Sub-nanosecond `ns/op` formatting (`Long_Float`, 2 decimals when < 10) added so address-overlay-fast ops don't truncate.

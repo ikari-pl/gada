@@ -122,6 +122,7 @@ func TestCorpus(t *testing.T) {
 				t.Fatalf("emit: %v", err)
 			}
 			got := buf.Bytes()
+			checkHiddenNames(t, name, string(got))
 
 			adbPath := filepath.Join("testdata", name+".golden.adb")
 			if *updateGolden {
@@ -319,13 +320,14 @@ func TestErrorCases(t *testing.T) {
 			wantErr: "unknown literal kind",
 		},
 		{
-			name: ":= after non-define",
+			name: ":= in a non-trivial for post",
 			pkg: wrapMain(funcMain(
-				&ir.Assign{Define: false,
-					LHS: []ir.Expr{idn("x")}, RHS: []ir.Expr{litInt("0")}},
-				&ir.Assign{Define: true,
-					LHS: []ir.Expr{idn("y")}, RHS: []ir.Expr{litInt("1")}})),
-			wantErr: ":= outside head of function body",
+				&ir.For{
+					Init: &ir.Assign{Define: true, LHS: []ir.Expr{idn("i")}, RHS: []ir.Expr{litInt("0")}},
+					Cond: &ir.BinOp{Op: "<", X: idn("i"), Y: litInt("3")},
+					Post: &ir.Assign{Define: true, LHS: []ir.Expr{idn("j")}, RHS: []ir.Expr{litInt("1")}},
+				})),
+			wantErr: "only trivial integer for-loops",
 		},
 		{
 			name: "multi-value plain assign",
@@ -339,7 +341,7 @@ func TestErrorCases(t *testing.T) {
 			name: "multi-value return",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{litInt("1"), litInt("2")}})),
-			wantErr: "multi-value return",
+			wantErr: "2 operands in a single-result function",
 		},
 		{
 			name: "multi-value return on function signature",
@@ -348,15 +350,15 @@ func TestErrorCases(t *testing.T) {
 				Results: []*ir.Param{{Type: &ir.IntType{}}, {Type: &ir.IntType{}}},
 				Body:    []ir.Stmt{&ir.Return{Results: []ir.Expr{litInt("1")}}},
 			}),
-			wantErr: "multi-value return on two",
+			wantErr: "return in two: one operand for 2 results",
 		},
 		{
 			name: "unsupported binary op",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{
-					&ir.BinOp{Op: "<<", X: idn("x"), Y: idn("y")},
+					&ir.BinOp{Op: "@", X: idn("x"), Y: idn("y")},
 				}})),
-			wantErr: `unsupported binary op "<<"`,
+			wantErr: `unsupported binary op "@"`,
 		},
 		{
 			name: "unsupported unary op",
@@ -644,7 +646,7 @@ func TestBinaryOpTranslation(t *testing.T) {
 		{"<", "A < B"}, {">", "A > B"}, {"<=", "A <= B"}, {">=", "A >= B"},
 		{"==", "A = B"}, {"!=", "A /= B"},
 		{"&&", "A and B"}, {"||", "A or B"},
-		{"%", "A mod B"},
+		{"%", "A rem B"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -791,12 +793,10 @@ func TestSliceElementAssignment(t *testing.T) {
 	}
 }
 
-// TestRangeAssignFormRejected pins the Phase 2 emit guard that
-// rejects `for k, v = range m` (Tok=ASSIGN). Define=false would
-// otherwise silently emit an inner `K : T := …` shadow that
-// diverges from Go's "write back to outer k/v each iteration"
-// semantics. Phase 4 widens this to honour the assignment form.
-func TestRangeAssignFormRejected(t *testing.T) {
+// TestRangeAssignForm pins `for k, v = range m` (Tok=ASSIGN): each
+// iteration writes the existing k/v (Go keeps their last values after
+// the loop) instead of declaring an inner shadow.
+func TestRangeAssignForm(t *testing.T) {
 	t.Parallel()
 	pkg := wrapPkg(&ir.Function{
 		Name: "f",
@@ -810,12 +810,20 @@ func TestRangeAssignFormRejected(t *testing.T) {
 		}},
 	})
 	var buf bytes.Buffer
-	err := Package(pkg, &buf)
-	if err == nil {
-		t.Fatalf("expected error, got success:\n%s", buf.String())
+	if err := Package(pkg, &buf); err != nil {
+		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "range with `=`") {
-		t.Fatalf("wrong error: %v", err)
+	out := buf.String()
+	for _, want := range []string{
+		"K := Maps_Of_Integer_To_Integer.Key (M, Gada_Cursor_1);",
+		"V := Maps_Of_Integer_To_Integer.Value (M, Gada_Cursor_1);",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "declare\n            K") {
+		t.Fatalf("`=` form must assign, not declare:\n%s", out)
 	}
 }
 
@@ -1078,7 +1086,7 @@ func TestChanRecvUnsupportedShapes(t *testing.T) {
 // block per distinct element type the select references. Sub-item
 // (d) replaced the original `null;` body placeholder with the real
 // Case_Array build + Select_One call, so the assertions also check
-// for the Sel_Cases_1 declaration as a proxy for the body lowering
+// for the Gada_Sel_Cases_1 declaration as a proxy for the body lowering
 // having fired — the full body shape lives in select_basic.golden.adb.
 func TestSelectorInstantiationsPrelude(t *testing.T) {
 	t.Parallel()
@@ -1110,7 +1118,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 			"(Element_Type    => Integer,",
 			"Default_Element => 0,",
 			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Gada_Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -1159,7 +1167,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 			"(Element_Type    => Integer,",
 			"Default_Element => 0,",
 			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Gada_Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -2250,7 +2258,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 		{
 			name: "range over unknown ident",
@@ -2264,7 +2272,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 	}
 	for _, tc := range cases {
@@ -2623,8 +2631,8 @@ func TestDeferAndPanicCombined(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Defer_Closure_1") {
-		t.Fatalf("expected Defer_Closure_1, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Defer_Closure_1") {
+		t.Fatalf("expected Gada_Defer_Closure_1, got:\n%s", out)
 	}
 	if !strings.Contains(out, "Panic_Of_Integer.Do_Panic (99);") {
 		t.Fatalf("expected Do_Panic (99), got:\n%s", out)
@@ -2648,9 +2656,8 @@ func TestDeferInNestedBlocks(t *testing.T) {
 				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("a")}}},
 				Else: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("b")}}},
 			},
-			&ir.For{
-				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}},
-			},
+			&ir.SelectStmt{Cases: []*ir.SelectCase{{Kind: ir.SelectCaseDefault,
+				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
 		},
 	})
 	var buf bytes.Buffer
@@ -2658,9 +2665,30 @@ func TestDeferInNestedBlocks(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Defer_Closure_1", "Defer_Closure_2", "Defer_Closure_3"} {
+	for _, want := range []string{"Gada_Defer_Closure_1", "Gada_Defer_Closure_2", "Gada_Defer_Closure_3",
+		"if Gada_Defer_Armed_1 then", "Gada_Defer_Armed_3 := True;"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %s, got:\n%s", want, out)
+		}
+	}
+}
+
+// TestDeferInLoopRejected: a defer that runs once per iteration needs a
+// dynamic list of deferred calls (closures item); it is rejected rather
+// than run once at exit.
+func TestDeferInLoopRejected(t *testing.T) {
+	t.Parallel()
+	for _, loop := range []ir.Stmt{
+		&ir.For{Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}},
+		&ir.RangeStmt{KeyName: "_", X: idn("s"), XType: &ir.SliceType{Elem: &ir.IntType{}},
+			Body: []ir.Stmt{&ir.If{Cond: &ir.Lit{Kind: ir.LitBool, Value: "true"},
+				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
+	} {
+		pkg := wrapPkg(&ir.Function{Name: "f", Body: []ir.Stmt{loop}})
+		var buf bytes.Buffer
+		err := Package(pkg, &buf)
+		if err == nil || !strings.Contains(err.Error(), "defer inside a loop is not supported yet") {
+			t.Fatalf("got %v", err)
 		}
 	}
 }
@@ -2907,7 +2935,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	t.Parallel()
 	e := newEmitter("p", &ir.File{})
 
-	// Unnamed parameter -> Arg_1.
+	// Unnamed parameter -> Gada_Arg_1.
 	spec, err := e.interfaceMethodSpec("Writer", &ir.MethodSig{
 		Name:   "Write",
 		Params: []*ir.Param{{Type: &ir.IntType{}}},
@@ -2915,7 +2943,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "procedure Write (Self : Writer; Arg_1 : Integer) is abstract;"; spec != want {
+	if want := "procedure Write (Self : Writer; Gada_Arg_1 : Integer) is abstract;"; spec != want {
 		t.Fatalf("spec = %q, want %q", spec, want)
 	}
 
@@ -3224,11 +3252,11 @@ func TestGoArgsUnnamedParam(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Anon_1 : Integer;") {
-		t.Fatalf("expected synthetic Anon_1 component for unnamed param, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Anon_1 : Integer;") {
+		t.Fatalf("expected synthetic Gada_Anon_1 component for unnamed param, got:\n%s", out)
 	}
-	if !strings.Contains(out, "G (Anon_1);") {
-		t.Fatalf("expected call G (Anon_1), got:\n%s", out)
+	if !strings.Contains(out, "G (Gada_Anon_1);") {
+		t.Fatalf("expected call G (Gada_Anon_1), got:\n%s", out)
 	}
 }
 

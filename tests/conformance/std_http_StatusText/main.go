@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"net/http")
+	"net/http"
+)
 
 func main() {
 	x := http.StatusText(404)

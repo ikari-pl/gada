@@ -30,11 +30,14 @@
 #                   its output byte-for-byte against the example's
 #                   expected_output.txt. Any divergence exits non-zero
 #                   with the diff. Used by Phase 1's exit criterion.
+#   conformance   — Go-vs-GADA differential gate over tests/conformance/
+#                   (all cases, or CASE=a,b); ratchets against
+#                   tests/conformance/KNOWN_FAILURES. See tools/conformance.sh.
 #   ci            — lint → test → coverage → coverage-gate → roadmap-check.
 #                   First failure aborts (Make's default semantics).
 #   clean         — wipe per-side build state and coverage/.
 
-.PHONY: bootstrap hooks test coverage lint coverage-gate bench example ci clean
+.PHONY: bootstrap hooks test coverage lint coverage-gate bench example conformance ci clean
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 COVERAGE_DIR := $(ROOT)/coverage
@@ -236,6 +239,17 @@ example:
 	    fi
 	@echo "make example: $(HELLO) OK"
 
+# `conformance [CASE=a,b]` — Phase 9's differential gate
+# (roadmap/09-language-completeness.md). For each case under
+# tests/conformance/ it builds+runs the program with Go and with
+# `gada build`, diffs stdout + exit code, and ratchets the result
+# against tests/conformance/KNOWN_FAILURES. tools/conformance.sh owns
+# toolchain discovery (Alire toolchains, the macOS 26+ deployment-target
+# pin, Homebrew libgc) so local runs and CI behave the same. Logs land
+# in build/conformance/<case>/.
+conformance:
+	$(ROOT)/tools/conformance.sh $(CASE)
+
 # `ci` is the gate every PR must pass. Order matters: lint first (cheap,
 # fails fast on style nits), then test (catches functional regressions),
 # then coverage + gate (catches under-tested code), then roadmap consistency
@@ -248,7 +262,7 @@ ci: lint test coverage coverage-gate
 clean:
 	$(MAKE) -C $(ROOT)/compiler clean
 	$(MAKE) -C $(ROOT)/runtime clean
-	rm -rf $(COVERAGE_DIR)
+	rm -rf $(COVERAGE_DIR) $(ROOT)/build/conformance
 	@# Remove example-produced binaries (the Go source and expected_output.txt
 	@# are checked in; the binary is gprbuild output and must regenerate).
 	@find $(ROOT)/examples -mindepth 2 -maxdepth 2 -type f -perm -u+x \

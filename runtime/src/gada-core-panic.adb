@@ -38,8 +38,10 @@
 --  for the stack itself (the array is fixed, Do_Panic does no
 --  allocation once the block exists); the one-time per-goroutine
 --  block and the report-chain prefix of a panic raised in a deferred
---  call are the only allocations. Cap of 16 nested panics is
---  unchanged and documented in ADR-0006.
+--  call are the only allocations. The pending stack starts with room
+--  for 16 nested panics and doubles when a deeper chain needs more:
+--  Go has no limit, and a fixed cap would turn the overflow into a
+--  runtime error that a deferred recover() would then silently stop.
 --
 --  ## Report chain
 --
@@ -66,11 +68,9 @@ package body Gada.Core.Panic is
 
    package UB renames Ada.Strings.Unbounded;
 
-   --  Cap chosen to comfortably exceed any sane nested-panic
-   --  depth a transpiled Go program could produce. Doubling is a
-   --  one-line change if a future workload demands it; tracked in
-   --  docs/imperfections.md.
-   Max_Pending_Panics : constant := 16;
+   --  Initial room of the pending stack: more nested panics than a
+   --  sane Go program produces, so growing (Push) is rare.
+   Initial_Pending : constant := 16;
 
    --  The separator Go prints between the panics of a chain.
    Chain_Sep : constant String :=
@@ -84,10 +84,15 @@ package body Gada.Core.Panic is
    --  Per-goroutine (or per-main-task) panic state. Heap-allocated on
    --  first use, hung off the scheduler's opaque slot, reclaimed by
    --  Finalize_State when the owning goroutine is reaped.
-   type Pending_Array is array (1 .. Max_Pending_Panics) of Pending_Entry;
+   type Pending_Array is array (Positive range <>) of Pending_Entry;
+   type Pending_Access is access Pending_Array;
+
+   procedure Free_Pending is
+     new Ada.Unchecked_Deallocation (Pending_Array, Pending_Access);
 
    type Panic_State_Type is record
-      Pending       : Pending_Array;
+      Pending       : Pending_Access :=
+        new Pending_Array (1 .. Initial_Pending);
       Pending_Count : Natural := 0;
       --  Go's direct-deferred-call rule: the Depth Arm_Recover armed
       --  the token for (0 = not armed).
@@ -115,6 +120,7 @@ package body Gada.Core.Panic is
    procedure Finalize_State (Addr : System.Address) is
       S : State_Access := State_Conv.To_Pointer (Addr);
    begin
+      Free_Pending (S.Pending);
       Free_State (S);
    end Finalize_State;
 
@@ -153,12 +159,15 @@ package body Gada.Core.Panic is
    procedure Push (Value : Payload_Type) is
       S : constant State_Access := Get_State;
    begin
-      --  Bounded — overflow is a programmer error, not a runtime
-      --  contract; raise Constraint_Error to surface it loudly.
-      if S.Pending_Count >= Max_Pending_Panics then
-         raise Constraint_Error
-           with "Gada.Core.Panic: pending-panic stack overflow"
-                & " (depth >" & Max_Pending_Panics'Image & ")";
+      --  Full: double the room. Go has no nesting limit.
+      if S.Pending_Count = S.Pending'Last then
+         declare
+            Old : Pending_Access := S.Pending;
+         begin
+            S.Pending := new Pending_Array (1 .. 2 * Old'Last);
+            S.Pending (Old'Range) := Old.all;
+            Free_Pending (Old);
+         end;
       end if;
       S.Pending_Count := @ + 1;
       S.Pending (S.Pending_Count) := (Value => Value, Prefix => <>);

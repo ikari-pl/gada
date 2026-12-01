@@ -106,7 +106,7 @@ package body Panic_Suite is
          "Nested panics surface in LIFO order");
       Register_Routine
         (T, Test_Pending_Stack_Overflow'Access,
-         "Pending-stack overflow raises Constraint_Error");
+         "The pending stack grows past its initial 16 entries");
       Register_Routine
         (T, Test_Defer_Recovers_Panic'Access,
          "Defer_Block + Recover catches in-flight panic");
@@ -214,18 +214,17 @@ package body Panic_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
-      Caught_Overflow : Boolean := False;
+      Depth_Seen : Natural := 0;
 
       --  Recursive helper that panics N times deep without
-      --  recovering, to drive Pending_Count past the cap.
-      --  Each frame pushes one panic and re-raises Panicking
-      --  upward (because the inner Do_Panic raises Panicking,
-      --  which we don't catch here — the recursive caller does).
+      --  recovering: each frame pushes one panic and its handler
+      --  goes one level deeper, so N panics are pending at the end.
       procedure Push_N (N : Natural);
 
       procedure Push_N (N : Natural) is
       begin
          if N = 0 then
+            Depth_Seen := Int_Panic.Depth;
             return;
          end if;
          begin
@@ -237,25 +236,16 @@ package body Panic_Suite is
       end Push_N;
 
    begin
-      --  Cap = 16; pushing 17 must hit the overflow guard.
-      begin
-         Push_N (17);
-      exception
-         when Constraint_Error =>
-            Caught_Overflow := True;
-      end;
-      Assert (Caught_Overflow,
-              "17th nested panic should raise Constraint_Error"
-              & " (pending-stack capped at 16)");
-      --  Drain the stack so subsequent tests start clean.
-      while Int_Panic.Is_Panicking loop
-         declare
-            Discard : constant Integer := Int_Panic.Recover;
-            pragma Unreferenced (Discard);
-         begin
-            null;
-         end;
+      --  The stack starts with room for 16 and grows (twice here):
+      --  Go has no nesting limit, and an overflow error would be a
+      --  runtime error a deferred recover() could stop.
+      Push_N (40);
+      Assert (Depth_Seen = 40, "40 nested panics are all pending");
+      --  They pop in LIFO order, the grown copies intact.
+      for I in 1 .. 40 loop
+         Assert (Int_Panic.Recover = I, "LIFO after growing");
       end loop;
+      Assert (not Int_Panic.Is_Panicking, "drained");
    end Test_Pending_Stack_Overflow;
 
    procedure Test_Defer_Recovers_Panic

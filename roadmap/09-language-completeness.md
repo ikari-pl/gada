@@ -606,6 +606,38 @@ a numbered phase.
         (report chain included) and exits 2. New case
         `lang_goroutine_panic_wg` covers the WaitGroup shape.
 
+  - [x] **The verifier's follow-up findings on panic, recover and runtime errors**
+        *Files:* `runtime/src/gada-core-{panic,process,slices,ints,io}.*`, `runtime/src/gada-async-{scheduler,channels*}.*`, `runtime/src/gada-std-{any_values,errors}.*`, `compiler/internal/emit/{emit,anyval,defer}.go`, cases `lang_panic_nested_deep`, `lang_goroutine_runtime_error`, `lang_panic_after_return`, `lang_recover_method_helper`, `lang_recover_error_assert`, `lang_panic_nil_interface`, `lang_slice_bounds`, `lang_main_head_panic`, `lang_main_head_recover`, `lang_goroutine_panic_wake`, `lang_goroutine_runtime_error_wake`, `lang_select_forever`, `lang_stack_overflow`, `lang_chan_closed_panic`, `lang_println_eval_order`
+        *Verify:* `make conformance CASE=lang_panic_nested_deep,lang_goroutine_runtime_error,lang_panic_after_return,lang_recover_method_helper,lang_recover_error_assert,lang_panic_nil_interface,lang_slice_bounds,lang_main_head_panic,lang_main_head_recover,lang_goroutine_panic_wake,lang_goroutine_runtime_error_wake,lang_select_forever,lang_stack_overflow,lang_chan_closed_panic,lang_println_eval_order`
+        *Done when:* every finding of the 2026-12-01 verifier rounds on
+        this branch that is a divergence from `go run` is fixed with a
+        regression test, each silent one first.
+        *Done (2026-12-01):* more than 16 nested panics (the pending
+        stack grows; the overflow used to be a runtime error a deferred
+        recover() stopped, returning nil); a goroutine runtime error
+        that crossed no frame with deferred calls (Goroutine_Exit took
+        it for a recovered panic, exit 0); `return v` with a single
+        named result followed by a recovered panic in a deferred call
+        (returned the zero value); a helper of a method that shares a
+        recovering method's name recovered through a deferred interface
+        call; `r.(error)` without an errors import (missing with
+        clause); `panic(e)` of a nil error or `any` (recover() saw nil);
+        reslicing past the capacity (a view past the backing array) and
+        Go's text for slice-bounds, negative-index and negative-shift
+        errors; a panic in one of main's leading `:=` initialisers
+        (escaped main's handler, exit 1); a panicking goroutine whose
+        deferred call woke main (main exited 0 first; Exit_Main now
+        waits as Go's runtime.main does); `select {}` (raised at once;
+        now blocks); a stack overflow ran deferred calls (now Go's
+        fatal error); closed-channel panics (unrecoverable, internal
+        text); `fmt.Println` printed operands before a later one
+        panicked; a nested deferred call dropped the `[recovered]`
+        line of the report chain; `err.Error()` and `fmt.Println(err)`
+        (now build: `std_errors_New`, `lang_multi_ret_err`,
+        `std_idiom_net_dial` pass). Left open, loud and recorded:
+        `fmt.Sprintf` and the rest of `fmt` outside `Println` (the
+        `fmt` item above; `docs/imperfections.md`).
+
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
       *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`

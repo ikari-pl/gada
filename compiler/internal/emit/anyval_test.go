@@ -626,14 +626,14 @@ func main() { div(1, 0) }`)
 	// show's operands cannot raise (recover() is an `any`).
 	wantInOrder(t, out, "procedure Show is", `Print ("rec:");`,
 		"Print (Gada.Std.Any_Values.Image (Panic_Of_Any.Recover (Gada_Recover_Token)));")
-	any := mustGoToAda(t, `package main
+	anyOut := mustGoToAda(t, `package main
 import "fmt"
 func f() int { return 1 }
 func main() {
 	r := recover()
 	fmt.Println(r, f())
 }`)
-	wantInOrder(t, any,
+	wantInOrder(t, anyOut,
 		"Gada_Arg_1 : constant String := Gada.Std.Any_Values.Image (R);",
 		"Gada_Arg_2 : constant String := Gada.Core.IO.Image (F);")
 }

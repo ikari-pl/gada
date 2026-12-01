@@ -212,7 +212,8 @@ func (tr *translator) goTypesToIR(t types.Type) []ir.Type {
 }
 
 func (tr *translator) goOneToIR(t types.Type) ir.Type {
-	switch t := t.(type) {
+	// An alias is the type it denotes (`type U = uint64`).
+	switch t := types.Unalias(t).(type) {
 	case *types.Basic:
 		switch t.Kind() {
 		case types.Int:

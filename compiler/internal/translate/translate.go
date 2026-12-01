@@ -102,6 +102,9 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 					if err != nil {
 						return nil, err
 					}
+					if td == nil {
+						continue // an alias: no type of its own
+					}
 					irFile.Decls = append(irFile.Decls, td)
 				}
 			}
@@ -312,6 +315,16 @@ func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
 			if unsupportedBuiltinType[t.Name] {
 				return nil, fmt.Errorf("translate: unsupported type %q", t.Name)
 			}
+			// An alias (`type U = uint64`) denotes the very type it
+			// names: lower its target, not the alias name.
+			if tr.info != nil {
+				if tn, ok := tr.info.Uses[t].(*types.TypeName); ok && tn.IsAlias() {
+					if it := tr.goOneToIR(tn.Type()); it != nil {
+						return it, nil
+					}
+					return nil, fmt.Errorf("translate: alias %s: unsupported target type %s", t.Name, types.Unalias(tn.Type()))
+				}
+			}
 			return &ir.NamedType{Name: t.Name}, nil
 		}
 	case *ast.SelectorExpr:
@@ -443,6 +456,15 @@ func (tr *translator) transStructType(t *ast.StructType) (ir.Type, error) {
 // work; an unsupported underlying (interface, func, …) rejects there
 // with a clear "unsupported type" error rather than dropping silently.
 func (tr *translator) transTypeDecl(spec *ast.TypeSpec) (*ir.TypeDecl, error) {
+	if spec.Assign.IsValid() {
+		// An alias declares no new type: every use of the alias
+		// lowers to its target (transType, goOneToIR), so nothing is
+		// emitted for the declaration. Its target must still lower.
+		if _, err := tr.transType(spec.Type); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	underlying, err := tr.transType(spec.Type)
 	if err != nil {
 		return nil, err

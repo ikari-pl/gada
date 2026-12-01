@@ -297,6 +297,12 @@ package Gada.Async.Scheduler is
       with function Try return Boolean;
    procedure Main_Block;
 
+   --  Go's `select {}`: block forever. A goroutine parks and is never
+   --  woken; main waits in Main_Block on an operation that never
+   --  completes, so once nothing else can make progress it ends in
+   --  Go's deadlock report, and while other goroutines run they do.
+   procedure Block_Forever;
+
    --  True between Init and Shutdown.
    function Is_Running return Boolean;
 

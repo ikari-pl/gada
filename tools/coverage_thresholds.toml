@@ -112,6 +112,17 @@ file = "runtime/src/gada-async-scheduler.adb"
 lines = [768, 769, 770]
 reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 
+# Block_Forever's goroutine arm (Go's `select {}` in a goroutine): the
+# goroutine parks and nothing ever unparks it, so it is never reaped
+# and Scheduler.Shutdown would wait for it forever: no AUnit test can
+# run it and still finish. Its main-task arm is covered by
+# deadlock_suite. Rationale:
+# runtime/COVERAGE.md (gada-async-scheduler).
+[[exclude]]
+file = "runtime/src/gada-async-scheduler.adb"
+lines = [973, 974, 975, 976]
+reason = "Block_Forever goroutine arm never returns — see runtime/COVERAGE.md"
+
 # Park_Sender's race-recheck arm: between the caller's
 # Try_Buffered_Send (which already returned Was_Closed = False) and
 # Park_Sender's own Closed_F test, a concurrent third party would have

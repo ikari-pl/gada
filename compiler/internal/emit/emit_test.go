@@ -1173,21 +1173,28 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 func TestSelectStmtEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	// 1. Empty select. Go's `select {}` is the deadlock-forever
-	//    shape; emit lowers to Program_Error so the source intent
-	//    is preserved.
+	// 1. Empty select. Go's `select {}` blocks forever while other
+	//    goroutines run (regression: it used to raise at once, so a
+	//    server kept alive by select{} stopped immediately); main opts
+	//    in to deadlock detection so it can end in Go's report.
 	t.Run("empty select", func(t *testing.T) {
 		t.Parallel()
-		pkg := wrapPkg(&ir.Function{
-			Name: "f",
-			Body: []ir.Stmt{&ir.SelectStmt{Cases: nil}},
-		})
+		pkg := &ir.Package{Name: "main", Files: []*ir.File{{Name: "x.go", Decls: []ir.Decl{
+			funcMain(&ir.SelectStmt{Cases: nil}),
+		}}}}
 		var buf bytes.Buffer
 		if err := Package(pkg, &buf); err != nil {
 			t.Fatalf("emit: %v", err)
 		}
-		if !strings.Contains(buf.String(), "raise Program_Error with \"select with no cases") {
-			t.Fatalf("missing empty-select Program_Error in output:\n%s", buf.String())
+		out := buf.String()
+		for _, want := range []string{
+			"with Gada.Async.Scheduler;",
+			"Gada.Async.Scheduler.Set_Deadlock_Detection (True);",
+			"Gada.Async.Scheduler.Block_Forever;",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q in output:\n%s", want, out)
+			}
 		}
 	})
 

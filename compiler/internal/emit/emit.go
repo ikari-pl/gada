@@ -150,6 +150,7 @@ type emitter struct {
 	curPanicFrame       bool            // the subprogram being emitted follows the panic frame protocol (anyval.go)
 	recoverFuncs        map[string]bool // file functions that call recover() directly
 	recoverMethods      map[string]bool // file method names whose body calls recover() directly
+	emptySelect         bool            // a `select {}` (Scheduler.Block_Forever) is seen: main opts in to deadlock detection
 	needsAsyncScheduler bool            // any GoStmt seen → emit `with Gada.Async.Scheduler;` and the per-subprogram closure-and-Unused_G scaffolding
 	needsGoArgs         bool            // any `go f(args)` with a non-empty arg list → emit `with Ada.Unchecked_Conversion;` / `with Ada.Unchecked_Deallocation;` / `with System;` for the per-spawn Go_Closure_<n> record + Allocate_Closure_<n> + Go_Worker_<n> scaffolding
 	needsReflect        bool            // any `type` declaration → emit `with Gada.Reflect.Types; with Gada.Reflect.Registry;` and the module-init Register_Type sequence (Phase 4 item 2c)
@@ -874,6 +875,9 @@ func (e *emitter) walkStmt(s ir.Stmt) {
 		e.walkExpr(s.Chan)
 		e.walkExpr(s.Value)
 	case *ir.SelectStmt:
+		if len(s.Cases) == 0 {
+			e.emptySelect = true
+		}
 		// Each non-Default case carries a chan operand (an Ident)
 		// whose element type drives the Selectors_Of_<T>
 		// instantiation. Resolve via chanIdentTypes (populated by
@@ -1070,7 +1074,7 @@ func (e *emitter) collectWiths() []string {
 	if e.pkgName == "main" && e.needsMainHandler() {
 		add("with Gada.Core.Process;")
 	}
-	if e.needsAsyncScheduler || e.needsDeadlockDetection() {
+	if e.needsAsyncScheduler || e.emptySelect || e.needsDeadlockDetection() {
 		add("with Gada.Async.Scheduler;")
 	}
 	if e.needsReflect {
@@ -2026,7 +2030,7 @@ func (e *emitter) needsDeadlockDetection() bool {
 	}
 	_, usesTime := e.stdlibImports["time"]
 	_, usesSync := e.stdlibImports["sync"]
-	return e.needsAsyncScheduler || len(e.chanElemOrder) > 0 ||
+	return e.needsAsyncScheduler || e.emptySelect || len(e.chanElemOrder) > 0 ||
 		len(e.selectorElemOrder) > 0 || usesTime || usesSync
 }
 
@@ -6243,11 +6247,10 @@ func (e *emitter) emitSelectStmt(s *ir.SelectStmt) {
 	e.openSwitch()
 	defer e.closeLoop()
 	if len(s.Cases) == 0 {
-		// Empty `select {}` is Go's deadlock-forever shape.
-		// Translate may produce this from `select {}`; the runtime
-		// raises Selector_Error on empty Case_Array. Lower
-		// explicitly so the source-level intent is preserved.
-		e.println("raise Program_Error with \"select with no cases (deadlock-forever)\";")
+		// Empty `select {}` blocks forever: other goroutines keep
+		// running, and main ends in Go's deadlock report once nothing
+		// can make progress (it opts in to detection; emptySelect).
+		e.println("Gada.Async.Scheduler.Block_Forever;")
 		return
 	}
 

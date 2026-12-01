@@ -165,6 +165,24 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
+#### `Block_Forever` — goroutine arm  *(lines 973–976)*
+
+```ada
+loop
+   Park;  --  nothing ever unparks it      --  lines 973–975
+end loop;
+end Block_Forever;                        --  line 976
+```
+
+Go's `select {}` in a goroutine blocks it forever. The goroutine
+parks and nothing unparks it, so it is never reaped, and
+`Scheduler.Shutdown` (which every scheduler test ends with) would
+wait for it forever: no AUnit test can run this arm and still finish.
+The main-task arm (`Main_Block` on an operation that never completes,
+ending in the deadlock report) is covered by `deadlock_suite`
+(`Test_Block_Forever`). Line 976 is listed because Linux lcov may flag
+the block end after an infinite loop.
+
 ---
 
 ### `runtime/src/gada-async-channels-bounded.adb`

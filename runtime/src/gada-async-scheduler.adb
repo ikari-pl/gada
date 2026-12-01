@@ -962,4 +962,17 @@ package body Gada.Async.Scheduler is
       end loop;
    end Main_Block;
 
+   procedure Block_Forever is
+      function Never return Boolean is (False);
+      procedure Wait is new Main_Block (Never);
+   begin
+      if Current_Goroutine = null then
+         Wait;  --  returns only under a test exit handler
+         return;
+      end if;
+      loop
+         Park;  --  nothing ever unparks it
+      end loop;
+   end Block_Forever;
+
 end Gada.Async.Scheduler;

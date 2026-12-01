@@ -2041,11 +2041,12 @@ func (e *emitter) emitMainUnits(withs []string) {
 		emitGroup(len(e.chanElemOrder) > 0, &sep, e.emitChannelInstantiations)
 		emitGroup(len(e.selectorElemOrder) > 0, &sep, e.emitSelectorInstantiations)
 		emitGroup(e.needsCorePanic, &sep, e.emitPanicInstantiation)
-		// Package-level vars live in the spec: visible to the bodies
-		// and to Main.
-		emitGroup(len(e.globals) > 0, &sep, e.emitGlobalVars)
 		// Plain functions get a spec here; overriding methods already
 		// have their overriding specs in the type declarations above.
+		// The specs precede the package vars: a var's declaration
+		// freezes its type, and a function returning a tagged type is
+		// one of its primitives, which Ada requires to be declared
+		// before the type is frozen ("declared too late").
 		for _, fn := range l.others {
 			if fn.Receiver != nil {
 				continue
@@ -2053,13 +2054,16 @@ func (e *emitter) emitMainUnits(withs []string) {
 			if sep {
 				e.println("")
 			}
-			header, _, ok := e.subpHeader(fn)
+			spec, ok := e.subpSpec(fn)
 			if !ok {
 				return
 			}
-			e.println(strings.TrimSuffix(header, " is") + ";")
+			e.println(spec)
 			sep = true
 		}
+		// Package-level vars live in the spec: visible to the bodies
+		// and to Main.
+		emitGroup(len(e.globals) > 0, &sep, e.emitGlobalVars)
 		e.indent--
 		e.println("")
 		e.println("end " + typesPkg + ";")
@@ -2211,6 +2215,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.println("")
 	}
 	if nestedTypes {
+		e.emitForwardSpecs(others)
 		for i, fn := range others {
 			if i > 0 {
 				e.println("")
@@ -2493,6 +2498,7 @@ func (e *emitter) emitPackageBody() {
 		e.emitGlobalVars()
 		e.println("")
 	}
+	e.emitForwardSpecs(fns)
 	for i, fn := range fns {
 		if i > 0 {
 			e.println("")
@@ -3850,6 +3856,45 @@ func (e *emitter) subpHeader(fn *ir.Function) (string, string, bool) {
 		return "", name, false
 	}
 	return "function " + name + params + " return " + rt + " is", name, true
+}
+
+// subpSpec renders fn's subprogram declaration (its header closed by
+// `;` instead of opening a body with ` is`).
+func (e *emitter) subpSpec(fn *ir.Function) (string, bool) {
+	header, _, ok := e.subpHeader(fn)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSuffix(header, " is") + ";", true
+}
+
+// emitForwardSpecs declares every plain function of fns ahead of the
+// bodies, so a body may call a function whose body comes later. Go's
+// package-level functions have no declaration order (`g` may call `h`
+// declared below it, and the two may be mutually recursive), but Ada
+// resolves a name only against what is declared before it. With fewer
+// than two plain functions no body can reach a later one (main's own
+// body and the package initialisers come after them all), so the
+// specs are left out. Methods are skipped: an overriding method's spec
+// is already part of its type's declaration.
+func (e *emitter) emitForwardSpecs(fns []*ir.Function) {
+	var plain []*ir.Function
+	for _, fn := range fns {
+		if fn.Receiver == nil {
+			plain = append(plain, fn)
+		}
+	}
+	if len(plain) < 2 {
+		return
+	}
+	for _, fn := range plain {
+		spec, ok := e.subpSpec(fn)
+		if !ok {
+			return
+		}
+		e.println(spec)
+	}
+	e.println("")
 }
 
 // splitDecls peels the leading run of `Assign{Define:true}` off the

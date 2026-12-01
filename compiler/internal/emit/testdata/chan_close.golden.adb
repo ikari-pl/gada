@@ -8,6 +8,10 @@ package body P is
    package Channels_Of_String is new Gada.Async.Channels.Bounded (Element_Type
          => String);
 
+   procedure Produce (C : Channels_Of_Int.Channel);
+   procedure Drain (C : Channels_Of_Int.Channel);
+   procedure CloseString (C : Channels_Of_String.Channel);
+
    procedure Produce (C : Channels_Of_Int.Channel) is
    begin
       Channels_Of_Int.Send (C, 1);

@@ -8,6 +8,9 @@ package body P is
    package Channels_Of_String is new Gada.Async.Channels.Bounded (Element_Type
          => String);
 
+   procedure RecvCommaOk (C : Channels_Of_Int.Channel);
+   procedure RecvCommaOkString (C : Channels_Of_String.Channel);
+
    procedure RecvCommaOk (C : Channels_Of_Int.Channel) is
       V : Gada.Core.Ints.Int;
       Ok : Boolean;

@@ -8,6 +8,10 @@ package body P is
    package Channels_Of_String is new Gada.Async.Channels.Bounded (Element_Type
          => String);
 
+   procedure ConsumeInt (C : Channels_Of_Int.Channel);
+   procedure ConsumeString (C : Channels_Of_String.Channel);
+   procedure MakeBuffered;
+
    procedure ConsumeInt (C : Channels_Of_Int.Channel) is
    begin
       null;

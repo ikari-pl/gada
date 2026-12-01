@@ -4,6 +4,9 @@ with Gada.Core.Process;
 
 procedure Main is
 
+   procedure Say;
+   function Greet (Prefix : String) return String;
+
    procedure Say is
    begin
       Print ("hi");

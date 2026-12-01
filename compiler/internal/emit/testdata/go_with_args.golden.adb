@@ -11,6 +11,10 @@ package body P is
          Gada.Core.Ints.Int);
 
    procedure Relay (Ping : Channels_Of_Int.Channel; Pong :
+         Channels_Of_Int.Channel);
+   procedure Start;
+
+   procedure Relay (Ping : Channels_Of_Int.Channel; Pong :
          Channels_Of_Int.Channel) is
       V : Gada.Core.Ints.Int;
    begin

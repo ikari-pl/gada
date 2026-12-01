@@ -8,6 +8,9 @@ package body P is
    package Channels_Of_String is new Gada.Async.Channels.Bounded (Element_Type
          => String);
 
+   procedure SendInts (C : Channels_Of_Int.Channel);
+   procedure SendStrings (C : Channels_Of_String.Channel);
+
    procedure SendInts (C : Channels_Of_Int.Channel) is
       X : Gada.Core.Ints.Int := 42;
    begin

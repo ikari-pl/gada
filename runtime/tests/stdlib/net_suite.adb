@@ -245,7 +245,7 @@ package body Net_Suite is
          --  Accept_K holds L's protected lock while blocked in accept(2),
          --  so an L.all.Addr evaluated after the Spawn waits for that
          --  lock while the accept waits for this Dial: a deadlock the
-         --  full suite hit about once in 300 runs (the acceptor won the
+         --  full suite hit twice in 1020 runs (the acceptor won the
          --  race to the lock). See the "A blocked Accept_K holds the
          --  listener's lock" entry in docs/imperfections.md.
          Addr : constant String := L.all.Addr;

@@ -11,6 +11,13 @@ package body Any_Values_Suite is
 
    use type Gada.Std.Errors.Error_Access;
 
+   --  An error whose Error() method panics: Image must let that
+   --  propagate (Go's %v of such a value panics too).
+   type Failing_Error is new Gada.Std.Errors.Error with null record;
+   overriding function Message (E : Failing_Error) return String;
+   overriding function Message (E : Failing_Error) return String is
+     (raise Program_Error with "any_values_suite: Error() fails");
+
    overriding function Name
      (T : Any_Values_Test) return AUnit.Message_String is
      (AUnit.Format ("Gada.Std.Any_Values suite"));
@@ -96,6 +103,15 @@ package body Any_Values_Suite is
       Assert (Image (To_Any ("boom")) = "boom", "string as is");
       Assert (Image (To_Any (Gada.Std.Errors.New_K ("bad"))) = "bad",
               "error's text");
+      declare
+         Bad : constant Gada.Std.Errors.Error_Access := new Failing_Error;
+      begin
+         Assert (Image (To_Any (Bad)) = "", "must raise");
+         Assert (False, "Image of a failing error must propagate");
+      exception
+         when Program_Error =>
+            null;
+      end;
    end Test_Image;
 
    procedure Test_Errors (T : in out AUnit.Test_Cases.Test_Case'Class) is

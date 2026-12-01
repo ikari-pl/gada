@@ -18,9 +18,15 @@ package body Panic_Suite is
    --  panic-value type.
    --  Image without Ada's leading blank, as Go prints a panic value.
    function Int_Image (V : Integer) return String;
+   --  A panic value whose image fails (as a Go value whose String()
+   --  or Error() method panics), to test that the report propagates it.
+   Unprintable : constant Integer := Integer'First;
    function Int_Image (V : Integer) return String is
       S : constant String := V'Image;
    begin
+      if V = Unprintable then
+         raise Constraint_Error with "panic_suite: unprintable value";
+      end if;
       return (if S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
    end Int_Image;
 
@@ -433,6 +439,47 @@ package body Panic_Suite is
             Int_Panic.Deferred_Raise (E, 0, Panicked);
       end;
       Assert (Panicked and then Int_Panic.Depth = 1, "captured");
+      Drain;
+      --  Two older panics of the frame are aborted by a third, raised
+      --  in its deferred call: all three join the report chain.
+      Panicked := False;
+      begin
+         Int_Panic.Do_Panic (1);
+      exception
+         when Int_Panic.Panicking =>
+            begin
+               Int_Panic.Do_Panic (2);
+            exception
+               when Int_Panic.Panicking =>
+                  begin
+                     Int_Panic.Do_Panic (3);
+                  exception
+                     when E : Int_Panic.Panicking =>
+                        Int_Panic.Deferred_Raise (E, 0, Panicked);
+                  end;
+            end;
+      end;
+      Assert (Panicked and then Int_Panic.Depth = 1, "one panic left");
+      Assert (Int_Panic.Message = "1" & Sep & "2" & Sep & "3",
+              "three-panic chain, got " & Int_Panic.Message);
+      Drain;
+      --  A value whose image fails: Do_Panic still records it (its
+      --  image is only the occurrence's message), and Message, which
+      --  renders the report, propagates the failure.
+      begin
+         Int_Panic.Do_Panic (Unprintable);
+      exception
+         when Constraint_Error =>
+            null;
+      end;
+      Assert (Int_Panic.Depth = 1, "the unprintable panic is pending");
+      begin
+         Assert (Int_Panic.Message = "", "must raise");
+         Assert (False, "Message must propagate the image's failure");
+      exception
+         when Constraint_Error =>
+            null;
+      end;
       Drain;
    end Test_Deferred_Raise;
 

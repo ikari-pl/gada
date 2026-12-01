@@ -237,12 +237,22 @@ a numbered phase.
         round-trip formatting, and `int(f)` / `float64(i)` follow the
         recorded decision.
 
-  - [ ] **Stdlib cases unlocked by unsigned kinds**
+  - [x] **Stdlib cases unlocked by unsigned kinds**
         *Files:* `compiler/internal/translate/stdlib.go`, `tests/conformance/KNOWN_FAILURES`
         *Verify:* `make conformance CASE=std_crc32_var,std_crc32_IEEE,std_adler32_Checksum,std_strconv_ParseInt`
         *Done when:* every `KNOWN_FAILURES` entry whose only blocker
         was an unsupported integer kind passes or is re-tagged with its
         next blocker.
+        *Done (2026-12-01):* no `lang:numeric` line is left.
+        `std_crc32_var`, `std_crc32_IEEE`, `std_adler32_Checksum` and
+        `std_crc64_Checksum` pass (a port's integer result is
+        value-converted to its `Gada.Core.Ints` kind);
+        `std_strconv_ParseInt` / `std_idiom_strconv_basic` are now
+        `std:strconv` (ParseInt/ParseBool missing),
+        `std_bufio_NewReader` and `std_idiom_hash_crc_fnv`
+        `lang:methods`. Passing a sized kind *into* a port that takes
+        an `Interfaces` type (`crc32.Update(crc, …)`) still needs a
+        boundary conversion; no case exercises it yet.
 
 - [ ] **`range` over slices, arrays, strings, integers, channels**
       *Files:* `compiler/internal/emit/emit.go`, cases `lang_range_slice`, `lang_range_string`, `lang_range_int`, `lang_range_chan`

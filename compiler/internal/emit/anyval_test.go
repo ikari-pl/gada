@@ -637,3 +637,40 @@ func main() {
 		"Gada_Arg_1 : constant String := Gada.Std.Any_Values.Image (R);",
 		"Gada_Arg_2 : constant String := Gada.Core.IO.Image (F);")
 }
+
+// err.Error() on a Go error value calls the dispatching Message
+// primitive, and fmt.Println prints an error through
+// Gada.Std.Errors.Image ("<nil>" or its text), in both Println forms
+// (regression: GNAT's 'no selector "Error"' and no Print overload for
+// an error; conformance std_errors_New, lang_multi_ret_err).
+func TestErrorMethodAndPrint(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"errors"
+	"fmt"
+)
+var ErrX = errors.New("x")
+func get() error { return ErrX }
+func main() {
+	e := errors.New("boom")
+	fmt.Println(e.Error(), e)
+	fmt.Println(ErrX, get())
+}`)
+	wantInOrder(t, out,
+		"Print (Gada.Std.Errors.Message (E.all));",
+		"Print (Gada.Std.Errors.Image (E));",
+		// Get can raise: the operands render first.
+		"Gada_Arg_1 : constant String := Gada.Std.Errors.Image (ErrX);",
+		"Gada_Arg_2 : constant String := Gada.Std.Errors.Image (Get);")
+	plain := mustGoToAda(t, `package main
+import (
+	"errors"
+	"fmt"
+)
+func main() {
+	e := errors.New("boom")
+	fmt.Println(e)
+}`)
+	wantInOrder(t, plain, "Print (Gada.Std.Errors.Image (E));")
+}

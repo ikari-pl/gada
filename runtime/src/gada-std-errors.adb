@@ -23,6 +23,9 @@ package body Gada.Std.Errors is
    function Message (E : Error) return String is
      (To_String (E.Message));
 
+   function Image (E : Error_Access) return String is
+     (if E = null then "<nil>" else Message (E.all));
+
    --  Default Unwrap: the stored Cause. Primitive of Error, so derived
    --  types (e.g. strconv's Num_Error) may override it — Go's
    --  `Unwrap() error` method hook.

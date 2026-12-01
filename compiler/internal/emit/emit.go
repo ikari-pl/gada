@@ -5466,11 +5466,36 @@ func (e *emitter) emitFmtPrintln(c *ir.Call) {
 			e.println("Print (" + anyPkg + ".Image (" + e.emitExpr(a) + "));")
 			continue
 		}
+		if e.isErrorExpr(a) {
+			// So does an error: "<nil>" or its Error() text.
+			e.println("Print (Gada.Std.Errors.Image (" + e.emitExpr(a) + "));")
+			continue
+		}
 		// Print is overloaded per integer kind: an untyped integer
 		// constant is Go's default int, qualified so it resolves.
 		e.println("Print (" + e.typedOperand(a, nil) + ");")
 	}
 	e.println("New_Line;")
+}
+
+// isErrorExpr reports whether x is a Go error value: a local or package
+// var of type error, or a call returning one.
+func (e *emitter) isErrorExpr(x ir.Expr) bool {
+	switch x := x.(type) {
+	case *ir.Ident:
+		t, ok := e.localTypes[x.Name]
+		if !ok {
+			t = e.globalTypes[x.Name]
+		}
+		_, isErr := t.(*ir.ErrorType)
+		return isErr
+	case *ir.Call:
+		if len(x.ResultTypes) == 1 {
+			_, isErr := x.ResultTypes[0].(*ir.ErrorType)
+			return isErr
+		}
+	}
+	return false
 }
 
 // emitFmtPrintlnEvaluated is fmt.Println whose operands are rendered to
@@ -5483,6 +5508,8 @@ func (e *emitter) emitFmtPrintlnEvaluated(args []ir.Expr) {
 		v := "Gada.Core.IO.Image (" + e.typedOperand(a, nil) + ")"
 		if e.isAnyExpr(a) {
 			v = anyPkg + ".Image (" + e.emitExpr(a) + ")"
+		} else if e.isErrorExpr(a) {
+			v = "Gada.Std.Errors.Image (" + e.emitExpr(a) + ")"
 		}
 		e.println(fmt.Sprintf("Gada_Arg_%d : constant String := %s;", i+1, v))
 	}
@@ -5592,6 +5619,13 @@ func (e *emitter) emitExpr(x ir.Expr) string {
 		if len(x.ResultTypes) > 1 {
 			e.fail(fmt.Errorf("emit: a multi-value call is usable only as an assignment source, a return operand, a statement, or the whole argument list of a call in a statement head (not in a loop condition)"))
 			return ""
+		}
+		// err.Error() on a Go error value: the dispatching Message
+		// primitive (a nil error dereferences null: Go's nil-pointer
+		// panic).
+		if sel, ok := x.Fun.(*ir.Selector); ok && sel.Sel == "Error" &&
+			len(x.Args) == 0 && e.isErrorExpr(sel.X) {
+			return "Gada.Std.Errors.Message (" + e.emitExpr(sel.X) + ".all)"
 		}
 		// Phase 8 wave 4: method call on a wave-4 crypto value
 		// (`mac.Write(msg)`, `gcm.Seal(...)`) lowers to the prefix

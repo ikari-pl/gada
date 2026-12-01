@@ -463,6 +463,15 @@ a numbered phase.
       is still a 32-bit `Integer`, so `fmt.Sprintf("%d", 1<<40)` must
       print 1099511627776, not raise (ADR-0012; docs/imperfections.md,
       the resolved "GADA `int` is 32 bits" entry).
+      *Progress (2026-12-01):* `fmt.Println` prints an `error` value
+      (`Gada.Std.Errors.Image`: `<nil>` or its text) and `err.Error()`
+      calls the dispatching `Gada.Std.Errors.Message`; cases
+      `std_errors_New`, `lang_multi_ret_err` and `std_idiom_net_dial`
+      pass. `fmt.Println` also evaluates every operand before printing
+      any (`Gada.Core.IO.Image`; case `lang_println_eval_order`). Still
+      open: `Sprintf`/`Sprint*`/`Errorf`/`Printf`/`Fprint*` (`fmt` is
+      not routed through `Gada.Std.Fmt`, so `fmt.Sprintf` fails at
+      GNAT with `"Fmt" is undefined`), and `bool`/float operands.
 
 - [ ] **`panic(any)` / `recover()` values**
       *Files:* `compiler/internal/emit/emit.go`, `runtime/src/gada-core-panic.*`, case `lang_panic_values`
@@ -486,12 +495,15 @@ a numbered phase.
       (single and comma-ok) and type-switches; the uncaught report is
       Go's `panic: <v>` (strings as is, errors by their text, runtime
       errors `runtime error: …`, a re-panic chain as `panic: 10
-      [recovered]` followed by `panic: 20`). Case `lang_panic_values` passes. Still open
-      before this item is done: `panic(fmt.Sprintf(…))` and
-      `r.(error).Error()` wait on the `std:fmt` / `std:errors` gaps
-      (`std_fmt_Sprintf`, `std_errors_New`); values of user-defined
-      types are rejected at build (`docs/imperfections.md`, "`any`
-      values model only the predeclared types and error").
+      [recovered]` followed by `panic: 20`). Case `lang_panic_values` passes.
+      `r.(error).Error()` works since the `std_errors_New` fix
+      (2026-12-01). Still open before this item is done:
+      `panic(fmt.Sprintf(…))` (and the re-panic idiom
+      `panic(fmt.Sprintf("…%v", r))`) waits on the `std:fmt` gap
+      (`std_fmt_Sprintf`, the `fmt` item above); values of
+      user-defined types are rejected at build
+      (`docs/imperfections.md`, "`any` values model only the
+      predeclared types and error").
 
   - [x] **`recover()` with no panic in flight returns nil**
         *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit`, case `lang_recover_no_panic`

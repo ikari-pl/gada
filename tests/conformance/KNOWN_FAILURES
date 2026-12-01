@@ -61,11 +61,8 @@ std_sync_WaitGroup        lang:methods          build  direct (non-interface) me
 # --- stdlib ---------------------------------------------------------------
 std_idiom_strconv_basic   std:strconv           build  strconv.ParseBool missing from Gada.Std.Strconv
 std_runtime_GOOS          std:runtime           build  runtime.GOOS missing from Gada.Std.Runtime
-std_idiom_net_dial        std:fmt               build  fmt.Println of an error value
-lang_multi_ret_err        std:fmt               build  fmt.Println of an error value
 std_idiom_time_basic      std:fmt               build  fmt.Println of bool arguments
 std_bytes_ToUpper         std:bytes             build  bytes.ToUpper missing from Gada.Std.Bytes
-std_errors_New            std:errors            build  err.Error() not a primitive of Gada.Std.Errors.Error'Class
 std_fmt_Errorf            std:fmt               build  fmt.Errorf not routed (no Gada.Std.Fmt in emission)
 std_fmt_Sprintf           std:fmt               build  fmt.Sprintf not routed (no Gada.Std.Fmt in emission)
 std_idiom_errors_basic    std:fmt               build  fmt.Errorf not routed (no Gada.Std.Fmt in emission)

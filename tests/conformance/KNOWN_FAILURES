@@ -36,6 +36,14 @@ lang_slice2d              lang:composites       build  elided element types in `
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 lang_defined_int          lang:numeric          build  defined types over sized/unsigned integer kinds (`type Big uint64`) are rejected until lowered
 lang_byte_arith           lang:numeric          build  scalar byte/uint8 is an Ada Character: `<<`/`>>` rejected, counting loop range, unary -/^ and Println of a uint8 do not compile
+lang_recover_indirect     lang:panic            run    recover() in a helper the deferred call calls still recovers (no frame check in Gada.Core.Panic.Recover); Go: nil, panic uncaught, exit 2
+lang_recover_nested_defer lang:panic            run    recover() in a call deferred by a normally-returning deferred function recovers the outer panic; Go: nil, exit 2
+lang_recover_no_panic     lang:panic            diff   recover() with no panic in flight returns 0, not nil (prints 0, and `recover() != 0` is false)
+lang_goroutine_panic      lang:panic            run    an unrecovered panic in a goroutine is swallowed (exit 0); Go exits 2 with "panic: 3"
+lang_panic_in_defer       lang:panic            run    a panic raised in a deferred call escapes Finalize as Program_Error, which nothing recovers
+lang_repanic_in_defer     lang:panic            run    a deferred call that recovers and re-panics: the new panic escapes Finalize as Program_Error
+lang_recover_runtime_error lang:panic           run    runtime errors (index out of range, divide by zero) raise Constraint_Error, which recover() cannot stop
+lang_forward_call         lang:names            build  a call to a function declared later in the file: no forward specs, GNAT "H" is undefined
 std_bufio_NewReader       lang:methods          build  `*bufio.Reader` pointer to a stdlib type
 std_time_Duration         lang:methods          build  method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          build  direct (non-interface) method call resp.Body.Close

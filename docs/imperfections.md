@@ -252,6 +252,42 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* the conformance case `lang_defined_int` matches `go run` and leaves `KNOWN_FAILURES`.
 *Tracker:* `roadmap/09-language-completeness.md` numeric-types item, sub-item "Defined types over the sized and unsigned integer kinds".
 
+### `recover()` with no panic in flight returns 0, not nil
+*Where:* `runtime/src/gada-core-panic.adb` (`Recover`) and the Integer payload instantiation the emitter writes. With no pending panic, `Recover` returns the instantiation's `Default`, 0. In Go `recover()` returns a nil `any` there: `fmt.Println(recover())` prints `<nil>`, and `recover() != 0` is *true* (nil is not `int(0)`). GADA prints `0` and the comparison is false, so a deferred `if recover() != 0 { count++ }` that runs on every call counts only the calls that panicked. Silent: same exit code, different output (found by the verifier, 2026-12-01).
+*Why not fixed yet:* needs the `any`-typed panic payload (a value that can be nil), which is the `panic(any)` / `recover()` values item's work; see also "Phase 2 panic payload type is fixed at Integer".
+*What "fixed" looks like:* conformance case `lang_recover_no_panic` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, `panic(any)` / `recover()` values item, sub-item "`recover()` with no panic in flight returns nil".
+
+### `recover()` recovers from any frame, not only directly in a deferred call
+*Where:* `runtime/src/gada-core-panic.adb` (`Recover`). Go's `recover()` stops a panic only when it is called directly by a deferred function that the panic is running; called from a helper of that function, or from a call deferred by a deferred function that returns normally, it returns nil and the panic continues. `Recover` has no frame check: it pops the goroutine's pending panic wherever it is called, so both shapes recover, the program carries on and exits 0 where Go prints `panic: …` and exits 2. Silent (found by the verifier, 2026-12-01; cases from probes `p01_deep_helper` and `q10_normal_return_defer_recover`).
+*Why not fixed yet:* needs the deferred-call machinery (`Gada.Core.Defer`, `emit/defer.go`) to tell `Recover` which call frame is the one the panic invoked, e.g. a per-panic "recovering frame" token armed by `Finalize` and checked by the emitted `recover()`.
+*What "fixed" looks like:* conformance cases `lang_recover_indirect` and `lang_recover_nested_defer` match `go run` and leave `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, `panic(any)` / `recover()` values item, sub-item "`recover()` stops a panic only when called directly by a deferred call the panic ran".
+
+### A panic raised inside a deferred call becomes an unrecoverable `Program_Error`
+*Where:* `runtime/src/gada-core-defer.adb` (`Finalize`). A Go deferred call runs from `Defer_Block`'s `Finalize`, which calls `D.Op.all`. If that call panics, the `Panicking` exception escapes `Finalize`, and Ada (RM 7.6.1) replaces it with `Program_Error` ("finalize/adjust raised exception"). No `recover()` catches `Program_Error`, so a deferred call that panics while its function returns normally, or that recovers one panic and raises another, ends the program with exit 2 where Go recovers the new panic in the caller's deferred call and exits 0 (found by the verifier, 2026-12-01; probes `q14_panic_in_defer_no_panic`, `q04_repanic`). Loud at exit, but the output before it differs from Go's.
+*Why not fixed yet:* deferred calls must run outside `Finalize` (an explicit run-defers step at every function exit, with `Finalize` kept only as a backstop) or `Finalize` must catch the panic and re-raise it once the frame is left; either reworks `emit/defer.go`'s static `Defer_Block` scheme, which the closures item is reworking anyway.
+*What "fixed" looks like:* conformance cases `lang_panic_in_defer` and `lang_repanic_in_defer` match `go run` and leave `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, `panic(any)` / `recover()` values item, sub-item "A panic raised inside a deferred call is an ordinary, recoverable panic".
+
+### Runtime errors cannot be recovered
+*Where:* `runtime/src/gada-core-panic.adb` (`Recover`) and the Ada checks behind Go's runtime errors. An index out of range or an integer divide by zero raises Ada's `Constraint_Error`, not `Gada.Core.Panic.Panicking`, and no pending panic is recorded, so a deferred `recover()` returns its default and the error unwinds to `Gada.Core.Process`, which exits 2 with `panic: runtime error: …`. Go recovers both and the function returns its zero result (found by the verifier, 2026-12-01; probes `s07_runtime_err`, `s16_divzero`). The unrecovered path matches Go (`lang_runtime_error_exit`).
+*Why not fixed yet:* the deferred-call path has to treat a `Constraint_Error` (and the other Ada checks Go reports as runtime errors) as a pending panic carrying a `runtime.Error` value, which wants the `any`-typed payload.
+*What "fixed" looks like:* conformance case `lang_recover_runtime_error` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, `panic(any)` / `recover()` values item, sub-item "Runtime errors are recoverable panics".
+
+### An unrecovered panic in a goroutine is swallowed
+*Where:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`). A goroutine body that raises is reaped with `when others => null`: the panic is not reported and the program carries on. In Go an unrecovered panic in any goroutine prints `panic: <v>` and ends the whole program with exit 2. With a main that sleeps, GADA prints `main finished` and exits 0 (case `lang_goroutine_panic`, probe `t21_goroutine_panic_silent`); with a main that waits for the goroutine on a `sync.WaitGroup` whose `Done` was never reached, it hangs (probe `r21_goroutine_uncaught`; not a conformance case, since a hang costs the harness its full run timeout). Silent (found by the verifier, 2026-12-01).
+*Why not fixed yet:* the trampoline runs on the goroutine's libco stack behind a C-convention entry, so the exception cannot propagate; it has to be recorded and handed to `Gada.Core.Process` on a normal Ada stack, which then stops the scheduler and exits.
+*What "fixed" looks like:* conformance case `lang_goroutine_panic` matches `go run` (no `main finished`, exit 2, `panic: 3` on stderr) and leaves `KNOWN_FAILURES`; the WaitGroup shape exits 2 instead of hanging.
+*Tracker:* `roadmap/09-language-completeness.md`, `panic(any)` / `recover()` values item, sub-item "An unrecovered panic in a goroutine ends the program".
+
+### Calling a function declared later in the file fails to build
+*Where:* `compiler/internal/emit`. Go package-level functions have no declaration order, but the emitter writes each subprogram body into `Main`'s declarative part in source order with no separate spec, so a call to a later function (`func g() int { return h() + 1 }` before `func h()`) is rejected by GNAT (`"H" is undefined`). Loud (build failure), never a wrong answer (found by the verifier, 2026-12-01, probe `f5_fwd`).
+*Why not fixed yet:* the emitter needs a spec for every subprogram ahead of the bodies (or a dependency-ordered body layout); not yet done.
+*What "fixed" looks like:* conformance case `lang_forward_call` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, names item, sub-item "Calls to a function declared later in the file".
+
 ## Resolved
 
 ### GADA `int` is 32 bits; Go's `int` is 64 bits

@@ -473,6 +473,72 @@ a numbered phase.
       `lang_runtime_error_exit`, `lang_panic_recover_exit`. Left for
       this item: the message of a non-Integer payload.
 
+  - [ ] **`recover()` with no panic in flight returns nil**
+        *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit`, case `lang_recover_no_panic`
+        *Verify:* `make conformance CASE=lang_recover_no_panic`
+        *Done when:* `fmt.Println(recover())` outside a panic prints
+        `<nil>` and `recover() != 0` is true for that nil (Go compares
+        an `any` holding nil with `int(0)`), so a deferred counter
+        that runs on every call counts every call, and
+        `lang_recover_no_panic` leaves KNOWN_FAILURES. Today `Recover`
+        returns the payload instantiation's `Default` (0), so the case
+        prints `0` and `400 20` instead of `<nil>` and `400 40` with
+        exit 0 on both sides — a silent wrong answer. Part of the
+        `any`-typed payload this item introduces; found by the
+        verifier (2026-12-01, `docs/imperfections.md`).
+
+  - [ ] **`recover()` stops a panic only when called directly by a deferred call the panic ran**
+        *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit/defer.go`, cases `lang_recover_indirect`, `lang_recover_nested_defer`
+        *Verify:* `make conformance CASE=lang_recover_indirect,lang_recover_nested_defer`
+        *Done when:* a `recover()` in a helper the deferred function
+        calls, or in a call deferred by a function that itself runs
+        as a deferred call and returns normally, returns nil and
+        leaves the panic in flight (Go prints `panic: 5` / `panic: 9`
+        and exits 2), and both cases leave KNOWN_FAILURES. Today
+        `Gada.Core.Panic.Recover` pops the goroutine's pending panic
+        from any frame, so both programs recover and exit 0 — silent.
+        Found by the verifier (2026-12-01, `docs/imperfections.md`).
+
+  - [ ] **A panic raised inside a deferred call is an ordinary, recoverable panic**
+        *Files:* `runtime/src/gada-core-defer.*`, `compiler/internal/emit/defer.go`, cases `lang_panic_in_defer`, `lang_repanic_in_defer`
+        *Verify:* `make conformance CASE=lang_panic_in_defer,lang_repanic_in_defer`
+        *Done when:* `panic(v)` inside a deferred call — while the
+        function returns normally, or after the deferred call recovered
+        an earlier panic — unwinds to the caller's deferred calls and
+        can be recovered there, matching `go run`, and both cases leave
+        KNOWN_FAILURES. Today `Gada.Core.Defer.Finalize` calls the
+        deferred `Op.all`, and Ada (RM 7.6.1) turns an exception that
+        escapes `Finalize` into `Program_Error` ("finalize/adjust raised
+        exception"), which no `recover()` catches: the program dies
+        with exit 2 where Go exits 0. Found by the verifier
+        (2026-12-01, `docs/imperfections.md`).
+
+  - [ ] **Runtime errors are recoverable panics**
+        *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit/defer.go`, case `lang_recover_runtime_error`
+        *Verify:* `make conformance CASE=lang_recover_runtime_error`
+        *Done when:* an index out of range and an integer divide by zero
+        inside a function with a deferred `recover()` are recovered
+        (the function returns its zero result) as in Go, and
+        `lang_recover_runtime_error` leaves KNOWN_FAILURES. Today they
+        raise `Constraint_Error`, not `Gada.Core.Panic.Panicking`, so
+        `Recover` sees no pending panic and the program exits 2 where
+        Go exits 0. The unrecovered path already matches Go
+        (`lang_runtime_error_exit`). Found by the verifier (2026-12-01,
+        `docs/imperfections.md`).
+
+  - [ ] **An unrecovered panic in a goroutine ends the program**
+        *Files:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`), `runtime/src/gada-core-process.*`, case `lang_goroutine_panic`
+        *Verify:* `make conformance CASE=lang_goroutine_panic`
+        *Done when:* a goroutine whose panic nothing recovers runs its
+        deferred calls, writes `panic: <v>` to stderr and exits the
+        whole program with status 2, as Go does, and
+        `lang_goroutine_panic` leaves KNOWN_FAILURES. Today
+        `Goroutine_Trampoline` swallows the exception (`when others =>
+        null`): the case prints `main finished` and exits 0, and a main
+        that waits on the goroutine with a `sync.WaitGroup` hangs
+        instead. Found by the verifier (2026-12-01,
+        `docs/imperfections.md`).
+
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
       *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`
@@ -508,6 +574,18 @@ a numbered phase.
         rejects the second `First` ("conflicts with declaration").
         Loud, pre-existing; found in the round-3 verification
         (2026-12-01, `docs/imperfections.md`).
+
+  - [ ] **Calls to a function declared later in the file**
+        *Files:* `compiler/internal/emit`, case `lang_forward_call`
+        *Verify:* `make conformance CASE=lang_forward_call`
+        *Done when:* `func g() int { return h() + 1 }` followed by
+        `func h() int` builds and matches `go run` (Go has no
+        declaration order for package-level functions), and
+        `lang_forward_call` leaves KNOWN_FAILURES. Today the emitter
+        writes subprogram bodies in source order with no separate
+        specs, so GNAT rejects the call (`"H" is undefined`). Loud,
+        pre-existing; found by the verifier (2026-12-01,
+        `docs/imperfections.md`).
 
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`

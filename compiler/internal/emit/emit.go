@@ -3003,7 +3003,8 @@ func (e *emitter) refsDeferred(x ir.Expr) bool {
 // `defer`-during-panic semantics with no defer-chain bookkeeping
 // at runtime.
 //
-// If the function calls panic or recover, the body is wrapped in
+// If the function calls panic or recover, or has defers in a program
+// that can panic (a deferred callee may recover), the body is wrapped in
 // `begin … exception when Panicking => …; end;` per ADR-0007's
 // per-function panic-recover wrapper contract. The handler re-raises
 // iff `Is_Panicking` is still True, matching Go's "if no deferred
@@ -3035,7 +3036,12 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	})
 	defers := collectDefers(fn.Body)
 	gos := collectGoStmts(fn.Body)
-	usesPanic := bodyUsesPanicOrRecover(fn.Body)
+	// A function with defers needs the wrapper whenever the program
+	// can panic at all, not only when its own body says panic/recover:
+	// a deferred callee may recover a panic raised further down, and the
+	// function must then return normally instead of re-raising.
+	usesPanic := bodyUsesPanicOrRecover(fn.Body) ||
+		(len(defers) > 0 && e.needsCorePanic)
 
 	// When the function uses both `defer` and `panic`/`recover`, the
 	// Defer_Block declarations must live *inside* the begin..end the

@@ -817,3 +817,66 @@ func main() {
 }`)
 	wantInOrder(t, out, "F and not Gada.Core.Ints.Int8'((-8))")
 }
+
+// TestDeferringFunctionRecoversThroughCallee: a non-main function with
+// defers gets the recover wrapper whenever the program can panic, even
+// though its own body names neither panic nor recover, so a panic its
+// deferred callee recovered returns normally (with the zero result)
+// instead of propagating to the caller.
+func TestDeferringFunctionRecoversThroughCallee(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func rescue() {
+	if recover() != 0 {
+		println("recovered")
+	}
+}
+func risky() { panic(5) }
+func value() int {
+	defer rescue()
+	risky()
+	return 7
+}
+func main() {
+	println(value())
+}`)
+	wantInOrder(t, out,
+		"function Value return Gada.Core.Ints.Int is",
+		"begin",
+		"declare",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"begin",
+		"Risky;",
+		"end;",
+		"exception",
+		"when Panic_Of_Integer.Panicking =>",
+		"if Panic_Of_Integer.Is_Panicking then",
+		"raise;",
+		"end if;",
+		"return 0;",
+		"end Value;")
+}
+
+// TestDeferringFunctionWithoutPanicKeepsPlainDefers: a program that can
+// never panic keeps a deferring function's Defer_Blocks in its
+// declarative part, with no exception handler.
+func TestDeferringFunctionWithoutPanicKeepsPlainDefers(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func done() { println("done") }
+func work() {
+	defer done()
+	println("work")
+}
+func main() {
+	work()
+}`)
+	wantInOrder(t, out,
+		"procedure Work is",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"begin",
+		"end Work;")
+	if strings.Contains(out, "Panic_Of_Integer") {
+		t.Fatalf("no panic in the program, yet a recover wrapper was emitted:\n%s", out)
+	}
+}

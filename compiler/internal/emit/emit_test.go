@@ -327,7 +327,7 @@ func TestErrorCases(t *testing.T) {
 					Cond: &ir.BinOp{Op: "<", X: idn("i"), Y: litInt("3")},
 					Post: &ir.Assign{Define: true, LHS: []ir.Expr{idn("j")}, RHS: []ir.Expr{litInt("1")}},
 				})),
-			wantErr: "only trivial integer for-loops",
+			wantErr: ":= in this position is not supported",
 		},
 		{
 			name: "multi-value plain assign",
@@ -385,19 +385,6 @@ func TestErrorCases(t *testing.T) {
 			wantErr: "control characters",
 		},
 		{
-			name: "non-trivial for",
-			pkg: wrapMain(funcMain(&ir.For{
-				Init: &ir.Assign{Define: true,
-					LHS: []ir.Expr{idn("i")},
-					RHS: []ir.Expr{litInt("0")}},
-				Cond: &ir.BinOp{Op: ">", X: idn("i"), Y: idn("n")}, // wrong direction
-				Post: &ir.Assign{Define: false,
-					LHS: []ir.Expr{idn("i")},
-					RHS: []ir.Expr{&ir.BinOp{Op: "+", X: idn("i"), Y: litInt("1")}}},
-			})),
-			wantErr: "trivial integer for-loops",
-		},
-		{
 			name: "missing param type",
 			pkg: wrapPkg(&ir.Function{
 				Name:   "f",
@@ -433,12 +420,10 @@ func TestErrorCases(t *testing.T) {
 }
 
 // TestNonTrivialForVariants exercises every clause of matchTrivialFor's
-// rejection logic so the for-loop pattern matcher is pinned by test.
+// rejection logic so the for-loop pattern matcher is pinned by test
+// (a non-matching loop takes the general lowering, forloop.go).
 func TestNonTrivialForVariants(t *testing.T) {
 	t.Parallel()
-	mkBody := func(f *ir.For) *ir.Package {
-		return wrapMain(funcMain(f))
-	}
 	stdInit := &ir.Assign{Define: true,
 		LHS: []ir.Expr{idn("i")}, RHS: []ir.Expr{litInt("0")}}
 	stdCond := &ir.BinOp{Op: "<", X: idn("i"), Y: idn("n")}
@@ -495,10 +480,13 @@ func TestNonTrivialForVariants(t *testing.T) {
 				RHS: []ir.Expr{&ir.BinOp{Op: "+", X: idn("i"), Y: litInt("2")}}}},
 	}
 	for i, f := range cases {
-		err := Package(mkBody(f), &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "trivial integer for-loops") {
-			t.Errorf("case %d: expected trivial-for rejection, got %v", i, err)
+		if _, _, _, ok := matchTrivialFor(f); ok {
+			t.Errorf("case %d: matched as a trivial counting loop", i)
 		}
+	}
+	// The standard shape itself matches.
+	if _, _, _, ok := matchTrivialFor(&ir.For{Init: stdInit, Cond: stdCond, Post: stdPost}); !ok {
+		t.Errorf("standard counting loop not matched")
 	}
 }
 

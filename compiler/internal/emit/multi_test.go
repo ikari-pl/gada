@@ -296,13 +296,6 @@ func main() { _ = f(1, 2, "x") }`)
 func TestMultiValueRejections(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, src, want string }{
-		{"forward in loop condition", `package main
-func pair() (int, int) { return 1, 2 }
-func add(a, b int) int { return a + b }
-func main() {
-	for i := 0; i < add(pair()); i++ {
-	}
-}`, "multi-value call is usable only"},
 		{"parallel redeclaring define", `package main
 func main() {
 	x := 1

@@ -4774,8 +4774,10 @@ func (e *emitter) emitFor(f *ir.For) {
 		e.println(lf.end())
 		return
 	}
-	// Trivial integer for: `for V := S; V < E; V = V + 1 { ... }`.
-	if v, start, end, ok := matchTrivialFor(f); ok {
+	// Trivial integer for: `for V := S; V < E; V = V + 1 { ... }`,
+	// when an Ada for loop's once-evaluated bounds and constant
+	// parameter are unobservable (forloop.go).
+	if v, start, end, ok := matchTrivialFor(f); ok && e.countingLoopStable(v, end, f.Body) {
 		// `for y := y; …` reads the outer y in its init, but an Ada
 		// loop parameter is not visible in its own range only because
 		// the name is still being declared ("cannot be used before end
@@ -4813,7 +4815,9 @@ func (e *emitter) emitFor(f *ir.For) {
 		// unsigned kind, T'First for a signed one), turning a loop Go
 		// never enters into a near-endless one, so the loop runs only
 		// when Start < End. A non-negative literal End cannot be the
-		// minimum, except 0 for an unsigned kind.
+		// minimum, except 0 for an unsigned kind. End is a pure,
+		// stable expression here (countingLoopStable), so reading it
+		// in both the guard and the range is unobservable.
 		_, signed := unsignedOf[intsName(loopT)]
 		safeLit := isDecimalLit(hi) && (signed || hi != "0")
 		guard := !safeLit
@@ -4837,7 +4841,7 @@ func (e *emitter) emitFor(f *ir.For) {
 		}
 		return
 	}
-	e.fail(fmt.Errorf("emit: only trivial integer for-loops and bare for {} are supported in Phase 1"))
+	e.emitGeneralFor(f)
 }
 
 // matchTrivialFor recognises the `for V := <start>; V < <end>; V = V

@@ -308,9 +308,15 @@ how the decision is realised, they do not change it.
   value-converted to its `Gada.Core.Ints` type.
 - `byte`/`uint8` stays Ada `Character` for now (it is `[]byte`'s
   storage element); its arithmetic runs in `Uint8` and converts at
-  each end. Moving the scalar to `Uint8` is its own roadmap sub-item.
-- A shift count is passed as `Natural (N)`; an unsigned count above
-  `Natural'Last` raises where Go yields 0 or the sign fill.
+  each end, and an integer constant go/types types as a byte
+  (`var b byte = 250`, `b == 3`) is `Character'Val (N)`. Moving the
+  scalar to `Uint8` is its own roadmap sub-item.
+- A shift count carries its Go type (`ir.BinOp.CountType`): a byte
+  count is `Character'Pos (N)`, an integer count is
+  `Natural (T'Min (N, 64))`. Every count at or past the width shifts as
+  64 does, so the cap keeps a count above `Natural'Last` from raising
+  where Go yields 0 or the sign fill; a negative count still raises in
+  the conversion, Go's panic.
 - Counting loops avoid `End - 1`: `for i := range n` iterates
   `1 .. n` and `for i := a; i < n; i++` is guarded by `a < n`
   unless `n` is a literal that cannot be its kind's minimum, since the

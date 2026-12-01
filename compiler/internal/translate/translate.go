@@ -1046,7 +1046,11 @@ func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
 		if err != nil {
 			return nil, err
 		}
-		return tr.selfOpAssign(s.Lhs[0], op, rhs)
+		a, err := tr.selfOpAssign(s.Lhs[0], op, rhs)
+		if err == nil && (op == "<<" || op == ">>") {
+			a.RHS[0].(*ir.BinOp).CountType = tr.typeOf(s.Rhs[0])
+		}
+		return a, err
 	}
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		return nil, fmt.Errorf("translate: unsupported assign token %s", s.Tok)
@@ -1708,6 +1712,9 @@ func (tr *translator) transSlice(e *ast.SliceExpr) (*ir.SliceExpr, error) {
 // emitter — treats them as literal values.
 func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
 	if lit := tr.constLit(i); lit != nil {
+		if lit.Kind == ir.LitInt {
+			return tr.byteContext(i, lit)
+		}
 		return lit
 	}
 	switch i.Name {
@@ -1865,7 +1872,21 @@ func (tr *translator) transBasicLit(b *ast.BasicLit) (ir.Expr, error) {
 	default:
 		return nil, fmt.Errorf("translate: unsupported literal kind %s", b.Kind)
 	}
-	return &ir.Lit{Kind: k, Value: b.Value}, nil
+	lit := &ir.Lit{Kind: k, Value: b.Value}
+	if k == ir.LitInt {
+		return tr.byteContext(b, lit), nil
+	}
+	return lit, nil
+}
+
+// byteContext wraps an integer literal that go/types types as a byte
+// (`var b byte = 250`, `b == 10`) in a byte conversion: a byte is an
+// Ada Character, so the bare literal would not fit it.
+func (tr *translator) byteContext(e ast.Expr, lit *ir.Lit) ir.Expr {
+	if _, isByte := tr.typeOf(e).(*ir.ByteType); isByte {
+		return &ir.Convert{X: lit, To: &ir.ByteType{}, From: &ir.IntType{}}
+	}
+	return lit
 }
 
 // transCharLit lowers a rune literal ('x', '\n', 'é', '\u00e9') to its
@@ -1882,14 +1903,7 @@ func (tr *translator) transCharLit(b *ast.BasicLit) (ir.Expr, error) {
 		return nil, fmt.Errorf("translate: bad rune literal %s: %w", b.Value, err)
 	}
 	lit := &ir.Lit{Kind: ir.LitInt, Value: strconv.Itoa(int(r))}
-	if tr.info != nil {
-		if t := tr.typeOf(b); t != nil {
-			if _, isByte := t.(*ir.ByteType); isByte {
-				return &ir.Convert{X: lit, To: t, From: &ir.IntType{Kind: "int32"}}, nil
-			}
-		}
-	}
-	return lit, nil
+	return tr.byteContext(b, lit), nil
 }
 
 func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
@@ -1901,7 +1915,11 @@ func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}, nil
+	op := &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}
+	if b.Op == token.SHL || b.Op == token.SHR {
+		op.CountType = tr.typeOf(b.Y)
+	}
+	return op, nil
 }
 
 // transUnary returns *ir.ChanRecv for the channel-receive form

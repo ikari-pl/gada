@@ -587,3 +587,39 @@ func f(x int) {
 		t.Errorf("builtin defer: %#v", b.ArgTypes)
 	}
 }
+
+// TestByteContextAndShiftCountType pins the two pieces of type context
+// the emitter needs for bytes and shifts: an integer constant go/types
+// types as a byte is wrapped in a byte conversion (a byte is an Ada
+// Character), and a shift records its count's Go type, also through a
+// compound `<<=`.
+func TestByteContextAndShiftCountType(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+const k byte = 7
+func f(x int, c byte) {
+	var b byte = 250
+	b = k
+	_ = x << c
+	x >>= c
+	_ = b
+}`)
+	body := f.Decls[0].(*ir.Function).Body
+	for i := 0; i < 2; i++ {
+		cv, ok := body[i].(*ir.Assign).RHS[0].(*ir.Convert)
+		if !ok {
+			t.Fatalf("stmt %d: RHS %T, want *ir.Convert", i, body[i].(*ir.Assign).RHS[0])
+		}
+		if _, toByte := cv.To.(*ir.ByteType); !toByte {
+			t.Errorf("stmt %d: converts to %T", i, cv.To)
+		}
+	}
+	shl := body[2].(*ir.Assign).RHS[0].(*ir.BinOp)
+	if _, ok := shl.CountType.(*ir.ByteType); !ok {
+		t.Errorf("x << c: CountType %#v, want byte", shl.CountType)
+	}
+	shr := body[3].(*ir.Assign).RHS[0].(*ir.BinOp)
+	if _, ok := shr.CountType.(*ir.ByteType); !ok || shr.Op != ">>" {
+		t.Errorf("x >>= c: %#v, want a >> with a byte count type", shr)
+	}
+}

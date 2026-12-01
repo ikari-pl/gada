@@ -30,8 +30,8 @@ func main() {
 		"with Gada.Core.Ints; use Gada.Core.Ints;",
 		"N : Gada.Core.Ints.Int := 3;",
 		"Print (Gada.Core.Ints.Int'(5));",
-		"Print (Gada.Core.Ints.Shl (One, Natural (N)));",
-		"Print (Gada.Core.Ints.Shl (Gada.Core.Ints.Int'(1), Natural (N)));",
+		"Print (Gada.Core.Ints.Shl (One, Natural (Gada.Core.Ints.Int'Min (N, 64))));",
+		"Print (Gada.Core.Ints.Shl (Gada.Core.Ints.Int'(1), Natural (Gada.Core.Ints.Int'Min (N, 64))));",
 		"Print (Gada.Core.Ints.Shr (One, 2));",
 		`Print (Gada.Std.Strings.Repeat ("ab", Integer (N)));`,
 		`Print (Gada.Core.Ints.Int (Gada.Std.Strings.Index ("abc", "c")));`,
@@ -45,7 +45,7 @@ func TestEmitIntHelpers(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"3", "3"}, {"N", "Natural (N)"}, {"(-1)", "Natural ((-1))"},
 	} {
-		if got := shiftCount(tc.in); got != tc.want {
+		if got := shiftCount(tc.in, nil); got != tc.want {
 			t.Errorf("shiftCount(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
@@ -100,7 +100,7 @@ func main() {
 		"for I in Gada.Core.Ints.Uint16 range 0 .. N - 1 loop",
 		"end if;",
 		"Gada_Count_1 : constant Gada.Core.Ints.Uint := U;",
-		"Gada.Core.Ints.Shl (Gada.Core.Ints.Uint64'(1), Natural (N))")
+		"Gada.Core.Ints.Shl (Gada.Core.Ints.Uint64'(1), Natural (Gada.Core.Ints.Uint16'Min (N, 64)))")
 }
 
 // TestEmitIntConversions pins ADR-0012's conversion table: unsigned
@@ -247,4 +247,33 @@ func main() {
 		"Print (Gada.Core.Ints.Uint32'(4294967295));",
 		"Print (Gada.Core.Ints.Int32'(120));",
 		"Print (Gada.Core.Ints.Int'(7));")
+}
+
+// TestEmitByteScalarsAndShiftCounts pins the byte-context literal
+// (`var b byte = 250` declares a Character, not a Go int) and the
+// shift count by its Go type: a byte count is its Character'Pos, an
+// integer count is capped at 64 so a huge count shifts everything out
+// instead of raising in the Natural conversion.
+func TestEmitByteScalarsAndShiftCounts(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	var b byte = 250
+	b += 10
+	bs := []byte("ab")
+	c := bs[0]
+	x := 1
+	var n uint64 = 1 << 40
+	fmt.Println(b, x<<(c-'a'+2), x<<n, x>>c)
+	x <<= n
+	fmt.Println(x)
+}`)
+	wantInOrder(t, out,
+		"B : Character := Character'Val (250);",
+		"B := Character'Val (Gada.Core.Ints.Uint8'Pos (Gada.Core.Ints.Uint8 (Character'Pos (B)) + 10));",
+		"Character'Pos (Character'Val (",
+		"Natural (Gada.Core.Ints.Uint64'Min (N, 64))",
+		"Gada.Core.Ints.Shr (X, Character'Pos (C))",
+		"X := Gada.Core.Ints.Shl (X, Natural (Gada.Core.Ints.Uint64'Min (N, 64)));")
 }

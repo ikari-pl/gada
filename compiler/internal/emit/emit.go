@@ -6190,7 +6190,7 @@ func (e *emitter) emitBinOp(b *ir.BinOp) string {
 			fn = "Shr"
 		}
 		return intsUnit + "." + fn + " (" + e.typedOperand(b.X, b.Type) +
-			", " + shiftCount(e.emitExpr(b.Y)) + ")"
+			", " + shiftCount(e.emitExpr(b.Y), b.CountType) + ")"
 	case "&^":
 		return e.emitBinOperand(b.X) + " and not " + e.emitBinOperand(b.Y)
 	}
@@ -6225,11 +6225,22 @@ func (e *emitter) typedOperand(x ir.Expr, t ir.Type) string {
 	return s
 }
 
-// shiftCount converts an emitted Go shift count to the Natural that
-// Shl/Shr take; a literal count is already a valid Natural.
-func shiftCount(n string) string {
+// shiftCount converts an emitted Go shift count of Go type t to the
+// Natural that Shl/Shr take; a literal count is already a valid
+// Natural. A byte count (an Ada Character) is its position. An integer
+// count is first capped at 64: every count at or past the width shifts
+// as 64 does (0, or the sign fill), and a count above Natural'Last
+// must not raise where Go yields that result. A negative count still
+// raises in the Natural conversion, Go's shift-count panic.
+func shiftCount(n string, t ir.Type) string {
 	if isDecimalLit(n) {
 		return n
+	}
+	switch t := t.(type) {
+	case *ir.ByteType:
+		return "Character'Pos (" + n + ")"
+	case *ir.IntType:
+		return "Natural (" + intsUnit + "." + intsName(t) + "'Min (" + n + ", 64))"
 	}
 	return "Natural (" + n + ")"
 }
@@ -6310,6 +6321,15 @@ var unsignedOf = map[string]string{
 func (e *emitter) emitByteBinOp(b *ir.BinOp) string {
 	u8 := intsUnit + ".Uint8"
 	pos := func(x ir.Expr) string {
+		if c, ok := x.(*ir.Convert); ok {
+			if _, toByte := c.To.(*ir.ByteType); toByte {
+				// A byte constant (translate's byteContext): its
+				// value is the Uint8 operand as it stands.
+				if l, isLit := c.X.(*ir.Lit); isLit {
+					x = l
+				}
+			}
+		}
 		if l, ok := x.(*ir.Lit); ok && l.Kind == ir.LitInt {
 			return e.emitExpr(l)
 		}

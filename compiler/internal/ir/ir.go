@@ -283,6 +283,10 @@ type BinOp struct {
 	// it (nil otherwise); the emitter needs it where the Ada operator
 	// differs by operand type (string `+` is Ada `&`).
 	Type Type
+	// CountType is the Go type of a shift's count (`<<`, `>>`), nil
+	// for other operators or without type information: the emitter
+	// converts the count to the Natural that Shl/Shr take by it.
+	CountType Type
 }
 
 func (*BinOp) irExpr()          {}

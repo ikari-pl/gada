@@ -1950,6 +1950,50 @@ func (e *emitter) readsPackageInit(a *ir.Assign) bool {
 	})
 }
 
+// mainHeadFlag is True while main's head defines elaborate (wrapDecls
+// in emitMainProc).
+const mainHeadFlag = "Gada_Main_Head"
+
+// declsMayRaise reports whether any head define's initialiser can raise
+// at run time: it calls a function, indexes, slices, asserts, divides,
+// shifts, converts, receives or dereferences. Literals, plain names and
+// wrapping arithmetic cannot.
+func declsMayRaise(e *emitter, decls []*ir.Assign) bool {
+	for _, a := range decls {
+		for _, x := range a.RHS {
+			if exprAny(x, e.mayRaise) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *emitter) mayRaise(x ir.Expr) bool {
+	switch x := x.(type) {
+	case *ir.Call, *ir.IndexExpr, *ir.SliceExpr, *ir.TypeAssert,
+		*ir.ChanRecv, *ir.Convert, *ir.MakeSlice:
+		return true
+	case *ir.BuiltinCall:
+		return x.Name != "len" && x.Name != "cap"
+	case *ir.BinOp:
+		switch x.Op {
+		case "/", "%", "<<", ">>":
+			return true
+		}
+	case *ir.Selector:
+		if id, ok := x.X.(*ir.Ident); ok {
+			if _, isPkg := e.stdlibImports[id.Name]; isPkg {
+				return false
+			}
+			_, isPtr := e.localTypes[id.Name].(*ir.PointerType)
+			return isPtr
+		}
+		return true
+	}
+	return false
+}
+
 // needsProcessExit reports whether the generated main must end the
 // process explicitly when main returns (Go semantics, ADR-0011): the
 // program owns runtime tasks — the goroutine worker pool or the
@@ -2163,6 +2207,22 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	// Main is a panic frame (anyval.go) whenever the program can panic.
 	mainFrame := main != nil && hasPanic && e.needsMainHandler()
 	mainToken := mainFrame && bodyCallsRecover(main.Body)
+	// A head define whose initialiser can fail (a panic or runtime
+	// error in a call, an index, a division, ...) must run inside the
+	// begin..end Main's crash handler covers, not in Main's
+	// declarative part, where an exception escapes the handler (GNAT's
+	// exit 1 instead of Go's "panic: ..." and exit 2). Such defines,
+	// and the go-statement closures that may name them, move into a
+	// block at the head of Main's body.
+	wrapDecls := e.needsMainHandler() && declsMayRaise(e, mainDecls)
+	// main's deferred calls run in an inner block whose handler already
+	// captured a runtime error, so main's handler captures only one
+	// raised while those head defines elaborate (Gada_Main_Head).
+	headFlag := wrapDecls && mainFrame && mainDefersInsideWrapper
+	headDecls, headGos := mainDecls, mainGos
+	if wrapDecls {
+		mainDecls, mainGos = nil, nil
+	}
 	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0 || mainFrame
 
 	e.println("procedure Main is")
@@ -2250,6 +2310,9 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			e.println("")
 		}
 		e.emitFrameDecls(mainToken, mainFrame)
+		if headFlag {
+			e.println(mainHeadFlag + " : Boolean := True;")
+		}
 	}
 	for _, a := range mainDecls {
 		e.emitVarDecl(a)
@@ -2311,6 +2374,23 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	// Package initialisers that call functions run before main's body.
 	globalInitsRan := e.emitGlobalInits()
 
+	if wrapDecls {
+		e.println("declare")
+		e.indent++
+		for _, a := range headDecls {
+			e.emitVarDecl(a)
+		}
+		if len(headGos) > 0 {
+			e.emitGoClosuresAndDecl(headGos)
+		}
+		e.indent--
+		e.println("begin")
+		e.indent++
+		if headFlag {
+			e.println(mainHeadFlag + " := False;")
+		}
+	}
+
 	if mainDefersInsideWrapper {
 		e.println("declare")
 		e.indent++
@@ -2357,6 +2437,10 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		}
 		e.println("end;")
 	}
+	if wrapDecls {
+		e.indent--
+		e.println("end;")
+	}
 
 	// Go main-return semantics (ADR-0011): once main's body and its
 	// defers complete, the process ends — goroutines still parked or
@@ -2383,6 +2467,13 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			if !mainDefersInsideWrapper {
 				// No inner block converted a runtime error yet.
 				e.println(panicPkg + ".Capture (E);")
+			} else if headFlag {
+				// One raised by a head define reached no inner block.
+				e.println("if " + mainHeadFlag + " then")
+				e.indent++
+				e.println(panicPkg + ".Capture (E);")
+				e.indent--
+				e.println("end if;")
 			}
 			e.println(panicPkg + ".Main_Exit (E, " + panicBase + ", " + deferPanicked + ");")
 			if e.needsProcessExit() {

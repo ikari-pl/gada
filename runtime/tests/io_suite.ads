@@ -28,5 +28,7 @@ package IO_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Print_Go_Int_Kinds
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Image_Matches_Print
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
 
 end IO_Suite;

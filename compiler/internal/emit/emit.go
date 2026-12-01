@@ -1970,8 +1970,9 @@ const mainHeadFlag = "Gada_Main_Head"
 
 // declsMayRaise reports whether any head define's initialiser can raise
 // at run time: it calls a function, indexes, slices, asserts, divides,
-// shifts, converts, receives or dereferences. Literals, plain names and
-// wrapping arithmetic cannot.
+// shifts, receives, dereferences or panics. Literals, plain names,
+// wrapping arithmetic, conversions (integer conversions wrap) and the
+// other builtins cannot.
 func declsMayRaise(e *emitter, decls []*ir.Assign) bool {
 	for _, a := range decls {
 		for _, x := range a.RHS {
@@ -1986,10 +1987,12 @@ func declsMayRaise(e *emitter, decls []*ir.Assign) bool {
 func (e *emitter) mayRaise(x ir.Expr) bool {
 	switch x := x.(type) {
 	case *ir.Call, *ir.IndexExpr, *ir.SliceExpr, *ir.TypeAssert,
-		*ir.ChanRecv, *ir.Convert, *ir.MakeSlice:
+		*ir.ChanRecv, *ir.MakeSlice:
 		return true
 	case *ir.BuiltinCall:
-		return x.Name != "len" && x.Name != "cap"
+		// len, cap, append, recover, delete and the []byte/string
+		// conversions cannot fail; panic is the one that raises.
+		return x.Name == "panic"
 	case *ir.BinOp:
 		switch x.Op {
 		case "/", "%", "<<", ">>":
@@ -5443,7 +5446,18 @@ func isFmtPrintln(x ir.Expr) bool {
 // overload error (Float/Bool faithful rendering is Phase 4 work). The
 // zero-argument form `fmt.Println()` emits just New_Line.
 func (e *emitter) emitFmtPrintln(c *ir.Call) {
-	for i, a := range e.forwardedArgs(c.Args) {
+	args := e.forwardedArgs(c.Args)
+	// Go evaluates every operand before printing any: when an operand
+	// after the first can raise (a call, an index, a division, ...),
+	// render them all to strings first, so one that panics leaves
+	// nothing half-printed.
+	for i, a := range args {
+		if i > 0 && exprAny(a, e.mayRaise) {
+			e.emitFmtPrintlnEvaluated(args)
+			return
+		}
+	}
+	for i, a := range args {
 		if i > 0 {
 			e.println(`Print (" ");`)
 		}
@@ -5457,6 +5471,33 @@ func (e *emitter) emitFmtPrintln(c *ir.Call) {
 		e.println("Print (" + e.typedOperand(a, nil) + ");")
 	}
 	e.println("New_Line;")
+}
+
+// emitFmtPrintlnEvaluated is fmt.Println whose operands are rendered to
+// strings (Gada.Core.IO.Image, or an `any`'s Image) before any is
+// printed.
+func (e *emitter) emitFmtPrintlnEvaluated(args []ir.Expr) {
+	e.println("declare")
+	e.indent++
+	for i, a := range args {
+		v := "Gada.Core.IO.Image (" + e.typedOperand(a, nil) + ")"
+		if e.isAnyExpr(a) {
+			v = anyPkg + ".Image (" + e.emitExpr(a) + ")"
+		}
+		e.println(fmt.Sprintf("Gada_Arg_%d : constant String := %s;", i+1, v))
+	}
+	e.indent--
+	e.println("begin")
+	e.indent++
+	for i := range args {
+		if i > 0 {
+			e.println(`Print (" ");`)
+		}
+		e.println(fmt.Sprintf("Print (Gada_Arg_%d);", i+1))
+	}
+	e.println("New_Line;")
+	e.indent--
+	e.println("end;")
 }
 
 // emitExprStmt renders Go's bare expression-statement (e.g. a stray

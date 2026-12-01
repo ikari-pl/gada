@@ -596,3 +596,44 @@ func main() { defer rec(); g() }`)
 		"end;",
 		"Gada.Core.Process.Unhandled (E);")
 }
+
+// fmt.Println whose later operand can raise renders every operand to a
+// string before printing any (Go evaluates them all first), so a panic
+// leaves nothing half-printed (regression: conformance
+// lang_println_eval_order printed "value " first). Operands that cannot
+// raise keep the plain Print run.
+func TestPrintlnEvaluatesOperandsFirst(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func show() { fmt.Println("rec:", recover()) }
+func div(a, b int) {
+	defer show()
+	fmt.Println("value", a/b)
+}
+func main() { div(1, 0) }`)
+	wantInOrder(t, out,
+		"procedure Div",
+		"declare",
+		`Gada_Arg_1 : constant String := Gada.Core.IO.Image ("value");`,
+		"Gada_Arg_2 : constant String := Gada.Core.IO.Image (A / B);",
+		"begin",
+		"Print (Gada_Arg_1);",
+		`Print (" ");`,
+		"Print (Gada_Arg_2);",
+		"New_Line;",
+		"end;")
+	// show's operands cannot raise (recover() is an `any`).
+	wantInOrder(t, out, "procedure Show is", `Print ("rec:");`,
+		"Print (Gada.Std.Any_Values.Image (Panic_Of_Any.Recover (Gada_Recover_Token)));")
+	any := mustGoToAda(t, `package main
+import "fmt"
+func f() int { return 1 }
+func main() {
+	r := recover()
+	fmt.Println(r, f())
+}`)
+	wantInOrder(t, any,
+		"Gada_Arg_1 : constant String := Gada.Std.Any_Values.Image (R);",
+		"Gada_Arg_2 : constant String := Gada.Core.IO.Image (F);")
+}

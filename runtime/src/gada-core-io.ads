@@ -52,6 +52,24 @@ package Gada.Core.IO is
    procedure Print (Item : Gada.Core.Ints.Uint64);
    procedure Print (Item : Gada.Core.Ints.Uintptr);
 
+   --  The text the matching Print writes, as a String. fmt.Println
+   --  evaluates every operand before printing any (an operand that
+   --  panics prints nothing), so the compiler renders operands that
+   --  can raise through these first, then prints the strings.
+   function Image (Text : String) return String;
+   function Image (Item : Integer) return String;
+   function Image (Item : Gada.Core.Ints.Int) return String;
+   function Image (Item : Gada.Core.Ints.Int8) return String;
+   function Image (Item : Gada.Core.Ints.Int16) return String;
+   function Image (Item : Gada.Core.Ints.Int32) return String;
+   function Image (Item : Gada.Core.Ints.Int64) return String;
+   function Image (Item : Gada.Core.Ints.Uint) return String;
+   function Image (Item : Gada.Core.Ints.Uint8) return String;
+   function Image (Item : Gada.Core.Ints.Uint16) return String;
+   function Image (Item : Gada.Core.Ints.Uint32) return String;
+   function Image (Item : Gada.Core.Ints.Uint64) return String;
+   function Image (Item : Gada.Core.Ints.Uintptr) return String;
+
    procedure New_Line;
    --  Write a single line terminator (LF on Unix) to the current
    --  default output. Terminates a `fmt.Println` after its operands.

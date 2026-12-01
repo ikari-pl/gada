@@ -29,12 +29,13 @@ func main() {
 	wantInOrder(t, out,
 		"with Gada.Core.Ints; use Gada.Core.Ints;",
 		"N : Gada.Core.Ints.Int := 3;",
-		"Print (Gada.Core.Ints.Int'(5));",
-		"Print (Gada.Core.Ints.Shl (One, Gada.Core.Ints.Shift_Count (N)));",
-		"Print (Gada.Core.Ints.Shl (Gada.Core.Ints.Int'(1), Gada.Core.Ints.Shift_Count (N)));",
-		"Print (Gada.Core.Ints.Shr (One, 2));",
-		`Print (Gada.Std.Strings.Repeat ("ab", Integer (N)));`,
-		`Print (Gada.Core.Ints.Int (Gada.Std.Strings.Index ("abc", "c")));`,
+		"Gada_Arg_1 : constant String := Gada.Core.IO.Image (Gada.Core.Ints.Int'(5));",
+		// A shift by a signed count can raise: operands render first.
+		"Gada_Arg_2 : constant String := Gada.Core.IO.Image (Gada.Core.Ints.Shl (One, Gada.Core.Ints.Shift_Count (N)));",
+		"Gada_Arg_3 : constant String := Gada.Core.IO.Image (Gada.Core.Ints.Shl (Gada.Core.Ints.Int'(1), Gada.Core.Ints.Shift_Count (N)));",
+		"Gada_Arg_4 : constant String := Gada.Core.IO.Image (Gada.Core.Ints.Shr (One, 2));",
+		`Gada_Arg_1 : constant String := Gada.Core.IO.Image (Gada.Std.Strings.Repeat ("ab", Integer (N)));`,
+		`Gada_Arg_2 : constant String := Gada.Core.IO.Image (Gada.Core.Ints.Int (Gada.Std.Strings.Index ("abc", "c")));`,
 		"and not 32")
 }
 
@@ -188,12 +189,13 @@ func main() {
 	b := 2
 	fmt.Println(a/-b, -a/b, - -a, ^-a, a / +b)
 }`)
+	// The divisions can raise, so the operands render before printing.
 	wantInOrder(t, out,
-		"Print (A / (-B));",
-		"Print ((-A) / B);",
-		"Print (-(-A));",
-		"Print (not (-A));",
-		"Print (A / (+B));")
+		"Gada_Arg_1 : constant String := Gada.Core.IO.Image (A / (-B));",
+		"Gada_Arg_2 : constant String := Gada.Core.IO.Image ((-A) / B);",
+		"Gada_Arg_3 : constant String := Gada.Core.IO.Image (-(-A));",
+		"Gada_Arg_4 : constant String := Gada.Core.IO.Image (not (-A));",
+		"Gada_Arg_5 : constant String := Gada.Core.IO.Image (A / (+B));")
 }
 
 // TestEmitSignedLoopGuard pins the guard on a signed counting loop:

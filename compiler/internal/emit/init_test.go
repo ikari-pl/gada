@@ -122,9 +122,9 @@ func main() {
 }
 
 // mayRaise classifies head-define initialisers: calls, indexing,
-// division, shifts, conversions, receives, pointer dereferences and
-// builtins other than len/cap can raise; literals, names, wrapping
-// arithmetic, struct fields and stdlib package members cannot.
+// division, shifts, receives, pointer dereferences and panic can raise;
+// literals, names, wrapping arithmetic, conversions, the other
+// builtins, struct fields and stdlib package members cannot.
 func TestMayRaise(t *testing.T) {
 	t.Parallel()
 	e := newEmitter("main", &ir.File{})
@@ -143,9 +143,11 @@ func TestMayRaise(t *testing.T) {
 		{&ir.BinOp{Op: "<<", X: idn("a"), Y: idn("b")}, true},
 		{&ir.Call{Fun: idn("f")}, true},
 		{&ir.IndexExpr{X: idn("s"), Index: litInt("0")}, true},
-		{&ir.Convert{X: idn("a"), To: &ir.IntType{Kind: "int8"}}, true},
+		{&ir.Convert{X: idn("a"), To: &ir.IntType{Kind: "int8"}}, false},
 		{&ir.BuiltinCall{Name: "len", Args: []ir.Expr{idn("s")}}, false},
-		{&ir.BuiltinCall{Name: "append", Args: []ir.Expr{idn("s"), litInt("1")}}, true},
+		{&ir.BuiltinCall{Name: "append", Args: []ir.Expr{idn("s"), litInt("1")}}, false},
+		{&ir.BuiltinCall{Name: "recover"}, false},
+		{&ir.BuiltinCall{Name: "panic", Args: []ir.Expr{litInt("1")}}, true},
 		{&ir.Selector{X: idn("time"), Sel: "Second"}, false},
 		{&ir.Selector{X: idn("v"), Sel: "X"}, false},
 		{&ir.Selector{X: idn("p"), Sel: "X"}, true},

@@ -3072,6 +3072,12 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	usesPanic := len(defers) > 0 && e.needsCorePanic
 	e.curPanicFrame = usesPanic
 	e.curRecoverToken = e.needsCorePanic && bodyCallsRecover(fn.Body)
+	// A deferred `x.M()` arms the token by method name alone (the
+	// concrete method behind an interface is unknown statically), so
+	// every method named like one that recovers takes the token too,
+	// recover() or not: otherwise a helper it calls could take it.
+	takesToken := e.curRecoverToken ||
+		(e.needsCorePanic && fn.Receiver != nil && e.recoverMethods[fn.Name])
 
 	// When the function uses both `defer` and `panic`/`recover`, the
 	// Defer_Block declarations must live *inside* the begin..end the
@@ -3085,7 +3091,10 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	// --- declarative region ---
 	e.indent++
 	// The recover token must be taken before anything else runs.
-	e.emitFrameDecls(e.curRecoverToken, usesPanic)
+	e.emitFrameDecls(takesToken, usesPanic)
+	if takesToken && !e.curRecoverToken {
+		e.println("pragma Unreferenced (" + recoverArm + ");")
+	}
 	if usesPanic {
 		e.emitResultSlotDecl(fn)
 	}

@@ -448,3 +448,39 @@ func main() { fmt.Println(named()) }`)
 		"Panic_Of_Any.Settle (E, Gada_Panic_Base, Gada_Defer_Panicked);",
 		"return N;")
 }
+
+// A method named like one that calls recover() takes Go's recover token
+// on entry even when it does not call recover() itself: a deferred
+// `x.M()` arms the token by method name, and a helper the method calls
+// must not find it armed (regression: conformance
+// lang_recover_method_helper, where Beta.Handle's helper recovered).
+func TestRecoverMethodNameTakesToken(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+import "fmt"
+type H interface{ Handle(); Other() }
+type A struct{ n int }
+type B struct{ n int }
+func (a A) Handle() { fmt.Println(recover()) }
+func (a A) Other() {}
+func helper() { fmt.Println(recover()) }
+func (b B) Handle() { helper() }
+func (b B) Other() { helper() }
+func run(h H) { defer h.Handle(); h.Other(); panic("boom") }
+func main() { run(A{1}); run(B{1}) }`)
+	files, err := PackageFiles(pkg)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	out := flattenSpaces(files["main_types.adb"])
+	wantInOrder(t, out,
+		"procedure Handle (B : ",
+		"Gada_Recover_Token : constant Natural := Panic_Of_Any.Take_Recover_Token;",
+		"pragma Unreferenced (Gada_Recover_Token);",
+		"Helper;")
+	other := out[strings.Index(out, "procedure Other (B : "):]
+	other = other[:strings.Index(other, "end Other;")]
+	if strings.Contains(other, "Take_Recover_Token") {
+		t.Errorf("a method with another name takes no token:\n%s", other)
+	}
+}

@@ -186,4 +186,9 @@ lcov --quiet \
 
 echo
 echo "=== lcov --summary $LCOV_OUT ==="
-lcov --summary "$LCOV_OUT"
+# Same consistency waivers as capture/extract: lcov 2.x flags an Ada
+# expression function whose function record is hit but whose case
+# expression lines carry no counts (gada-std-any_values.adb Go_Name on
+# Linux gcov) and would otherwise abort the summary.
+lcov --summary "$LCOV_OUT" \
+     --ignore-errors inconsistent,inconsistent

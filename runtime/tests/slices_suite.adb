@@ -5,6 +5,7 @@
 --  `tests/test_runner.adb` (tracked in `docs/imperfections.md`).
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Core.Slices;
@@ -79,6 +80,9 @@ package body Slices_Suite is
       Register_Routine
         (T, Test_From_Array_Independent_Of_Source'Access,
          "From_Array does not retain caller's array by reference");
+      Register_Routine
+        (T, Test_Index_Past_Length'Access,
+         "An index past the length raises Go's index panic text");
    end Register_Tests;
 
    ---------------------------------------------------------------
@@ -331,5 +335,32 @@ package body Slices_Suite is
       Assert (Int_Slices.Element (S, 3) = 3,
               "S[3] should retain the original value, not follow Items");
    end Test_From_Array_Independent_Of_Source;
+
+   procedure Test_Index_Past_Length
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      --  Length 3 inside capacity 10: index 4 (Go's s[3]) is inside the
+      --  backing but not the slice.
+      S    : constant Int_Slices.Slice :=
+        Int_Slices.Make_Slice (Length => 3, Capacity => 10);
+      Want : constant String := "index out of range [3] with length 3";
+   begin
+      begin
+         Assert (Int_Slices.Element (S, 4) = 0, "Element must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                    "Element: " & Ada.Exceptions.Exception_Message (E));
+      end;
+      begin
+         Int_Slices.Set_Element (S, 4, 1);
+         Assert (False, "Set_Element must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                    "Set_Element: " & Ada.Exceptions.Exception_Message (E));
+      end;
+   end Test_Index_Past_Length;
 
 end Slices_Suite;

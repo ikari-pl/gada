@@ -38,6 +38,9 @@ package body Process_Suite is
         (T, Test_Unhandled_Panic'Access,
          "Unhandled_Panic reports and exits 2");
       Register_Routine (T, Test_Finish_Code'Access, "Finish passes code");
+      Register_Routine
+        (T, Test_Runtime_Error_Text'Access,
+         "Runtime_Error_Text is Go's runtime-error wording");
    end Register_Tests;
 
    procedure Test_Exit_Main (T : in out AUnit.Test_Cases.Test_Case'Class) is
@@ -134,5 +137,54 @@ package body Process_Suite is
       Process.Set_Exit_Handler (null);
       Assert (Last_Code = 7, "Finish forwards the status");
    end Test_Finish_Code;
+
+   procedure Test_Runtime_Error_Text
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      --  Runtime_Error_Text of a Constraint_Error with message Msg.
+      function Text (Msg : String) return String;
+      function Text (Msg : String) return String is
+      begin
+         raise Constraint_Error with Msg;
+      exception
+         when E : Constraint_Error =>
+            return Process.Runtime_Error_Text (E);
+      end Text;
+
+      procedure Check (Msg, Want : String);
+      procedure Check (Msg, Want : String) is
+         Got : constant String := Text (Msg);
+      begin
+         Assert (Got = Want, "for """ & Msg & """ got """ & Got & """");
+      end Check;
+   begin
+      Check ("main.adb:12 divide by zero",
+             "runtime error: integer divide by zero");
+      Check ("main.ads:3 index check failed",
+             "runtime error: index out of range");
+      Check ("x.adb:9 access check failed",
+             "runtime error: invalid memory address or nil pointer"
+             & " dereference");
+      Check ("index out of range [5] with length 3",
+             "runtime error: index out of range [5] with length 3");
+      Check ("t.adb:1 range check failed",
+             "runtime error: range check failed");
+      Check ("notafile:1 x", "runtime error: notafile:1 x");
+      Check (" lead", "runtime error:  lead");
+      Check ("interface conversion: interface {} is string, not int",
+             "interface conversion: interface {} is string, not int");
+      Check ("", "runtime error: CONSTRAINT_ERROR");
+      --  Unhandled_Panic with Go's report text exits 2.
+      Process.Set_Exit_Handler (Record_Only'Access);
+      Last_Code := -1;
+      begin
+         raise Constraint_Error;
+      exception
+         when E : Constraint_Error =>
+            Process.Unhandled_Panic ("10 [recovered]", E);
+      end;
+      Process.Set_Exit_Handler (null);
+      Assert (Last_Code = Process.Panic_Exit_Status, "exits 2");
+   end Test_Runtime_Error_Text;
 
 end Process_Suite;

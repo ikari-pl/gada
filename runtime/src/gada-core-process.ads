@@ -37,7 +37,7 @@ package Gada.Core.Process is
    --  Go: a runtime error (any Ada exception other than a Go panic:
    --  a failed index, range or overflow check, ...) escaped main.
    --  Report it on standard error the way Go reports one — first line
-   --  "panic: runtime error: <message>" — followed by GNAT's own line
+   --  "panic: " & Runtime_Error_Text (E) — followed by GNAT's own line
    --  ("raised NAME : message"), then Finish (Panic_Exit_Status).
    procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence);
 
@@ -45,6 +45,26 @@ package Gada.Core.Process is
    --  Panicking occurrence, whose message is v's image: report
    --  "panic: <v>" on standard error, then Finish (Panic_Exit_Status).
    procedure Unhandled_Panic (E : Ada.Exceptions.Exception_Occurrence);
+
+   --  Go: a panic escaped main and Message is Go's report text for it
+   --  (the panic value, preceded by any panics it aborted or followed:
+   --  "10 [recovered]" & LF & HT & "panic: 20"). Report "panic: " &
+   --  Message, then GNAT's line for E (the Ada occurrence that carried
+   --  it), then Finish (Panic_Exit_Status).
+   procedure Unhandled_Panic
+     (Message : String; E : Ada.Exceptions.Exception_Occurrence);
+
+   --  Go's error text for the runtime error that the Ada exception E
+   --  raised: "runtime error: " followed by Go's wording for a failed
+   --  check GNAT reports ("integer divide by zero", "index out of
+   --  range", "invalid memory address or nil pointer dereference"),
+   --  else E's message with GNAT's "file:line " prefix dropped (the
+   --  runtime raises Go-worded messages itself, e.g. "index out of
+   --  range [5] with length 3"), else E's exception name. A message
+   --  already in Go's "interface conversion: ..." form (a failed type
+   --  assertion, which Go does not prefix) is returned unchanged.
+   function Runtime_Error_Text
+     (E : Ada.Exceptions.Exception_Occurrence) return String;
 
    --  Test seam: the procedure Finish calls last. The default (null)
    --  is GNAT.OS_Lib.OS_Exit; AUnit installs one that records the code

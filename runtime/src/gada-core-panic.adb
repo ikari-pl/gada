@@ -361,6 +361,11 @@ package body Gada.Core.Panic is
 
    procedure Goroutine_Exit (E : Ada.Exceptions.Exception_Occurrence) is
    begin
+      --  Every frame with deferred calls turns a runtime error into a
+      --  pending panic and re-raises Panicking, so a Constraint_Error
+      --  that reaches here crossed none: nothing captured it yet, and
+      --  Main_Exit (Depth 0) would take it for a recovered one.
+      Capture (E);
       Main_Exit (E, 0, False);
    end Goroutine_Exit;
 

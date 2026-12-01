@@ -546,6 +546,21 @@ package body Panic_Suite is
       Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status,
               "an unrecovered goroutine panic exits 2");
       Drain;
+      --  A runtime error no frame captured (the goroutine had no
+      --  deferred calls) is still a crash, not a recovered panic.
+      Last_Code := -1;
+      begin
+         raise Constraint_Error with "divide by zero";
+      exception
+         when E : Constraint_Error =>
+            Int_Panic.Goroutine_Exit (E);
+      end;
+      Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status,
+              "an uncaptured goroutine runtime error exits 2");
+      Assert (Ada.Strings.Unbounded.To_String (Last_Text)
+              = "runtime error: integer divide by zero",
+              "reported as Go's runtime error");
+      Drain;
       Last_Code := -1;
       begin
          raise Constraint_Error;

@@ -56,6 +56,10 @@ package Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Closure_Of_No_Goroutine_Is_Null
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Yield_Loop_Runs_Unparked_Goroutine
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Yield_Loop_Runs_Fresh_Spawn
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Panic_Isolation_Across_Goroutines
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Panic_Main_Fallback

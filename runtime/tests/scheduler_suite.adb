@@ -19,6 +19,7 @@
 --  rather than racy shared counters.
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Real_Time;
 with Ada.Task_Identification;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
@@ -44,6 +45,56 @@ package body Scheduler_Suite is
    procedure Body_That_Raises;
    procedure Panic_Isolation_Body;
    procedure Closure_Worker;
+   procedure Spinner_Body;
+   procedure Park_Then_Release_Body;
+   procedure Release_Body;
+
+   --  ## Yield-loop fairness (Test_Yield_Loop_Runs_Unparked_Goroutine
+   --  and Test_Yield_Loop_Runs_Fresh_Spawn)
+   --
+   --  Spinner_Body yield-loops until another goroutine sets
+   --  Spin_Release — the shape of a select-polling receiver waiting
+   --  for a sender. On one worker the release must come from a
+   --  goroutine that is NOT in the worker's Local list: one Unpark'd
+   --  into its Inbox, or one freshly spawned into Items. The spinner
+   --  gives up after Spin_Limit (and records it) so a starving
+   --  scheduler fails the test instead of hanging the suite.
+   Spin_Limit       : constant Ada.Real_Time.Time_Span :=
+     Ada.Real_Time.Seconds (2);
+   Spin_Release     : Boolean := False with Atomic;
+   Spin_Started     : Boolean := False with Atomic;
+   Spin_Gave_Up     : Boolean := False with Atomic;
+   Spin_Done        : Boolean := False with Atomic;
+   Parker_Reached   : Boolean := False with Atomic;
+   The_Parker       : Goroutine_Id := No_Goroutine;
+
+   procedure Spinner_Body is
+      use type Ada.Real_Time.Time;
+      Deadline : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Spin_Limit;
+   begin
+      Spin_Started := True;
+      while not Spin_Release loop
+         if Ada.Real_Time.Clock > Deadline then
+            Spin_Gave_Up := True;
+            exit;
+         end if;
+         Gada.Async.Scheduler.Yield;
+      end loop;
+      Spin_Done := True;
+   end Spinner_Body;
+
+   procedure Park_Then_Release_Body is
+   begin
+      Parker_Reached := True;
+      Gada.Async.Scheduler.Park;
+      Spin_Release := True;
+   end Park_Then_Release_Body;
+
+   procedure Release_Body is
+   begin
+      Spin_Release := True;
+   end Release_Body;
 
    procedure Increment_Once is
    begin
@@ -486,6 +537,15 @@ package body Scheduler_Suite is
         (T, Test_Closure_Of_No_Goroutine_Is_Null'Access,
          "Closure (No_Goroutine) returns Null_Address — generated "
          & "Go_Worker code can call Closure (Current) unconditionally");
+      Register_Routine
+        (T, Test_Yield_Loop_Runs_Unparked_Goroutine'Access,
+         "A goroutine yield-looping on a worker does not starve a "
+         & "goroutine Unpark'd into that worker's Inbox (select-poll "
+         & "receiver vs the sender it unparked; lang_chan_stream)");
+      Register_Routine
+        (T, Test_Yield_Loop_Runs_Fresh_Spawn'Access,
+         "A goroutine yield-looping on the only worker does not "
+         & "starve a goroutine freshly spawned into the shared queue");
    end Register_Tests;
 
    procedure Test_Init_Shutdown_Empty
@@ -1029,5 +1089,87 @@ package body Scheduler_Suite is
               "Closure (No_Goroutine) must be Null_Address so generated "
               & "Go_Worker code can call Closure (Current) blind");
    end Test_Closure_Of_No_Goroutine_Is_Null;
+
+   --  Wait (bounded) for Spinner_Body to finish, then report.
+   procedure Await_Spinner (What : String);
+   procedure Await_Spinner (What : String) is
+   begin
+      for Attempt in 1 .. 5_000 loop
+         exit when Spin_Done;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Done, What & ": spinner never finished");
+      Assert (not Spin_Gave_Up,
+              What & ": the yield-looping spinner ran for"
+              & Ada.Real_Time.To_Duration (Spin_Limit)'Image
+              & " s without the releasing goroutine getting a turn");
+   end Await_Spinner;
+
+   procedure Reset_Spin_State;
+   procedure Reset_Spin_State is
+   begin
+      Spin_Release := False;
+      Spin_Started := False;
+      Spin_Gave_Up := False;
+      Spin_Done := False;
+      Parker_Reached := False;
+   end Reset_Spin_State;
+
+   procedure Test_Yield_Loop_Runs_Unparked_Goroutine
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  One worker: the parker runs first and parks; then the
+      --  spinner yield-loops, so the worker's Local list is never
+      --  empty. Main Unparks the parker into the worker's Inbox. The
+      --  worker used to drain Local only, never Pop, so the parker
+      --  starved and the spinner spun forever.
+      Reset_Spin_State;
+      Shutdown;
+      Init (Workers => 1);
+      The_Parker := Spawn (Park_Then_Release_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Parker_Reached;
+         delay 0.001;
+      end loop;
+      Assert (Parker_Reached, "parker goroutine did not run");
+
+      Unused_G := Spawn (Spinner_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Spin_Started;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Started, "spinner goroutine did not start");
+
+      Unpark (The_Parker);
+      Await_Spinner ("unparked goroutine");
+      Shutdown;
+   end Test_Yield_Loop_Runs_Unparked_Goroutine;
+
+   procedure Test_Yield_Loop_Runs_Fresh_Spawn
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  One worker, busy with a yield-looping spinner: a goroutine
+      --  spawned now lands in the shared Items queue, which the
+      --  worker used to consult only once Local was empty.
+      Reset_Spin_State;
+      Shutdown;
+      Init (Workers => 1);
+      Unused_G := Spawn (Spinner_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Spin_Started;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Started, "spinner goroutine did not start");
+
+      Unused_G := Spawn (Release_Body'Access);
+      Await_Spinner ("freshly spawned goroutine");
+      Shutdown;
+   end Test_Yield_Loop_Runs_Fresh_Spawn;
 
 end Scheduler_Suite;

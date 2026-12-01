@@ -88,31 +88,70 @@ package body Gada.Core.IO is
       Print_Image (Item'Image);
    end Print;
 
-   function Image (Text : String) return String is (Text);
+   function Image (Text : String) return String is
+   begin
+      return Text;
+   end Image;
+
    function Image (Item : Integer) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Int) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Int8) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Int16) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Int32) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Int64) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uint) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uint8) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uint16) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uint32) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uint64) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
+
    function Image (Item : Gada.Core.Ints.Uintptr) return String is
-     (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
+   begin
+      return Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left);
+   end Image;
 
    procedure New_Line is
    begin

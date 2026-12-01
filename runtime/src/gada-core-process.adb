@@ -30,7 +30,9 @@ package body Gada.Core.Process is
    end Panic_Ends;
 
    function Running_Panics return Natural is
-     (Natural'Max (0, Integer (Running)));
+   begin
+      return Natural'Max (0, Integer (Running));
+   end Running_Panics;
 
    --  How long Exit_Main waits for panicking goroutines: their
    --  deferred calls should not take long (Go yields 1000 times).
@@ -95,8 +97,10 @@ package body Gada.Core.Process is
    end Unhandled;
 
    function Is_Fatal
-     (E : Ada.Exceptions.Exception_Occurrence) return Boolean
-   is (Ada.Exceptions.Exception_Identity (E) = Storage_Error'Identity);
+     (E : Ada.Exceptions.Exception_Occurrence) return Boolean is
+   begin
+      return Ada.Exceptions.Exception_Identity (E) = Storage_Error'Identity;
+   end Is_Fatal;
 
    procedure Fatal (E : Ada.Exceptions.Exception_Occurrence) is
       Msg : constant String := Ada.Exceptions.Exception_Message (E);

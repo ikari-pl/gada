@@ -83,9 +83,13 @@ package body Gada.Std.Any_Values is
    end From_Runtime_Error;
 
    function Panic_Value (V : Any_Value) return Any_Value is
-     (if Is_Nil (V)
-      then From_Runtime_Error ("runtime error: panic called with nil argument")
-      else V);
+   begin
+      if Is_Nil (V) then
+         return From_Runtime_Error
+           ("runtime error: panic called with nil argument");
+      end if;
+      return V;
+   end Panic_Value;
 
    overriding function "=" (L, R : Any_Value) return Boolean is
      (L.T = R.T

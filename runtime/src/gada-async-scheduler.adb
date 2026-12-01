@@ -963,7 +963,11 @@ package body Gada.Async.Scheduler is
    end Main_Block;
 
    procedure Block_Forever is
-      function Never return Boolean is (False);
+      function Never return Boolean;
+      function Never return Boolean is
+      begin
+         return False;
+      end Never;
       procedure Wait is new Main_Block (Never);
    begin
       if Current_Goroutine = null then

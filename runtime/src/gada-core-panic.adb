@@ -282,9 +282,13 @@ package body Gada.Core.Panic is
    --  (Constraint_Error) or a closed-channel operation.
    function Is_Runtime_Error
      (E : Ada.Exceptions.Exception_Occurrence) return Boolean
-   is (Ada.Exceptions.Exception_Identity (E) = Constraint_Error'Identity
-       or else Ada.Exceptions.Exception_Identity (E)
-               = Gada.Async.Channels.Channel_Closed'Identity);
+   is
+      Id : constant Ada.Exceptions.Exception_Id :=
+        Ada.Exceptions.Exception_Identity (E);
+   begin
+      return Id = Constraint_Error'Identity
+        or else Id = Gada.Async.Channels.Channel_Closed'Identity;
+   end Is_Runtime_Error;
 
    function Is_Go_Panic
      (E : Ada.Exceptions.Exception_Occurrence) return Boolean

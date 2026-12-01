@@ -165,13 +165,13 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 973–976)*
+#### `Block_Forever` — goroutine arm  *(lines 977–980)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 973–975
+   Park;  --  nothing ever unparks it      --  lines 977–979
 end loop;
-end Block_Forever;                        --  line 976
+end Block_Forever;                        --  line 980
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine
@@ -180,21 +180,21 @@ parks and nothing unparks it, so it is never reaped, and
 wait for it forever: no AUnit test can run this arm and still finish.
 The main-task arm (`Main_Block` on an operation that never completes,
 ending in the deadlock report) is covered by `deadlock_suite`
-(`Test_Block_Forever`). Line 976 is listed because Linux lcov may flag
+(`Test_Block_Forever`). Line 980 is listed because Linux lcov may flag
 the block end after an infinite loop.
 
 ---
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 487–488)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 488–489)*
 
 ```ada
 C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 487
-   raise Channel_Closed                               --  line 488
-     with "Gada.Async.Channels.Bounded.Send: closed during park";
+   Free_Slot (Slot);                                  --  line 488
+   raise Channel_Closed                               --  line 489
+     with Send_On_Closed;
 end if;
 ```
 
@@ -216,13 +216,13 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Send` — `Park_Sender` room-race recheck  *(lines 493–494)*
+#### `Send` — `Park_Sender` room-race recheck  *(lines 494–495)*
 
 ```ada
 if Stored then
    --  Room appeared between Try_Buffered_Send and Park_Sender.
-   Free_Slot (Slot);                                  --  line 493
-   return;                                            --  line 494
+   Free_Slot (Slot);                                  --  line 494
+   return;                                            --  line 495
 end if;
 ```
 
@@ -282,19 +282,19 @@ them here documents the testability gap, not their value.
 
 ### `runtime/src/gada-async-channels-unbounded.adb`
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 417–419, 422–424)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 418–420, 423–425)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 417
-   OK := True;          --  line 418
-   return;              --  line 419
+   Free_Slot (Slot);   --  line 418
+   OK := True;          --  line 419
+   return;              --  line 420
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 422
-   OK := False;         --  line 423
-   return;              --  line 424
+   Free_Slot (Slot);   --  line 423
+   OK := False;         --  line 424
+   return;              --  line 425
 end if;
 ```
 
@@ -556,7 +556,7 @@ OS_Suite, not excluded.
 
 ### `runtime/src/gada-core-process.adb` (Phase 6 review fixes)
 
-22 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
+55 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
 the process, so it cannot run inside the AUnit runner; Process_Suite
 installs exit handlers (one that raises, one that returns) and covers
 Exit_Main, Finish, Unhandled (with and without a message) and

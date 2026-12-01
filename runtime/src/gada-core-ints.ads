@@ -198,8 +198,13 @@ package Gada.Core.Ints with SPARK_Mode => On is
    function Shift_Count (N : Int8) return Natural is
      (Shift_Count (Int64 (N)))
      with SPARK_Mode => Off, Inline_Always;
+   --  Int spells the check out rather than converting to Int64: Int is
+   --  word-sized, so on 64-bit targets that conversion compiles to
+   --  nothing and the inlined copy carries no code for this line —
+   --  gcov then counts only the never-called out-of-line copy.
    function Shift_Count (N : Int) return Natural is
-     (Shift_Count (Int64 (N)))
+     (if N < 0 then raise Constraint_Error with "negative shift amount"
+      else Natural (Int'Min (N, 64)))
      with SPARK_Mode => Off, Inline_Always;
 
    --  Wrapping signed operators. Unary "-" comes first: "/" uses it

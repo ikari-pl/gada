@@ -491,3 +491,17 @@ reason = "end Encode terminator — see runtime/COVERAGE.md"
 file = "runtime/src/gada-std-encoding-hex.adb"
 lines = [34]
 reason = "end Encode_To_String terminator — see runtime/COVERAGE.md"
+
+# lcov 2.4 terminator blocks of fully executed subprograms whose last
+# call finalizes/frees controlled data or returns an unconstrained
+# String; restructuring only moved the zero. Rationale:
+# runtime/COVERAGE.md (gada-core-panic / gada-std-errors, Phase 9).
+[[exclude]]
+file = "runtime/src/gada-core-panic.adb"
+lines = [137, 189]
+reason = "end Finalize_State / end Push terminators — see runtime/COVERAGE.md"
+
+[[exclude]]
+file = "runtime/src/gada-std-errors.adb"
+lines = [32]
+reason = "end Image terminator — see runtime/COVERAGE.md"

@@ -752,6 +752,36 @@ Std_Encoding_Suite, not excluded.
 
 ---
 
+### `runtime/src/gada-core-panic.adb` / `gada-std-errors.adb` (Phase 9, panic/recover)
+
+panic.adb 137 (`end Finalize_State;`), 189 (`end Push;`) and errors.adb
+32 (`end Image;`) — lcov 2.4 terminator blocks left at 0 although every
+statement of the three subprograms runs (Finalize_State on each reap,
+101 times in the suite, with and without a pending panic; Push's grow
+arm by `panic_suite`'s past-16-nested-panics test; Image for nil and
+non-nil errors by `errors_suite`). Each body ends in a call that
+finalizes or frees controlled data or returns an unconstrained String,
+and the zero most likely belongs to the cleanup block GCC attributes
+to the `end` line, which only an exception propagating out of that
+call would run (not confirmed at the object level). Restructuring was tried
+and only moves the line: Finalize_State with its Free calls first and
+the Panic_Ends test last still leaves `end Finalize_State;` at 0;
+Push's former declare block (`Old` now lives at procedure level) moved
+the zero from the block's `end;` to `end Push;`; Image as a single
+`return` of a conditional expression still leaves `end Image;` at 0,
+and the expression-function form is rejected by lcov ("function ... is
+hit but no contained lines are hit", aab218f). Same fixed toolchain
+property as `gada-async-race.adb:80`.
+
+The sibling miss found with them, `gada-core-ints.ads` Shift_Count for
+`Int`, was a real fix, not an exclusion: the overload converted to
+Int64, which is free for the word-sized Int on 64-bit targets, so the
+inlined copy in the caller carried no code for that line and only the
+never-called out-of-line copy was counted. It now spells out the check
+and is covered by `ints_suite`'s Check_Shift_Count.
+
+---
+
 ### Adding a new exception
 
 1. Confirm the line is **genuinely** untestable in CI (not just

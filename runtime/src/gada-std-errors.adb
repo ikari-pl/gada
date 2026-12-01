@@ -23,12 +23,12 @@ package body Gada.Std.Errors is
    function Message (E : Error) return String is
      (To_String (E.Message));
 
+   --  Not an expression function: lcov rejects that shape ("function
+   --  ... is hit but no contained lines are hit"); the body form leaves
+   --  the `end Image;` terminator at 0 instead, excluded (COVERAGE.md).
    function Image (E : Error_Access) return String is
    begin
-      if E = null then
-         return "<nil>";
-      end if;
-      return Message (E.all);
+      return (if E = null then "<nil>" else Message (E.all));
    end Image;
 
    --  Default Unwrap: the stored Cause. Primitive of Error, so derived

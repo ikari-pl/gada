@@ -134,7 +134,7 @@ package body Gada.Core.Panic is
       end if;
       Free_Pending (S.Pending);
       Free_State (S);
-   end Finalize_State;
+   end Finalize_State;   --  lcov terminator, excluded (COVERAGE.md)
 
    --  Read the current context's state without allocating. Returns
    --  null when no panic has ever happened here — Recover and
@@ -169,24 +169,24 @@ package body Gada.Core.Panic is
    --  Push Value as the newest pending panic.
    procedure Push (Value : Payload_Type);
    procedure Push (Value : Payload_Type) is
-      S : constant State_Access := Get_State;
+      S   : constant State_Access := Get_State;
+      Old : Pending_Access;
    begin
-      --  Full: double the room. Go has no nesting limit.
+      --  Full: double the room. Go has no nesting limit. Old lives at
+      --  procedure level rather than in a declare block: one block
+      --  terminator fewer for lcov to report (COVERAGE.md).
       if S.Pending_Count = S.Pending'Last then
-         declare
-            Old : Pending_Access := S.Pending;
-         begin
-            S.Pending := new Pending_Array (1 .. 2 * Old'Last);
-            S.Pending (Old'Range) := Old.all;
-            Free_Pending (Old);
-         end;
+         Old := S.Pending;
+         S.Pending := new Pending_Array (1 .. 2 * Old'Last);
+         S.Pending (Old'Range) := Old.all;
+         Free_Pending (Old);
       end if;
       S.Pending_Count := @ + 1;
       S.Pending (S.Pending_Count) := (Value => Value, Prefix => <>);
       if S.Pending_Count = 1 then
          Gada.Core.Process.Panic_Begins;  -- Go's runningPanicDefers
       end if;
-   end Push;
+   end Push;   --  lcov terminator, excluded (COVERAGE.md)
 
    --  Pop the newest pending panic of S (Pending_Count > 0).
    function Pop (S : State_Access) return Payload_Type;

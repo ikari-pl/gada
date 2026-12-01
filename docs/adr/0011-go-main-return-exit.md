@@ -56,6 +56,15 @@ with a live ticker hung instead of crashing.
    an explicit exit (`Finish (N)`, the path `os.Exit` must take) ends
    the process without raising, so the handler never rewrites its
    status.
+   *Amended 2026-12-01 (panic(any)/recover() item):* in a program that
+   can panic, main's handler is `Panic_Of_Any.Main_Exit`: an
+   unrecovered Go panic (a `panic(v)`, a runtime error, or a panic
+   escaping a deferred call, which Ada delivers as `Program_Error`)
+   goes to `Unhandled_Panic (Message, E)`, whose first line is Go's
+   `panic: <v>` with the `[recovered]` / aborted-panic chain; a
+   recovered one returns; any other exception still goes to
+   `Unhandled`, whose text is `Gada.Core.Process.Runtime_Error_Text`
+   (Go's wording for divide-by-zero and index checks).
    **An early `return` in main** must reach Exit_Main too: when main
    contains one, its body is wrapped in a `Go_Main_Body : loop` and
    the return lowers to `exit Go_Main_Body;`, which leaves the defer

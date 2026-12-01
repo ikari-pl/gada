@@ -472,8 +472,22 @@ a numbered phase.
       exception message; ADR-0011 amended). Cases `lang_panic_exit`,
       `lang_runtime_error_exit`, `lang_panic_recover_exit`. Left for
       this item: the message of a non-Integer payload.
+      *Progress (2026-12-01):* the payload is Go's `any`
+      (`Gada.Std.Any_Values.Any_Value`; `Gada.Core.Panic` instantiated as
+      `Panic_Of_Any`): panic of every predeclared integer kind, float64,
+      bool, string and error values; recover() as an `any` that prints,
+      compares (`== nil`, `== 3`, `== ErrSentinel`), type-asserts
+      (single and comma-ok) and type-switches; the uncaught report is
+      Go's `panic: <v>` (strings as is, errors by their text, runtime
+      errors `runtime error: …`, a re-panic chain as `panic: 10
+      [recovered]` followed by `panic: 20`). Case `lang_panic_values` passes. Still open
+      before this item is done: `panic(fmt.Sprintf(…))` and
+      `r.(error).Error()` wait on the `std:fmt` / `std:errors` gaps
+      (`std_fmt_Sprintf`, `std_errors_New`); values of user-defined
+      types are rejected at build (`docs/imperfections.md`, "`any`
+      values model only the predeclared types and error").
 
-  - [ ] **`recover()` with no panic in flight returns nil**
+  - [x] **`recover()` with no panic in flight returns nil**
         *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit`, case `lang_recover_no_panic`
         *Verify:* `make conformance CASE=lang_recover_no_panic`
         *Done when:* `fmt.Println(recover())` outside a panic prints
@@ -486,8 +500,11 @@ a numbered phase.
         exit 0 on both sides — a silent wrong answer. Part of the
         `any`-typed payload this item introduces; found by the
         verifier (2026-12-01, `docs/imperfections.md`).
+        *Done (2026-12-01):* recover() returns a
+        `Gada.Std.Any_Values.Any_Value`, nil when nothing is recovered;
+        `recover() != 0` compares that `any` with a boxed `int(0)`.
 
-  - [ ] **`recover()` stops a panic only when called directly by a deferred call the panic ran**
+  - [x] **`recover()` stops a panic only when called directly by a deferred call the panic ran**
         *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit/defer.go`, cases `lang_recover_indirect`, `lang_recover_nested_defer`
         *Verify:* `make conformance CASE=lang_recover_indirect,lang_recover_nested_defer`
         *Done when:* a `recover()` in a helper the deferred function
@@ -498,8 +515,15 @@ a numbered phase.
         `Gada.Core.Panic.Recover` pops the goroutine's pending panic
         from any frame, so both programs recover and exit 0 — silent.
         Found by the verifier (2026-12-01, `docs/imperfections.md`).
+        *Done (2026-12-01):* every function with deferred calls
+        snapshots `Panic_Of_Any.Depth` on entry; its deferred-call
+        closure arms a one-shot recover token (`Arm_Recover`) only for a
+        deferred function that calls recover() itself and only while a
+        panic newer than the frame's snapshot is in flight; that
+        function takes the token on entry and `Recover (Token)` honours
+        it once. State is per goroutine (`Gada.Core.Panic`'s slot).
 
-  - [ ] **A panic raised inside a deferred call is an ordinary, recoverable panic**
+  - [x] **A panic raised inside a deferred call is an ordinary, recoverable panic**
         *Files:* `runtime/src/gada-core-defer.*`, `compiler/internal/emit/defer.go`, cases `lang_panic_in_defer`, `lang_repanic_in_defer`
         *Verify:* `make conformance CASE=lang_panic_in_defer,lang_repanic_in_defer`
         *Done when:* `panic(v)` inside a deferred call — while the
@@ -512,8 +536,16 @@ a numbered phase.
         exception"), which no `recover()` catches: the program dies
         with exit 2 where Go exits 0. Found by the verifier
         (2026-12-01, `docs/imperfections.md`).
+        *Done (2026-12-01):* the deferred-call closure catches the
+        panic (`Deferred_Raise`: it replaces the frame's older panic,
+        whose text joins the report chain) and lets Ada raise its
+        `Program_Error`; the frame handler (`Settle`) and main's
+        (`Main_Exit`) treat that as the recorded Go panic, so later
+        deferred calls and callers can recover it. A recovered panic
+        that came after a completed `return` keeps the returned values
+        (case `lang_panic_after_return`).
 
-  - [ ] **Runtime errors are recoverable panics**
+  - [x] **Runtime errors are recoverable panics**
         *Files:* `runtime/src/gada-core-panic.*`, `compiler/internal/emit/defer.go`, case `lang_recover_runtime_error`
         *Verify:* `make conformance CASE=lang_recover_runtime_error`
         *Done when:* an index out of range and an integer divide by zero
@@ -525,6 +557,15 @@ a numbered phase.
         Go exits 0. The unrecovered path already matches Go
         (`lang_runtime_error_exit`). Found by the verifier (2026-12-01,
         `docs/imperfections.md`).
+        *Done (2026-12-01):* a frame with deferred calls turns a
+        `Constraint_Error` into a pending panic before they run
+        (`Capture`), whose value is a `runtime.Error` with Go's text
+        (`runtime error: index out of range [5] with length 3` — the
+        slice runtime now checks the index against the length, not the
+        capacity — `runtime error: integer divide by zero`, and a failed
+        `any` assertion's `interface conversion: …`). Other Ada
+        exceptions (`Storage_Error`, a genuine `Program_Error`) are not
+        Go panics and are never recovered.
 
   - [ ] **An unrecovered panic in a goroutine ends the program**
         *Files:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`), `runtime/src/gada-core-process.*`, case `lang_goroutine_panic`

@@ -106,7 +106,7 @@ package Gada.Std.Time is
    --  firing time.Time; the port discards it — receives are usually
    --  `<-time.After(d)` in statement/select position).
    package Time_Channels is
-      new Gada.Async.Channels.Unbounded (Boolean);
+      new Gada.Async.Channels.Unbounded (Boolean, False);
 
    --  One queue entry per live timer (heap, owned by the queue while
    --  pending). No task per timer: a single library-level service

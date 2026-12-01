@@ -57,5 +57,7 @@ package Channels_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Park_Sender_Race_Does_Not_Strand_Sender
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Closed_Receive_Delivers_Record_And_String_Zero
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
 
 end Channels_Suite;

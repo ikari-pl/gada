@@ -1205,8 +1205,13 @@ func (e *emitter) emitSliceInstantiations() {
 }
 
 // emitChannelInstantiations writes one
-// `package Channels_Of_<T> is new Gada.Async.Channels.Bounded (Element_Type => <T>);`
+// `package Channels_Of_<T> is new Gada.Async.Channels.Bounded (Element_Type => <T>, Default_Element => <zero>);`
 // line per distinct chan element type collected in chanElemOrder.
+// Default_Element is the element type's Go zero (zeroLiteralOf, the
+// same literal the matching Selectors_Of_<T> passes, so the selector's
+// formal package statically matches): a receive from a closed, drained
+// channel must deliver it, and the runtime cannot synthesise one for a
+// private formal.
 // Channels are always Bounded in Phase 3 — `make (chan T)`
 // (unbuffered) lowers to Bounded.Make (1) per the runtime spec; a
 // future Channels.Synchronous / Channels.Unbuffered package would
@@ -1215,7 +1220,8 @@ func (e *emitter) emitSliceInstantiations() {
 func (e *emitter) emitChannelInstantiations() {
 	for _, k := range e.chanElemOrder {
 		e.println("package Channels_Of_" + k +
-			" is new Gada.Async.Channels.Bounded (Element_Type => " + adaOfBase(k) + ");")
+			" is new Gada.Async.Channels.Bounded (Element_Type => " + adaOfBase(k) +
+			", Default_Element => " + zeroLiteralOf(e.chanElems[k]) + ");")
 	}
 }
 

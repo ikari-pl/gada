@@ -1101,7 +1101,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int);", // may wrap; matched via flattenSpaces below
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
 			"package Selectors_Of_Int is new Gada.Async.Selector",
 			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",
@@ -1150,7 +1150,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int);", // may wrap; matched via flattenSpaces below
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
 			"package Selectors_Of_Int is new Gada.Async.Selector",
 			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",

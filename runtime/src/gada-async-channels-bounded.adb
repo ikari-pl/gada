@@ -304,6 +304,7 @@ package body Gada.Async.Channels.Bounded is
 
          --  Buffer empty. If closed, return ok=False.
          if Closed_F then
+            V := Default_Element;
             Got := False;
             Closed := True;
             return;
@@ -345,6 +346,7 @@ package body Gada.Async.Channels.Bounded is
             return;
          end if;
          if Closed_F then
+            V      := Default_Element;
             Got    := False;
             Closed := True;
             return;
@@ -388,10 +390,7 @@ package body Gada.Async.Channels.Bounded is
             begin
                Receivers.Delete_First;
                R.OK := False;
-               --  R.Value is left at its initialised default — Go's
-               --  zero-value semantics. Element_Type's default is
-               --  whatever the instantiation provides (Integer => 0,
-               --  String => "", record types => their defaults).
+               R.Value := Default_Element;   --  Go's zero value
                Scheduler.Unpark (R.G);
             end;
          end loop;
@@ -531,13 +530,8 @@ package body Gada.Async.Channels.Bounded is
       end if;
       if Was_Closed then
          --  Buffer empty + channel closed — Go's zero-value-with-ok
-         --  -false. V is left untouched: Ada cannot synthesise a
-         --  portable "zero" for an arbitrary private formal
-         --  Element_Type. The spec documents this; the Phase 4
-         --  compiler-emit lowers Go's `v, ok := <-c` to a fresh v
-         --  declaration which Go zero-initialises by spec, so the
-         --  end-user-visible behaviour matches Go even though the
-         --  runtime's V parameter is technically untouched here.
+         --  -false; Try_Buffered_Receive already set V to
+         --  Default_Element.
          OK := False;
          return;
       end if;
@@ -648,8 +642,8 @@ package body Gada.Async.Channels.Bounded is
          --  Buffer empty + closed: surface the comma-ok-False shape
          --  to the select-side caller so it can dispatch the
          --  closed-channel branch the same way the blocking
-         --  Receive does. V is left at the call-site value (see
-         --  Try_Receive spec note).
+         --  Receive does, with Go's zero value in V.
+         V   := Default_Element;
          OK  := False;
          Got := True;
          return;

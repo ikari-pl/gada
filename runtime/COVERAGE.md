@@ -187,13 +187,13 @@ the block end after an infinite loop.
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 488–489)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 487–488)*
 
 ```ada
 C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 488
-   raise Channel_Closed                               --  line 489
+   Free_Slot (Slot);                                  --  line 487
+   raise Channel_Closed                               --  line 488
      with Send_On_Closed;
 end if;
 ```
@@ -216,13 +216,13 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Send` — `Park_Sender` room-race recheck  *(lines 494–495)*
+#### `Send` — `Park_Sender` room-race recheck  *(lines 493–494)*
 
 ```ada
 if Stored then
    --  Room appeared between Try_Buffered_Send and Park_Sender.
-   Free_Slot (Slot);                                  --  line 494
-   return;                                            --  line 495
+   Free_Slot (Slot);                                  --  line 493
+   return;                                            --  line 494
 end if;
 ```
 
@@ -243,19 +243,19 @@ and crosses the window often enough to cover these lines on most runs
 they stay excluded. The same fault-injection seam would make them
 deterministic. Two lines.
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 571–573, 576–578)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 565–567, 570–572)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 571
-   OK := True;          --  line 572
-   return;              --  line 573
+   Free_Slot (Slot);   --  line 565
+   OK := True;          --  line 566
+   return;              --  line 567
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 576
-   OK := False;         --  line 577
-   return;              --  line 578
+   Free_Slot (Slot);   --  line 570
+   OK := False;         --  line 571
+   return;              --  line 572
 end if;
 ```
 
@@ -282,19 +282,19 @@ them here documents the testability gap, not their value.
 
 ### `runtime/src/gada-async-channels-unbounded.adb`
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 418–420, 423–425)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 409–411, 414–416)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 418
-   OK := True;          --  line 419
-   return;              --  line 420
+   Free_Slot (Slot);   --  line 409
+   OK := True;          --  line 410
+   return;              --  line 411
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 423
-   OK := False;         --  line 424
-   return;              --  line 425
+   Free_Slot (Slot);   --  line 414
+   OK := False;         --  line 415
+   return;              --  line 416
 end if;
 ```
 

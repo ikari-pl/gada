@@ -17,7 +17,7 @@ package body Runtime_Suite is
 
    package Scheduler renames Gada.Async.Scheduler;
 
-   package Unit_Channels is new Gada.Async.Channels.Unbounded (Boolean);
+   package Unit_Channels is new Gada.Async.Channels.Unbounded (Boolean, False);
 
    --  Cross-task counter: volatile so the poll loop re-reads memory.
    Ready_Count : Natural := 0;

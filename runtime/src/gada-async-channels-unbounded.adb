@@ -232,6 +232,7 @@ package body Gada.Async.Channels.Unbounded is
 
          --  Empty buffer.
          if Closed_F then
+            V := Default_Element;
             Got := False;
             Closed := True;
             return;
@@ -267,6 +268,7 @@ package body Gada.Async.Channels.Unbounded is
             return;
          end if;
          if Closed_F then
+            V      := Default_Element;
             Got    := False;
             Closed := True;
             return;
@@ -296,9 +298,7 @@ package body Gada.Async.Channels.Unbounded is
             begin
                Receivers.Delete_First;
                R.OK := False;
-               --  R.Value is left at its initialised default — Go's
-               --  zero-value semantics. Element_Type's default is
-               --  whatever the instantiation provides.
+               R.Value := Default_Element;   --  Go's zero value
                Scheduler.Unpark (R.G);
             end;
          end loop;
@@ -372,16 +372,7 @@ package body Gada.Async.Channels.Unbounded is
       end if;
       if Was_Closed then
          --  Buffer empty + channel closed — Go's zero-value-with-ok-
-         --  False. V is left at the caller's pre-call value because
-         --  Element_Type is an opaque private formal: Ada cannot
-         --  synthesise a "zero" for an arbitrary private type.
-         --  Phase 4's compiler emit will zero V at the call site
-         --  before invoking Receive on a closed-empty channel
-         --  (lowering Go's `v, ok := <-c` semantics — the v binding
-         --  is locally declared and zero-initialised by the Go
-         --  scope).  The runtime's contract is therefore "OK = False
-         --  on closed-empty; V is unmodified."  See
-         --  runtime/COVERAGE.md for the rationale.
+         --  False; Try_Receive already set V to Default_Element.
          OK := False;
          return;
       end if;

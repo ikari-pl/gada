@@ -638,6 +638,28 @@ a numbered phase.
         `fmt.Sprintf` and the rest of `fmt` outside `Println` (the
         `fmt` item above; `docs/imperfections.md`).
 
+  - [x] **A receive from a closed, drained channel yields the zero value**
+        *Files:* `runtime/src/gada-async-channels-{bounded,unbounded}.*`, `runtime/src/gada-async-selector.ads`, `compiler/internal/emit/emit.go` (`emitChannelInstantiations`), `runtime/tests/channels{,_unbounded}_suite.adb`, case `lang_chan_closed_zero`
+        *Verify:* `make conformance CASE=lang_chan_closed_zero && make -C runtime test PKG=async.channels.bounded && make -C runtime test PKG=async.channels.unbounded`
+        *Done when:* `<-c` and `v, ok := <-c` on a closed, drained
+        channel (unbuffered or buffered, plain, comma-ok, a receiver
+        parked when `close` runs, select) deliver the element type's
+        zero value, as Go does.
+        *Done (2026-12-01):* found by the verifier (probe `x02`,
+        `c := make(chan int); close(c); u := <-c` printed stack garbage
+        such as `4369832660`, and a drained buffered channel printed its
+        last element). Silent, and pre-existing (it reproduces at
+        `14fbe7c`, before this branch): the runtime left `Receive`'s `out`
+        parameter unwritten on the closed path, assuming the emitter
+        zeroed the Go variable, but a by-copy (scalar) `out` parameter
+        is copied back on return, so the caller got whatever the
+        uninitialised formal held. Both channel generics now take a
+        `Default_Element` formal (the Go zero) and write it on every
+        closed path (`Receive`, the parked-receiver wake in `Close`,
+        `Try_Receive`); the emitter passes `zeroLiteralOf (T)`, the same
+        literal as the matching `Selectors_Of_<T>`, whose formal package
+        now ties the two together.
+
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
       *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`

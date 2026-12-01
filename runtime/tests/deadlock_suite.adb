@@ -18,8 +18,8 @@ package body Deadlock_Suite is
    package Time renames Gada.Std.Time;
    use type Time.Duration;
 
-   package Unb is new Gada.Async.Channels.Unbounded (Integer);
-   package Bnd is new Gada.Async.Channels.Bounded (Integer);
+   package Unb is new Gada.Async.Channels.Unbounded (Integer, 0);
+   package Bnd is new Gada.Async.Channels.Bounded (Integer, 0);
    package Sel is new Gada.Async.Selector
      (Element_Type => Integer, Default_Element => 0, Bnd => Bnd);
 

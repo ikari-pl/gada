@@ -18,6 +18,7 @@
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
 with Ada.Real_Time;
+with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Scheduler;
@@ -27,7 +28,22 @@ package body Channels_Suite is
 
    --  Single instantiation reused across every test.
    package Bound is new Gada.Async.Channels.Bounded
-     (Element_Type => Integer);
+     (Element_Type => Integer, Default_Element => 0);
+
+   --  A struct-shaped element (Go `struct { X, Y int; S string }`):
+   --  a closed-channel receive must deliver every field's zero,
+   --  including the string field.
+   type Point is record
+      X, Y : Integer;
+      S    : Unbounded_String;
+   end record;
+   Zero_Point : constant Point :=
+     (X => 0, Y => 0, S => Null_Unbounded_String);
+   package Point_Chans is new Gada.Async.Channels.Bounded
+     (Element_Type => Point, Default_Element => Zero_Point);
+   package String_Chans is new Gada.Async.Channels.Bounded
+     (Element_Type => Unbounded_String,
+      Default_Element => Null_Unbounded_String);
 
    --  Per-test channel + saved Goroutine_Id slots.
    The_Channel  : Bound.Channel := Bound.No_Channel;
@@ -272,6 +288,11 @@ package body Channels_Suite is
          "Main-task Receive polling an empty open channel returns "
          & "OK = False when a goroutine closes it mid-poll");
       Register_Routine
+        (T, Test_Closed_Receive_Delivers_Record_And_String_Zero'Access,
+         "Receive / Try_Receive on a closed, drained channel of a "
+         & "record or string element deliver Default_Element (Go's "
+         & "zero value), not the last drained or caller-held value");
+      Register_Routine
         (T, Test_Park_Sender_Race_Does_Not_Strand_Sender'Access,
          "A sender whose Try_Buffered_Send found the buffer full "
          & "stores its value instead of parking when a receiver "
@@ -330,21 +351,19 @@ package body Channels_Suite is
    is
       pragma Unreferenced (T);
       C  : constant Bound.Channel := Bound.Make (Capacity => 1);
-      V  : Integer;
+      V  : Integer := 42;
       OK : Boolean;
    begin
       Bound.Close (C);
       Bound.Receive (C, V, OK);
-      --  V's value is unspecified when OK = False — the spec
-      --  documents this (no portable zero for a private formal
-      --  Element_Type, and the inner protected `out` parameter
-      --  may copy-back uninitialised storage on the empty path).
-      --  Phase 4's compiler-emit declares a fresh `v` per
-      --  Go-source occurrence, which Go zero-initialises by
-      --  spec, so the user-visible behaviour matches Go even
-      --  though this runtime call leaves V indeterminate.
+      --  Go: a receive from a closed channel yields the zero value.
+      --  V was seeded non-zero so a V left unwritten (copied back
+      --  from an uninitialised out parameter) cannot pass by luck.
       Assert (not OK,
               "Receive on closed-empty channel must set OK = False");
+      Assert (V = 0,
+              "Receive on closed-empty channel must deliver the zero "
+              & "value (Default_Element), got" & V'Image);
    end Test_Receive_From_Empty_Closed_Returns_OK_False;
 
    procedure Test_Send_On_Closed_Channel_Raises
@@ -404,6 +423,10 @@ package body Channels_Suite is
       Bound.Receive (C, V, OK);
       Assert (not OK,
               "Post-drain Receive on closed channel expected OK = False");
+      Assert (V = 0,
+              "Post-drain Receive on closed channel must deliver the "
+              & "zero value, not the last drained element; got"
+              & V'Image);
    end Test_Receive_After_Drain_Returns_OK_False;
 
    procedure Test_Send_Blocks_When_Full_Then_Receive_Unblocks
@@ -792,11 +815,15 @@ package body Channels_Suite is
       --  Close + Try_Receive: Got=True, OK=False (closed-and-empty
       --  signal — Go's zero-value-with-ok-false in the polling shape).
       Bound.Close (C);
+      V := 42;
       Bound.Try_Receive (C, V, OK, Got);
       Assert (Got and then not OK,
               "Try_Receive on closed-empty must set Got => True, "
               & "OK => False; got Got =" & Got'Image
               & ", OK =" & OK'Image);
+      Assert (V = 0,
+              "Try_Receive on closed-empty must deliver the zero "
+              & "value; got" & V'Image);
 
       --  Try_Send on the now-closed channel: raises Channel_Closed
       --  (mirrors blocking Send's behaviour; Go's `select { case c
@@ -913,7 +940,7 @@ package body Channels_Suite is
    is
       pragma Unreferenced (T);
       Unused_G : Gada.Async.Scheduler.Goroutine_Id;
-      V        : Integer := 0;
+      V        : Integer := 42;
       OK       : Boolean := False;
    begin
       The_Channel := Bound.Make (Capacity => 1);
@@ -929,6 +956,9 @@ package body Channels_Suite is
       Assert (not OK,
               "main-task poll-receive on a channel closed mid-poll "
               & "must return OK = False");
+      Assert (V = 0,
+              "main-task poll-receive on a closed channel must deliver "
+              & "the zero value; got" & V'Image);
       Gada.Async.Scheduler.Shutdown;
    end Test_Main_Task_Receive_Poll_Closed_Gives_False;
 
@@ -1070,5 +1100,37 @@ package body Channels_Suite is
               "goroutine receiver got" & Race_Consumed'Image & " of"
               & Race_N'Image & " values (or out of order)");
    end Test_Park_Sender_Race_Does_Not_Strand_Sender;
+
+   procedure Test_Closed_Receive_Delivers_Record_And_String_Zero
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      PC  : constant Point_Chans.Channel := Point_Chans.Make (2);
+      SC  : constant String_Chans.Channel := String_Chans.Make (1);
+      P   : Point := (X => 1, Y => 2, S => To_Unbounded_String ("p"));
+      Str : Unbounded_String := To_Unbounded_String ("held");
+      OK  : Boolean;
+      Got : Boolean;
+   begin
+      Point_Chans.Send (PC, (X => 7, Y => 8, S => To_Unbounded_String ("a")));
+      Point_Chans.Close (PC);
+      Point_Chans.Receive (PC, P, OK);
+      Assert (OK and then P.X = 7 and then To_String (P.S) = "a",
+              "buffered record must drain before the closed signal");
+      Point_Chans.Receive (PC, P, OK);
+      Assert (not OK and then P = Zero_Point,
+              "closed record receive must deliver the zero record; got"
+              & P.X'Image & P.Y'Image & " """ & To_String (P.S) & """");
+      P := (X => 3, Y => 4, S => To_Unbounded_String ("q"));
+      Point_Chans.Try_Receive (PC, P, OK, Got);
+      Assert (Got and then not OK and then P = Zero_Point,
+              "closed record Try_Receive must deliver the zero record");
+
+      String_Chans.Close (SC);
+      String_Chans.Receive (SC, Str, OK);
+      Assert (not OK and then Str = Null_Unbounded_String,
+              "closed string receive must deliver """"; got """
+              & To_String (Str) & """");
+   end Test_Closed_Receive_Delivers_Record_And_String_Zero;
 
 end Channels_Suite;

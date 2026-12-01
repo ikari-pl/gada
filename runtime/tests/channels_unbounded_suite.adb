@@ -16,7 +16,7 @@ package body Channels_Unbounded_Suite is
 
    --  Single instantiation reused across every test.
    package Unbnd is new Gada.Async.Channels.Unbounded
-     (Element_Type => Integer);
+     (Element_Type => Integer, Default_Element => 0);
 
    The_Channel  : Unbnd.Channel := Unbnd.No_Channel;
 
@@ -205,20 +205,17 @@ package body Channels_Unbounded_Suite is
       V  : Integer;
       OK : Boolean;
    begin
-      --  Pre-set V to a sentinel so we can assert "Receive did not
-      --  alter V" — the closed-empty contract is OK = False with V
-      --  unmodified (Ada generic cannot synthesise a portable zero
-      --  for an opaque private Element_Type; Phase 4 compiler emit
-      --  handles V's zero-init at the call site).
+      --  Pre-set V to a sentinel: the closed-empty contract is
+      --  OK = False with V := Default_Element (Go's zero value), so
+      --  a V left at the caller's value must fail.
       V := 12345;
       Unbnd.Close (C);
       Unbnd.Receive (C, V, OK);
       Assert (not OK,
               "Receive on closed-empty channel must set OK = False");
-      Assert (V = 12345,
-              "Receive on closed-empty channel must leave V "
-              & "unmodified (caller-side zero-init contract); got"
-              & V'Image);
+      Assert (V = 0,
+              "Receive on closed-empty channel must deliver the zero "
+              & "value (Default_Element); got" & V'Image);
    end Test_Receive_From_Empty_Closed_Returns_OK_False;
 
    procedure Test_Send_On_Closed_Channel_Raises
@@ -275,6 +272,10 @@ package body Channels_Unbounded_Suite is
       Unbnd.Receive (C, V, OK);
       Assert (not OK,
               "Post-drain Receive on closed channel expected OK = False");
+      Assert (V = 0,
+              "Post-drain Receive on closed channel must deliver the "
+              & "zero value, not the last drained element; got"
+              & V'Image);
    end Test_Receive_After_Drain_Returns_OK_False;
 
    procedure Test_Receive_Blocks_When_Empty_Then_Send_Unblocks
@@ -354,8 +355,9 @@ package body Channels_Unbounded_Suite is
               "Parked receiver did not wake after Close");
       Assert (not Last_Recv_OK,
               "Receiver woken by Close should observe OK = False");
-      --  V's content is unspecified on the close-while-parked path —
-      --  see the spec note. Tests assert OK only.
+      Assert (Last_Recv_V = 0,
+              "Receiver woken by Close should observe the zero value "
+              & "(seeded 99); got" & Last_Recv_V'Image);
 
       Gada.Async.Scheduler.Shutdown;
    end Test_Close_Wakes_Parked_Receivers_With_OK_False;
@@ -517,7 +519,7 @@ package body Channels_Unbounded_Suite is
    is
       pragma Unreferenced (T);
       Unused_G : Gada.Async.Scheduler.Goroutine_Id;
-      V        : Integer := 0;
+      V        : Integer := 42;
       OK       : Boolean := False;
    begin
       The_Channel := Unbnd.Make;
@@ -533,6 +535,9 @@ package body Channels_Unbounded_Suite is
       Assert (not OK,
               "main-task poll-receive on a channel closed mid-poll "
               & "must return OK = False");
+      Assert (V = 0,
+              "main-task poll-receive on a closed channel must deliver "
+              & "the zero value; got" & V'Image);
       Gada.Async.Scheduler.Shutdown;
    end Test_Main_Task_Receive_Poll_Closed_Gives_False;
 

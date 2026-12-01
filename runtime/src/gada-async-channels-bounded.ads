@@ -17,7 +17,7 @@
 --      and frees the slot (potentially Unparking the oldest parked
 --      sender). Receive on an empty *open* buffer parks until a Send
 --      provides a value. Receive on an empty *closed* buffer returns
---      (default Element_Type, OK => False) — Go's "comma-ok" zero-
+--      (Default_Element, OK => False) — Go's "comma-ok" zero-
 --      value-with-ok-false semantics.
 --
 --    * Close marks the channel closed. All parked Receives wake with
@@ -48,6 +48,14 @@
 
 generic
    type Element_Type is private;
+   --  The element type's Go zero value. A receive from a closed,
+   --  drained channel delivers it (Go: "a receive operation on a
+   --  closed channel ... yield[s] the zero value for the channel's
+   --  type"). Ada cannot synthesise a zero for a private formal, and
+   --  leaving V unwritten is not an option: a by-copy V (every scalar)
+   --  is copied back on return, so an unwritten out parameter hands
+   --  the caller stack garbage whatever it held before the call.
+   Default_Element : Element_Type;
 package Gada.Async.Channels.Bounded is
 
    --  Opaque handle. The underlying Channel_Record lives on the heap
@@ -87,19 +95,11 @@ package Gada.Async.Channels.Bounded is
    procedure Send (C : Channel; V : Element_Type);
 
    --  Receive from C. Returns (head_of_buffer, OK => True) on success;
-   --  blocks (parks) on empty-open; returns (V unspecified,
-   --  OK => False) on empty-closed. The OK out parameter mirrors Go's
+   --  blocks (parks) on empty-open; returns (Default_Element,
+   --  OK => False) on empty-closed — including a receiver that was
+   --  parked when Close ran. The OK out parameter mirrors Go's
    --  `v, ok := <-c` comma-ok form so callers can distinguish a real
    --  zero-value send from a closed-channel signal.
-   --
-   --  Note on V's value when OK is False: Ada cannot synthesise a
-   --  portable "zero" for an arbitrary private generic Element_Type,
-   --  so on the closed-empty arm V is *not* written. Phase 4's
-   --  compiler-emit lowers Go's `v, ok := <-c` to a fresh declaration
-   --  of v (which Go zeroes by spec); current callers in tests
-   --  initialise V at the call site or treat it as undefined when
-   --  OK = False, matching the Gada.Async.Channels.Unbounded.Receive
-   --  contract.
    --
    --  As with Send, the parking path is only meaningful inside a
    --  goroutine. From a non-goroutine context an empty-open Receive
@@ -140,17 +140,12 @@ package Gada.Async.Channels.Bounded is
 
    --  Non-blocking Receive. Returns Got => True with V at the
    --  drained head and OK => True if the buffer was non-empty.
-   --  Returns Got => True with V at default and OK => False if the
-   --  channel is closed-and-empty (Go's zero-value-with-ok-false on
-   --  closed-drained channels). Returns Got => False if the buffer
+   --  Returns Got => True with V := Default_Element and OK => False if
+   --  the channel is closed-and-empty (Go's zero-value-with-ok-false
+   --  on closed-drained channels). Returns Got => False if the buffer
    --  was empty and the channel still open (no parking — caller
-   --  decides whether to retry or move on).
-   --
-   --  V's shape is the same in-out caveat as the closed-empty arm
-   --  of Channels.Unbounded: Ada cannot synthesise a portable zero
-   --  for an opaque generic Element_Type, so on the Got=>True with
-   --  OK=>False arm V is left at the call-site value (caller is
-   --  responsible for zero-initialisation in that branch).
+   --  decides whether to retry or move on); V is then left at the
+   --  call-site value.
    procedure Try_Receive
      (C  : Channel;
       V  : in out Element_Type;

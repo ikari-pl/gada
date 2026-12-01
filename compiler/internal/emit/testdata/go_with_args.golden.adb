@@ -8,7 +8,7 @@ with System;
 package body P is
 
    package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type =>
-         Gada.Core.Ints.Int);
+         Gada.Core.Ints.Int, Default_Element => 0);
 
    procedure Relay (Ping : Channels_Of_Int.Channel; Pong :
          Channels_Of_Int.Channel);

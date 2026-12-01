@@ -6328,10 +6328,19 @@ func (e *emitter) emitByteBinOp(b *ir.BinOp) string {
 // always-correct for Phase 1 precedence.
 func (e *emitter) emitBinOperand(x ir.Expr) string {
 	s := e.emitExpr(x)
-	if _, ok := x.(*ir.BinOp); ok {
+	if _, ok := x.(*ir.BinOp); ok || isSignOp(x) {
 		return "(" + s + ")"
 	}
 	return s
+}
+
+// isSignOp reports whether x is a unary `-` or `+`. As an operand it
+// needs parentheses: Ada rejects `A / -B`, and it reads `-A / B` as
+// `-(A / B)`, which differs from Go's `(-A) / B` when A is the
+// minimum of its kind (the negation wraps, the quotient does not).
+func isSignOp(x ir.Expr) bool {
+	u, ok := x.(*ir.UnaryOp)
+	return ok && (u.Op == "-" || u.Op == "+")
 }
 
 func translateBinOp(goOp string) string {
@@ -6365,7 +6374,8 @@ func translateBinOp(goOp string) string {
 
 func (e *emitter) emitUnaryOp(u *ir.UnaryOp) string {
 	s := e.emitExpr(u.X)
-	if _, ok := u.X.(*ir.BinOp); ok {
+	if _, ok := u.X.(*ir.BinOp); ok || isSignOp(u.X) {
+		// `- -A` would open an Ada comment, `not -A` does not parse.
 		s = "(" + s + ")"
 	}
 	switch u.Op {

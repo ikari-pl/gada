@@ -175,3 +175,23 @@ func main() {
 		"Gada.Core.UTF8.Encode_Rune (Gada.Core.Ints.Uint64 (U))",
 		"Gada.Core.UTF8.Encode_Rune (Gada.Core.Ints.Int64 (Character'Pos (")
 }
+
+// TestEmitSignOperandParenthesised pins the parentheses around a unary
+// `-`/`+` operand: Ada rejects `A / -B`, reads `-A / B` as `-(A / B)`
+// (wrong for the minimum of a kind), and `- -A` would open a comment.
+func TestEmitSignOperandParenthesised(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	a := -7
+	b := 2
+	fmt.Println(a/-b, -a/b, - -a, ^-a, a / +b)
+}`)
+	wantInOrder(t, out,
+		"Print (A / (-B));",
+		"Print ((-A) / B);",
+		"Print (-(-A));",
+		"Print (not (-A));",
+		"Print (A / (+B));")
+}

@@ -14,7 +14,7 @@ procedure Main is
          Print ("big");
          New_Line;
          return -X;
-      elsif X < -10 then
+      elsif X < (-10) then
          Print ("small");
          New_Line;
          return X;

@@ -221,6 +221,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* `[]string`/`[]byte` slices share backing storage like every other slice, and the range snapshot is a header copy.
 *Tracker:* `roadmap/09-language-completeness.md` "Strings and composites as data" item.
 
+### Defined types over sized and unsigned integer kinds are rejected
+*Where:* `compiler/internal/translate` (`transTypeDecl`). A Go defined type over `int8`…`int64`, `uint`…`uint64`, `uintptr` or `byte` (`type Celsius int16`, `type Big uint64`) has no Ada declaration: the emitter resolves named types against struct and interface declarations only. Before the review of the numeric-types work (2026-12-01) a constant initialiser (`var b Big = 1`) declared the variable as Go `int`, so `b -= 2` printed -1 instead of 18446744073709551615, silently. `gada build` now rejects the type declaration; defined types over `int` are still accepted.
+*Why not fixed yet:* lowering defined types needs an Ada type per Go type (with methods, and distinct from its underlying kind in type switches and `%T`), which is more than the numeric-types review fixes cover.
+*What "fixed" looks like:* the conformance case `lang_defined_int` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md` numeric-types item, sub-item "Defined types over the sized and unsigned integer kinds".
+
 ## Resolved
 
 ### GADA `int` is 32 bits; Go's `int` is 64 bits

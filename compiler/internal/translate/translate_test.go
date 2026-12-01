@@ -206,6 +206,14 @@ func f() { const c = 1 }`, "const with type information"},
 type Handler func()`, "unsupported type expr"},
 		{"struct embedded field", `package p
 type E struct{ int }`, "embedded/anonymous struct fields"},
+		// A defined type over a sized/unsigned integer kind has no Ada
+		// type yet; its uses would silently become Go int.
+		{"defined int16 type", `package p
+type Celsius int16`, "a defined type over int16 is not supported yet"},
+		{"defined uint64 type", `package p
+type Big uint64`, "over uint64"},
+		{"defined byte type", `package p
+type B byte`, "over byte"},
 		{"embedded interface", `package p
 type RW interface{ Reader }`, "embedded interfaces not supported"},
 		{"interface method bad param", `package p

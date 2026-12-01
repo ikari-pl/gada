@@ -229,6 +229,20 @@ a numbered phase.
         the index/assignment boundary, and `lang_compound_float_byte`
         still passes.
 
+  - [ ] **Defined types over the sized and unsigned integer kinds**
+        *Files:* `compiler/internal/{translate,emit}`, case `lang_defined_int`
+        *Verify:* `make conformance CASE=lang_defined_int`
+        *Done when:* `type T int16`, `type T uint64`, `type T byte`
+        declare, compute, convert and print at their underlying kind
+        (parameters, fields, slice elements, constant initialisers),
+        and `lang_defined_int` leaves `KNOWN_FAILURES`.
+        *Found (2026-12-01, review of the numeric-types work):* such a
+        type had no Ada declaration, so a constant initialiser
+        (`var b Big = 1`) declared a Go-`int` variable that wrapped at
+        the wrong width and sign, silently. `gada build` now rejects
+        the type declaration (only defined types over `int` are
+        accepted) until this sub-item lowers it.
+
   - [ ] **`float32`, float printing and float↔integer conversion**
         *Files:* `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*`, `docs/adr/` (float-to-int decision ADR-0012 left open), case `lang_float32`
         *Verify:* `make conformance CASE=lang_float32`

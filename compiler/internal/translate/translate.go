@@ -447,7 +447,30 @@ func (tr *translator) transTypeDecl(spec *ast.TypeSpec) (*ir.TypeDecl, error) {
 	if err != nil {
 		return nil, err
 	}
+	if kind, ok := definedIntKind(underlying); ok {
+		// The emitter has no Ada type for a defined integer type: its
+		// uses would take Go int's (a constant initialiser declares
+		// a Gada.Core.Ints.Int that wraps at the wrong width) or fail
+		// elsewhere. Reject it here, loudly, until defined integer
+		// types are lowered.
+		return nil, fmt.Errorf("translate: type %s %s: a defined type over %s is not supported yet, only over int (roadmap/09-language-completeness.md, numeric-types item, defined integer types)",
+			spec.Name.Name, kind, kind)
+	}
 	return &ir.TypeDecl{Name: spec.Name.Name, Underlying: underlying}, nil
+}
+
+// definedIntKind reports the Go spelling of an integer underlying type
+// other than int (the sized and unsigned kinds, byte/uint8).
+func definedIntKind(t ir.Type) (string, bool) {
+	switch t := t.(type) {
+	case *ir.IntType:
+		if t.Kind != "" {
+			return t.Kind, true
+		}
+	case *ir.ByteType:
+		return "byte", true
+	}
+	return "", false
 }
 
 // builtinNames is the closed set of Go predeclared functions Phase 2's

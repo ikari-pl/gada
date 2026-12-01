@@ -32,6 +32,7 @@ lang_ptr                  lang:names            build  param/local `p` and type 
 lang_case_collision       lang:names            build  `X` and `x` in one scope chain fold to one Ada identifier; rejected until the emitter renames one side
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
+lang_defined_int          lang:numeric          build  defined types over sized/unsigned integer kinds (`type Big uint64`) are rejected until lowered
 std_bufio_NewReader       lang:methods          build  `*bufio.Reader` pointer to a stdlib type
 std_time_Duration         lang:methods          build  method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          build  direct (non-interface) method call resp.Body.Close

@@ -434,7 +434,7 @@ a numbered phase.
       (dispatching) methods are callable yet" and "pointer type over
       *ir.NamedType not supported" diagnostics.
 
-  - [ ] **Package var of a struct type with methods, initialised by a call**
+  - [x] **Package var of a struct type with methods, initialised by a call**
         *Files:* `compiler/internal/emit`, case `lang_struct_var_init`
         *Verify:* `make conformance CASE=lang_struct_var_init`
         *Done when:* `var o = origin()` where `origin` returns a struct
@@ -445,6 +445,12 @@ a numbered phase.
         `function Origin return Point` ("this primitive operation is
         declared too late"). Loud, pre-existing; found in the round-3
         verification (2026-12-01, `docs/imperfections.md`).
+        *Done (2026-12-01):* `Main_Types`' spec now declares the plain
+        function specs before the package vars, so `function Origin
+        return Point` is a primitive declared before `O : Point`
+        freezes the type. Fixed with the forward-call item below.
+        Regression test `TestEmitMainTypesSpecsPrecedeGlobals`
+        (`compiler/internal/emit/forward_test.go`).
 
 - [ ] **`fmt` routed through `Gada.Std.Fmt` for every supported type**
       *Files:* `compiler/internal/ir/stdlib.go` (add `"fmt"`), `compiler/internal/emit/emit.go`, `runtime/src/gada-std-fmt.*`, cases `std_fmt_println_types`, `std_fmt_sprintf`, `std_fmt_errorf`, `std_fmt_fprintf`
@@ -624,7 +630,7 @@ a numbered phase.
         Loud, pre-existing; found in the round-3 verification
         (2026-12-01, `docs/imperfections.md`).
 
-  - [ ] **Calls to a function declared later in the file**
+  - [x] **Calls to a function declared later in the file**
         *Files:* `compiler/internal/emit`, case `lang_forward_call`
         *Verify:* `make conformance CASE=lang_forward_call`
         *Done when:* `func g() int { return h() + 1 }` followed by
@@ -635,6 +641,16 @@ a numbered phase.
         specs, so GNAT rejects the call (`"H" is undefined`). Loud,
         pre-existing; found by the verifier (2026-12-01,
         `docs/imperfections.md`).
+        *Done (2026-12-01):* when a file has two or more plain
+        functions, the emitter declares a spec for each ahead of the
+        bodies (`emitForwardSpecs`: in `procedure Main`'s declarative
+        part and in a library package body; the `Main_Types` layout
+        already had specs in its package spec). The case now also
+        covers mutual recursion, a package var initialised by a call
+        to a later function, and a later function called from main.
+        Methods calling later methods already worked (their specs are
+        part of the type's declaration). Regression tests in
+        `compiler/internal/emit/forward_test.go`.
 
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`

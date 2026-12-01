@@ -234,23 +234,11 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* conformance case `lang_shadow_func` matches `go run` and leaves `KNOWN_FAILURES`.
 *Tracker:* `roadmap/09-language-completeness.md`, names item, sub-item "A main local that shadows a package-level function".
 
-### A package var of a struct type with methods cannot be initialised by a call
-*Where:* `compiler/internal/emit` (`Main_Types` layout). `var o = origin()`, where `origin` returns a struct type that has methods (an Ada tagged type), declares `O` in `Main_Types` before `function Origin`'s spec; the object declaration freezes the tagged type, and GNAT rejects the later function as "this primitive operation is declared too late". A struct type without methods is unaffected. Loud (build failure), never a wrong answer.
-*Why not fixed yet:* the package-var declarations need to move after every primitive's spec (or the function out of the primitive set); found in the round-3 verification (2026-12-01) and pre-existing.
-*What "fixed" looks like:* conformance case `lang_struct_var_init` matches `go run` and leaves `KNOWN_FAILURES`.
-*Tracker:* `roadmap/09-language-completeness.md`, methods item, sub-item "Package var of a struct type with methods, initialised by a call".
-
 ### Defined types over sized and unsigned integer kinds are rejected
 *Where:* `compiler/internal/translate` (`transTypeDecl`). A Go defined type over `int8`…`int64`, `uint`…`uint64`, `uintptr` or `byte` (`type Celsius int16`, `type Big uint64`) has no Ada declaration: the emitter resolves named types against struct and interface declarations only. Before the review of the numeric-types work (2026-12-01) a constant initialiser (`var b Big = 1`) declared the variable as Go `int`, so `b -= 2` printed -1 instead of 18446744073709551615, silently. `gada build` now rejects the type declaration; defined types over `int` are still accepted.
 *Why not fixed yet:* lowering defined types needs an Ada type per Go type (with methods, and distinct from its underlying kind in type switches and `%T`), which is more than the numeric-types review fixes cover.
 *What "fixed" looks like:* the conformance case `lang_defined_int` matches `go run` and leaves `KNOWN_FAILURES`.
 *Tracker:* `roadmap/09-language-completeness.md` numeric-types item, sub-item "Defined types over the sized and unsigned integer kinds".
-
-### Calling a function declared later in the file fails to build
-*Where:* `compiler/internal/emit`. Go package-level functions have no declaration order, but the emitter writes each subprogram body into `Main`'s declarative part in source order with no separate spec, so a call to a later function (`func g() int { return h() + 1 }` before `func h()`) is rejected by GNAT (`"H" is undefined`). Loud (build failure), never a wrong answer (found by the verifier, 2026-12-01, probe `f5_fwd`).
-*Why not fixed yet:* the emitter needs a spec for every subprogram ahead of the bodies (or a dependency-ordered body layout); not yet done.
-*What "fixed" looks like:* conformance case `lang_forward_call` matches `go run` and leaves `KNOWN_FAILURES`.
-*Tracker:* `roadmap/09-language-completeness.md`, names item, sub-item "Calls to a function declared later in the file".
 
 ### `any` values model only the predeclared types and error
 *Where:* `runtime/src/gada-std-any_values.*` and `compiler/internal/emit/anyval.go`. `Gada.Std.Any_Values.Any_Value` (Go's `any`: the value of a panic and of recover()) holds a value of a predeclared integer kind, float64, bool, string or error. Converting a value of any other type to `any` — `panic(T{…})` with a user struct, a slice, a pointer — and asserting an `any` to such a type are rejected at build with a diagnostic naming the type (loud, never a wrong answer). `any` is also not yet usable as a parameter, result, field or `var` type (the translator rejects the type name), since only the panic/recover paths box values.
@@ -265,6 +253,20 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* none (cosmetic).
 
 ## Resolved
+
+### Calling a function declared later in the file fails to build
+*Where:* `compiler/internal/emit`. Go package-level functions have no declaration order, but the emitter writes each subprogram body into `Main`'s declarative part in source order with no separate spec, so a call to a later function (`func g() int { return h() + 1 }` before `func h()`) is rejected by GNAT (`"H" is undefined`). Loud (build failure), never a wrong answer (found by the verifier, 2026-12-01, probe `f5_fwd`).
+*Why not fixed yet:* the emitter needs a spec for every subprogram ahead of the bodies (or a dependency-ordered body layout); not yet done.
+*What "fixed" looks like:* conformance case `lang_forward_call` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, names item, sub-item "Calls to a function declared later in the file".
+*Resolved:* 2026-12-01 (roadmap sub-item "Calls to a function declared later in the file"). With two or more plain functions the emitter declares a spec for each ahead of the bodies (`emitForwardSpecs`), in `procedure Main`'s declarative part and in a library package body; the `Main_Types` layout already declared them in its package spec. Regression tests: `TestEmitForwardSpecsPrecedeBodies`, `TestEmitForwardSpecsMutualRecursion`, `TestEmitForwardSpecsOmittedForOneFunction`, `TestEmitForwardSpecsInLibraryPackage` (compiler/internal/emit/forward_test.go) and the conformance case `lang_forward_call` (later function, mutual recursion, a package var initialised by a call to a later function).
+
+### A package var of a struct type with methods cannot be initialised by a call
+*Where:* `compiler/internal/emit` (`Main_Types` layout). `var o = origin()`, where `origin` returns a struct type that has methods (an Ada tagged type), declares `O` in `Main_Types` before `function Origin`'s spec; the object declaration freezes the tagged type, and GNAT rejects the later function as "this primitive operation is declared too late". A struct type without methods is unaffected. Loud (build failure), never a wrong answer.
+*Why not fixed yet:* the package-var declarations need to move after every primitive's spec (or the function out of the primitive set); found in the round-3 verification (2026-12-01) and pre-existing.
+*What "fixed" looks like:* conformance case `lang_struct_var_init` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, methods item, sub-item "Package var of a struct type with methods, initialised by a call".
+*Resolved:* 2026-12-01 (roadmap sub-item "Package var of a struct type with methods, initialised by a call"). `Main_Types`' spec declares the plain function specs before the package vars, so a function returning a tagged type is declared before a var of that type freezes it. Regression tests: `TestEmitMainTypesSpecsPrecedeGlobals` (compiler/internal/emit/forward_test.go) and the conformance case `lang_struct_var_init`.
 
 ### An unrecovered panic in a goroutine is swallowed
 *Where:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`). A goroutine body that raises is reaped with `when others => null`: the panic is not reported and the program carries on. In Go an unrecovered panic in any goroutine prints `panic: <v>` and ends the whole program with exit 2. With a main that sleeps, GADA prints `main finished` and exits 0 (case `lang_goroutine_panic`, probe `t21_goroutine_panic_silent`); with a main that waits for the goroutine on a `sync.WaitGroup` whose `Done` was never reached, it hangs (probe `r21_goroutine_uncaught`; not a conformance case, since a hang costs the harness its full run timeout). Silent (found by the verifier, 2026-12-01).

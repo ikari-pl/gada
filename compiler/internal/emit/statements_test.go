@@ -857,6 +857,38 @@ func main() {
 		"end Value;")
 }
 
+// TestRecoveredMultiResultZeroesUnnamedOuts: `return a, boom()` assigns
+// the first out parameter before boom panics; after a recover Go returns
+// zeros for every unnamed result, so the handler resets them all.
+func TestRecoveredMultiResultZeroesUnnamedOuts(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+func rescue() {
+	if recover() != 0 {
+		println("recovered")
+	}
+}
+func boom() int { panic(4) }
+func pair() (int, int) {
+	defer rescue()
+	a := 9
+	return a, boom()
+}
+func main() {
+	a, b := pair()
+	println(a, b)
+}`)
+	wantInOrder(t, out,
+		"procedure Pair",
+		"exception",
+		"when Panic_Of_Integer.Panicking =>",
+		"raise;",
+		"end if;",
+		"Gada_Result_1 := 0;",
+		"Gada_Result_2 := 0;",
+		"end Pair;")
+}
+
 // TestDeferringFunctionWithoutPanicKeepsPlainDefers: a program that can
 // never panic keeps a deferring function's Defer_Blocks in its
 // declarative part, with no exception handler.

@@ -2,7 +2,8 @@
 // other than main stops there; the function returns normally (with its
 // named results as the deferred call left them, or zero results) and its
 // caller carries on. Covers procedures, functions with unnamed and named
-// results, multi-result functions, methods and init funcs.
+// results, multi-result functions (including one whose
+// return half-assigned its results before the panic), methods and init funcs.
 package main
 
 import "fmt"
@@ -52,6 +53,16 @@ func pair() (int, int) {
 	return 1, 2
 }
 
+func boom() int { panic(4) }
+
+// partial assigns its first unnamed result before boom panics; Go still
+// returns zeros for both after the recover.
+func partial() (int, int) {
+	defer rescue()
+	a := 9
+	return a, boom()
+}
+
 type Runner interface{ run() int }
 
 type Job struct{ k int }
@@ -81,6 +92,8 @@ func main() {
 	fmt.Println(hold)
 	a, b := pair()
 	fmt.Println(a, b)
+	c, d := partial()
+	fmt.Println(c, d)
 	var w Runner = Job{k: 8}
 	fmt.Println(w.run())
 	fmt.Println(state)

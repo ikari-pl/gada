@@ -3144,6 +3144,14 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 				zero = e.emitExpr(&ir.Ident{Name: fn.Results[0].Name})
 			}
 			e.println("return " + zero + ";")
+		} else if isMultiResult(fn) && !hasNamedResults(fn) {
+			// Unnamed results are out parameters that `return a,
+			// boom()` may have half-assigned before the panic; Go
+			// returns zeros for every unnamed result after a recover.
+			for i := range fn.Results {
+				out := e.emitExpr(&ir.Ident{Name: resultGoName(fn, i)})
+				e.println(out + " := " + zeroLiteralOf(fn.Results[i].Type) + ";")
+			}
 		}
 		e.indent--
 	}

@@ -252,8 +252,8 @@ package body Gada.Async.Channels.Bounded is
          --      non-empty promotes a parked sender, so parking next
          --      to free space would strand this sender forever (the
          --      lost wakeup behind lang_range_chan's intermittent
-         --      hang under load; see Chan_Park_Sender_Race in
-         --      channel_bounded_suite). Store or hand off instead.
+         --      hang under load; see Channels_Suite.Test_Park_Sender_
+         --      Race_Does_Not_Strand_Sender). Store or hand off instead.
          if Closed_F then
             Stored := False;
             Closed := True;

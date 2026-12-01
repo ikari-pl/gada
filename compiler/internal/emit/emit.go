@@ -1729,8 +1729,12 @@ func (e *emitter) println(s string) {
 	cont := prefix + "      "
 	for len(line) > maxLineCol {
 		brk := wrapBreakPoint(line)
-		if brk <= 0 {
-			break // no legal break found; emit as-is and let gnat complain
+		if brk <= 0 || len(cont)+len(line)-brk-1 >= len(line) {
+			// No legal break found, or the only one sits inside the
+			// continuation indent (a long string literal): breaking
+			// would not shorten the line and would loop forever.
+			// Emit as-is and let gnat complain.
+			break
 		}
 		e.buf.WriteString(line[:brk])
 		e.buf.WriteByte('\n')

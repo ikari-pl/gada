@@ -3843,3 +3843,23 @@ func TestWave4CryptoEmit(t *testing.T) {
 		}
 	}
 }
+
+// TestPrintlnLongLiteralTerminates is the regression test for the line
+// wrapper looping forever: when the only legal break sits inside the
+// continuation indent (a string literal longer than the column limit
+// after `(`), breaking would not shorten the line. The line is emitted
+// as-is instead.
+func TestPrintlnLongLiteralTerminates(t *testing.T) {
+	t.Parallel()
+	e := newEmitter("p", &ir.File{})
+	e.indent = 3
+	lit := `"` + strings.Repeat("x", 90) + `"`
+	e.println("Err := Unmarshal (To_Bytes (" + lit + "), Q, Err);")
+	out := e.buf.String()
+	if !strings.Contains(out, lit) {
+		t.Errorf("literal split or lost:\n%s", out)
+	}
+	if strings.Count(out, "\n") > 4 {
+		t.Errorf("wrapper produced runaway lines:\n%s", out)
+	}
+}

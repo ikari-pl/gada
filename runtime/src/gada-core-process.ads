@@ -31,8 +31,23 @@ package Gada.Core.Process is
    --  unless a test installed another). Does not wait for any task.
    procedure Finish (Code : Integer);
 
-   --  Go: main returned normally. Finish (0).
+   --  Go: main returned normally. Finish (0) — but, as Go's
+   --  runtime.main does, first give a goroutine that is unwinding a
+   --  panic (running its deferred calls) a bounded time to finish:
+   --  if nothing recovers it, it reports the panic and ends the
+   --  process with status 2 first. Without this, a panicking
+   --  goroutine whose deferred call wakes main (`defer wg.Done()`)
+   --  let main return and exit 0 before the report.
    procedure Exit_Main;
+
+   --  Go's runningPanicDefers: a goroutine (or main) starts unwinding
+   --  a panic (its first pending panic), or stops (the last one was
+   --  recovered, or it was reaped). Gada.Core.Panic calls these.
+   procedure Panic_Begins;
+   procedure Panic_Ends;
+
+   --  Goroutines unwinding a panic right now.
+   function Running_Panics return Natural;
 
    --  Go: a runtime error (any Ada exception other than a Go panic:
    --  a failed index, range or overflow check, ...) escaped main.

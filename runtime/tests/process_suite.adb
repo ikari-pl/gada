@@ -57,6 +57,15 @@ package body Process_Suite is
       Process.Set_Exit_Handler (Record_Only'Access);
       Last_Code := -1;
       Process.Exit_Main;
+      --  A goroutine still unwinding a panic: Exit_Main gives it a
+      --  bounded time to report (and exit 2) before exiting 0 itself.
+      Process.Panic_Begins;
+      Assert (Process.Running_Panics = 1, "one panic unwinding");
+      Last_Code := -1;
+      Process.Exit_Main;
+      Assert (Last_Code = 0, "exits 0 once the wait runs out");
+      Process.Panic_Ends;
+      Assert (Process.Running_Panics = 0, "none unwinding");
       Process.Set_Exit_Handler (null);
       Assert (Last_Code = 0, "main return exits 0");
    end Test_Exit_Main;

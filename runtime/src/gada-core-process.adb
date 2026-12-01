@@ -1,11 +1,39 @@
 --  Body of Gada.Core.Process — see spec for the Go-semantics contract.
 
+with Ada.Real_Time;
 with Ada.Text_IO;
 with GNAT.OS_Lib;
+with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Gada.Core.Process is
 
    Handler : Exit_Handler := null;
+
+   --  Goroutines unwinding a panic (Panic_Begins / Panic_Ends), updated
+   --  from any worker thread.
+   type Panic_Counter is new Integer with Atomic;
+   package Counter_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Panic_Counter);
+   Running : aliased Panic_Counter := 0;
+
+   procedure Panic_Begins is
+   begin
+      Counter_Ops.Atomic_Add (Running, 1);
+   end Panic_Begins;
+
+   procedure Panic_Ends is
+   begin
+      Counter_Ops.Atomic_Subtract (Running, 1);
+   end Panic_Ends;
+
+   function Running_Panics return Natural is
+     (Natural'Max (0, Integer (Running)));
+
+   --  How long Exit_Main waits for panicking goroutines: their
+   --  deferred calls should not take long (Go yields 1000 times).
+   Panic_Wait_Polls : constant := 500;
+   Panic_Wait_Poll  : constant Ada.Real_Time.Time_Span :=
+     Ada.Real_Time.Milliseconds (1);
 
    procedure Set_Exit_Handler (H : Exit_Handler) is
    begin
@@ -25,6 +53,11 @@ package body Gada.Core.Process is
 
    procedure Exit_Main is
    begin
+      for Poll in 1 .. Panic_Wait_Polls loop
+         exit when Running_Panics = 0;
+         delay until
+           Ada.Real_Time."+" (Ada.Real_Time.Clock, Panic_Wait_Poll);
+      end loop;
       Finish (0);
    end Exit_Main;
 

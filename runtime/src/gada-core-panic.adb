@@ -126,6 +126,11 @@ package body Gada.Core.Panic is
    procedure Finalize_State (Addr : System.Address) is
       S : State_Access := State_Conv.To_Pointer (Addr);
    begin
+      --  A goroutine reaped mid-panic (its unhandled handler returned)
+      --  no longer unwinds one.
+      if S.Pending_Count > 0 then
+         Gada.Core.Process.Panic_Ends;
+      end if;
       Free_Pending (S.Pending);
       Free_State (S);
    end Finalize_State;
@@ -177,6 +182,9 @@ package body Gada.Core.Panic is
       end if;
       S.Pending_Count := @ + 1;
       S.Pending (S.Pending_Count) := (Value => Value, Prefix => <>);
+      if S.Pending_Count = 1 then
+         Gada.Core.Process.Panic_Begins;  -- Go's runningPanicDefers
+      end if;
    end Push;
 
    --  Pop the newest pending panic of S (Pending_Count > 0).
@@ -187,6 +195,9 @@ package body Gada.Core.Panic is
       do
          S.Pending (S.Pending_Count) := (others => <>);  -- drop refs
          S.Pending_Count := @ - 1;
+         if S.Pending_Count = 0 then
+            Gada.Core.Process.Panic_Ends;  -- recovered
+         end if;
       end return;
    end Pop;
 

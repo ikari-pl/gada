@@ -535,3 +535,32 @@ func main() { defer tidy(); panic("first") }`)
 		t.Errorf("main's closure (Tidy does not recover) must not disarm:\n%s", main)
 	}
 }
+
+// A `package main` with goroutines and deferred calls carries the panic
+// instance even when it never says panic or recover: a goroutine's
+// runtime error must count as a panic being unwound while its deferred
+// calls run, so main cannot exit 0 first (regression: conformance
+// lang_goroutine_runtime_error_wake). Without deferred calls, nothing
+// can wake main mid-unwind and no instance is added.
+func TestGoroutineDeferProgramGetsPanicInstance(t *testing.T) {
+	t.Parallel()
+	src := func(body string) string {
+		return `package main
+import "sync"
+var wg sync.WaitGroup
+func done() { wg.Done() }
+func worker(n int) {
+	` + body + `
+	s := []int{1}
+	_ = s[n]
+}
+func main() { wg.Add(1); go worker(3); wg.Wait() }`
+	}
+	out := mustGoToAda(t, src("defer done()"))
+	wantInOrder(t, out,
+		"package Panic_Of_Any is new Gada.Core.Panic",
+		"Gada.Async.Scheduler.Set_Unhandled_Handler (Panic_Of_Any.Goroutine_Exit'Unrestricted_Access);")
+	if out := mustGoToAda(t, src("done()")); strings.Contains(out, "Panic_Of_Any") {
+		t.Errorf("no deferred calls: no panic instance:\n%s", out)
+	}
+}

@@ -457,6 +457,16 @@ func (e *emitter) collectSliceElems() {
 		}
 		e.walkStmts(fn.Body)
 	}
+	// A runtime error in a goroutine is a Go panic: while its deferred
+	// calls run, main must not end the program first (one of them may
+	// be what wakes main, `defer wg.Done()`), and the report must come
+	// from the goroutine. Only a panic instance's frames count a
+	// goroutine as unwinding a panic (Gada.Core.Process.Panic_Begins),
+	// so a program with goroutines and deferred calls carries one even
+	// when it never says panic or recover.
+	if e.pkgName == "main" && e.needsAsyncScheduler && e.needsCoreDefer {
+		e.needsCorePanic = true
+	}
 }
 
 // collectGlobal registers a package-level var: its type (for every

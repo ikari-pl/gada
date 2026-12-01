@@ -372,8 +372,11 @@ func TestRhsIRTypeMisses(t *testing.T) {
 	if got := e.rhsIRType(&ir.IndexExpr{X: idn("unknown")}); got != nil {
 		t.Errorf("rhsIRType(index of unknown) = %#v, want nil", got)
 	}
-	if got := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}); got != nil {
-		t.Errorf("rhsIRType(recover) = %#v, want nil", got)
+	if got := e.rhsIRType(&ir.BuiltinCall{Name: "panic"}); got != nil {
+		t.Errorf("rhsIRType(panic) = %#v, want nil", got)
+	}
+	if _, ok := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}).(*ir.AnyType); !ok {
+		t.Errorf("rhsIRType(recover) is not `any`")
 	}
 	// Out-call decl with a nil result type fails loudly.
 	var buf bytes.Buffer

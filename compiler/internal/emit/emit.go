@@ -143,13 +143,17 @@ type emitter struct {
 	indent int
 
 	needsCoreIO         bool
-	needsCoreDefer      bool // any DeferStmt seen → emit `with Gada.Core.Defer;`
-	needsCoreUTF8       bool // a range over a string → emit `with Gada.Core.UTF8;`
-	needsCorePanic      bool // any panic/recover BuiltinCall seen → emit `with Gada.Core.Panic;` and `package Panic_Of_Integer is new ...`
-	needsAsyncScheduler bool // any GoStmt seen → emit `with Gada.Async.Scheduler;` and the per-subprogram closure-and-Unused_G scaffolding
-	needsGoArgs         bool // any `go f(args)` with a non-empty arg list → emit `with Ada.Unchecked_Conversion;` / `with Ada.Unchecked_Deallocation;` / `with System;` for the per-spawn Go_Closure_<n> record + Allocate_Closure_<n> + Go_Worker_<n> scaffolding
-	needsReflect        bool // any `type` declaration → emit `with Gada.Reflect.Types; with Gada.Reflect.Registry;` and the module-init Register_Type sequence (Phase 4 item 2c)
-	needsIfaceReg       bool // any proven (concrete, interface) satisfaction pair → emit `with Gada.Reflect.Interfaces;` and the module-init Register calls (Phase 4 item 4c-ii)
+	needsCoreDefer      bool            // any DeferStmt seen → emit `with Gada.Core.Defer;`
+	needsCoreUTF8       bool            // a range over a string → emit `with Gada.Core.UTF8;`
+	needsCorePanic      bool            // any panic/recover BuiltinCall seen → emit `with Gada.Core.Panic;`, `with Gada.Std.Any_Values;` and `package Panic_Of_Any is new ...`
+	curRecoverToken     bool            // the subprogram being emitted took Go's recover token (anyval.go)
+	curPanicFrame       bool            // the subprogram being emitted follows the panic frame protocol (anyval.go)
+	recoverFuncs        map[string]bool // file functions that call recover() directly
+	recoverMethods      map[string]bool // file method names whose body calls recover() directly
+	needsAsyncScheduler bool            // any GoStmt seen → emit `with Gada.Async.Scheduler;` and the per-subprogram closure-and-Unused_G scaffolding
+	needsGoArgs         bool            // any `go f(args)` with a non-empty arg list → emit `with Ada.Unchecked_Conversion;` / `with Ada.Unchecked_Deallocation;` / `with System;` for the per-spawn Go_Closure_<n> record + Allocate_Closure_<n> + Go_Worker_<n> scaffolding
+	needsReflect        bool            // any `type` declaration → emit `with Gada.Reflect.Types; with Gada.Reflect.Registry;` and the module-init Register_Type sequence (Phase 4 item 2c)
+	needsIfaceReg       bool            // any proven (concrete, interface) satisfaction pair → emit `with Gada.Reflect.Interfaces;` and the module-init Register calls (Phase 4 item 4c-ii)
 	sliceElems          map[string]ir.Type
 	sliceElemOrder      []string
 	mapPairs            map[string]*ir.MapType
@@ -260,6 +264,7 @@ type pendingTypeAssert struct {
 	OKName  string
 	X       ir.Expr
 	Target  string
+	any     *anyTarget // non-nil: the operand is an `any` (anyval.go)
 }
 
 func newEmitter(pkg string, f *ir.File) *emitter {
@@ -1042,6 +1047,7 @@ func (e *emitter) collectWiths() []string {
 	}
 	if e.needsCorePanic {
 		add("with Gada.Core.Panic;")
+		add("with Gada.Std.Any_Values;")
 	}
 	if e.pkgName == "main" && e.needsMainHandler() {
 		add("with Gada.Core.Process;")
@@ -1106,6 +1112,7 @@ func (e *emitter) collectWiths() []string {
 }
 
 func (e *emitter) run() error {
+	e.collectRecoverFuncs()
 	// Pre-pass over every subprogram so with-driving flags that
 	// populateLocals sets (needsUnbounded for local string vars,
 	// 2-LHS string out-call results) are known before the with-clause
@@ -1115,6 +1122,13 @@ func (e *emitter) run() error {
 		if fn, ok := d.(*ir.Function); ok {
 			e.populateLocals(fn)
 			e.prescanDefines(fn.Body)
+			// A panic frame keeps an unnamed string result in an
+			// Unbounded_String slot (anyval.go).
+			if len(fn.Results) == 1 && !hasNamedResults(fn) && len(collectDefers(fn.Body)) > 0 {
+				if _, isStr := fn.Results[0].Type.(*ir.StringType); isStr {
+					e.needsUnbounded = true
+				}
+			}
 			// An `error` in a signature also names
 			// Gada.Std.Errors.Error_Access.
 			for _, p := range append(append([]*ir.Param{}, fn.Params...), fn.Results...) {
@@ -1223,19 +1237,6 @@ func (e *emitter) emitMapInstantiations() {
 		e.println("   Hash          => " + hash + ",")
 		e.println("   Default_Value => " + def + ");")
 	}
-}
-
-// emitPanicInstantiation writes the per-program
-// `package Panic_Of_Integer is new Gada.Core.Panic (...)` block.
-// Phase 2 fixes the panic payload type at Integer — Go's `panic(v)`
-// with a non-int v (string literal, struct, interface{}) waits for
-// Phase 4's `Gada.Reflect.Any` shim to land. With Any in place this
-// becomes `package Panic_Of_Any is new Gada.Core.Panic (Payload_Type
-// => Gada.Reflect.Any, Default => Gada.Reflect.Nil);`.
-func (e *emitter) emitPanicInstantiation() {
-	e.println("package Panic_Of_Integer is new Gada.Core.Panic")
-	e.println("  (Payload_Type => " + adaInt + ",")
-	e.println("   Default      => 0);")
 }
 
 // mapPairKey returns the canonical "<KName>_To_<VName>" suffix used
@@ -2138,7 +2139,6 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	others := l.others
 	mainDecls, mainBody := l.decls, l.body
 	mainDefers, mainGos := l.defers, l.gos
-	mainUsesPanic := l.usesPanic
 	mainDefersInsideWrapper := l.defersInsideWrapper
 
 	hasSlices := len(e.sliceElemOrder) > 0
@@ -2148,7 +2148,10 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	hasPanic := e.needsCorePanic
 	hasTypes := nestedTypes && e.fileHasTypeDecls()
 	hasInst := nestedTypes && (hasSlices || hasMaps || hasChans || hasSelectors || hasPanic)
-	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0
+	// Main is a panic frame (anyval.go) whenever the program can panic.
+	mainFrame := main != nil && hasPanic && e.needsMainHandler()
+	mainToken := mainFrame && bodyCallsRecover(main.Body)
+	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0 || mainFrame
 
 	e.println("procedure Main is")
 	if hasDeclSection {
@@ -2192,7 +2195,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	if nestedTypes && hasPanic {
 		e.emitPanicInstantiation()
 	}
-	if nestedTypes && (hasSlices || hasMaps || hasChans || hasSelectors || hasPanic) && (len(others) > 0 || len(mainDecls) > 0) {
+	if nestedTypes && (hasSlices || hasMaps || hasChans || hasSelectors || hasPanic) && (len(others) > 0 || len(mainDecls) > 0 || mainFrame) {
 		e.println("")
 	}
 	if len(e.jsonStructOrder) > 0 {
@@ -2228,6 +2231,12 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.unboundedStrings = map[string]bool{}
 		e.curFn = main
 		e.populateLocals(main)
+		e.curPanicFrame = mainFrame
+		e.curRecoverToken = mainToken
+		if mainFrame && nestedTypes && len(others) > 0 && len(mainDecls) == 0 {
+			e.println("")
+		}
+		e.emitFrameDecls(mainToken, mainFrame)
 	}
 	for _, a := range mainDecls {
 		e.emitVarDecl(a)
@@ -2320,6 +2329,9 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 
 	if mainDefersInsideWrapper {
 		e.indent--
+		if mainFrame {
+			e.emitCaptureHandler()
+		}
 		e.println("end;")
 	}
 
@@ -2338,46 +2350,36 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.indent--
 		e.println("exception")
 		e.indent++
-		if mainUsesPanic {
-			// A panic recovered by main's own defers leaves
-			// Is_Panicking False: main then returns normally.
-			e.println("when E : Panic_Of_Integer.Panicking =>")
+		if mainFrame {
+			// Main_Exit reports an unrecovered panic (or a non-panic
+			// exception) and ends the process with status 2; when one
+			// of main's deferred calls recovered, main returns
+			// normally (Go exit 0).
+			e.println("when E : others =>")
 			e.indent++
-			e.println("if Panic_Of_Integer.Is_Panicking then")
-			e.indent++
-			e.println("Gada.Core.Process.Unhandled_Panic (E);")
-			e.indent--
-			e.println("end if;")
+			if !mainDefersInsideWrapper {
+				// No inner block converted a runtime error yet.
+				e.println(panicPkg + ".Capture (E);")
+			}
+			e.println(panicPkg + ".Main_Exit (E, " + panicBase + ", " + deferPanicked + ");")
 			if e.needsProcessExit() {
 				e.println("Gada.Core.Process.Exit_Main;")
 			}
 			e.indent--
-		} else if e.needsCorePanic {
-			// A panic from a callee: "panic: <v>" unless one of main's
-			// deferred calls recovered it while its Defer_Block was
-			// finalised, in which case main returns normally (Go exit 0).
-			e.println("when E : Panic_Of_Integer.Panicking =>")
+		} else {
+			// Anything else escaping main (a runtime check) is Go's
+			// exit-status-2 crash.
+			e.println("when E : others =>")
 			e.indent++
-			e.println("if Panic_Of_Integer.Is_Panicking then")
-			e.indent++
-			e.println("Gada.Core.Process.Unhandled_Panic (E);")
-			e.indent--
-			e.println("end if;")
-			if e.needsProcessExit() {
-				e.println("Gada.Core.Process.Exit_Main;")
-			}
+			e.println("Gada.Core.Process.Unhandled (E);")
 			e.indent--
 		}
-		// Anything else escaping main (an unrecovered panic from a
-		// callee, a runtime check) is Go's exit-status-2 crash.
-		e.println("when E : others =>")
-		e.indent++
-		e.println("Gada.Core.Process.Unhandled (E);")
-		e.indent--
 	}
 
 	e.indent--
 	e.println("end Main;")
+	e.curPanicFrame = false
+	e.curRecoverToken = false
 }
 
 // emitPackageBody handles non-main packages: emits `package body P
@@ -2582,6 +2584,11 @@ func (e *emitter) recordDefine(a *ir.Assign) {
 		if ta, ok := a.RHS[0].(*ir.TypeAssert); ok && ta.CommaOK {
 			if id, ok := a.LHS[0].(*ir.Ident); ok && ta.Type != nil {
 				e.localTypes[id.Name] = ta.Type
+				if _, isStr := ta.Type.(*ir.StringType); isStr {
+					// An `any` asserted to string binds an
+					// Unbounded_String (anyval.go).
+					e.needsUnbounded = true
+				}
 			}
 			if id, ok := a.LHS[1].(*ir.Ident); ok {
 				e.localTypes[id.Name] = &ir.BoolType{}
@@ -2771,6 +2778,10 @@ func inferRHSType(x ir.Expr) (ir.Type, bool) {
 		}
 	case *ir.ZeroVal:
 		return x.Type, true
+	case *ir.BuiltinCall:
+		if x.Name == "recover" {
+			return &ir.AnyType{}, true
+		}
 	}
 	return nil, false
 }
@@ -3036,12 +3047,15 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	})
 	defers := collectDefers(fn.Body)
 	gos := collectGoStmts(fn.Body)
-	// A function with defers needs the wrapper whenever the program
-	// can panic at all, not only when its own body says panic/recover:
-	// a deferred callee may recover a panic raised further down, and the
-	// function must then return normally instead of re-raising.
-	usesPanic := bodyUsesPanicOrRecover(fn.Body) ||
-		(len(defers) > 0 && e.needsCorePanic)
+	// A function with defers is a panic frame (anyval.go) whenever the
+	// program can panic at all, not only when its own body says
+	// panic/recover: a deferred callee may recover a panic raised
+	// further down, and the function must then return normally instead
+	// of re-raising. A function without defers cannot recover anything,
+	// so a panic simply propagates through it.
+	usesPanic := len(defers) > 0 && e.needsCorePanic
+	e.curPanicFrame = usesPanic
+	e.curRecoverToken = e.needsCorePanic && bodyCallsRecover(fn.Body)
 
 	// When the function uses both `defer` and `panic`/`recover`, the
 	// Defer_Block declarations must live *inside* the begin..end the
@@ -3054,6 +3068,11 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 
 	// --- declarative region ---
 	e.indent++
+	// The recover token must be taken before anything else runs.
+	e.emitFrameDecls(e.curRecoverToken, usesPanic)
+	if usesPanic {
+		e.emitResultSlotDecl(fn)
+	}
 	e.emitNamedSingleResultDecl(fn)
 	for _, a := range decls {
 		e.emitVarDecl(a)
@@ -3111,11 +3130,17 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		// function whose only statements are defers also lands here.
 		e.println("null;")
 	}
+	if len(fn.Results) == 1 && e.needsCorePanic && !bodyHasReturn(fn.Body) {
+		// A Go function may end in panic(...) with no return; an Ada
+		// function body needs one (never reached).
+		e.println("return " + e.resultValue(fn) + ";")
+	}
 
 	if defersInsideWrapper {
 		// Close the inner declare's begin..end so its Defer_Blocks
 		// finalise before the function-level handler matches.
 		e.indent--
+		e.emitCaptureHandler()
 		e.println("end;")
 	}
 
@@ -3128,36 +3153,55 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.indent--
 		e.println("exception")
 		e.indent++
-		e.println("when Panic_Of_Integer.Panicking =>")
+		e.println("when E : others =>")
 		e.indent++
-		e.println("if Panic_Of_Integer.Is_Panicking then")
-		e.indent++
-		e.println("raise;")
-		e.indent--
-		e.println("end if;")
+		// Propagates an unrecovered panic, re-raises a non-panic
+		// exception, and returns when a deferred call recovered.
+		e.println(panicPkg + ".Settle (E, " + panicBase + ", " + deferPanicked + ");")
 		if len(fn.Results) == 1 {
 			// A recovered panic returns the named result's current
 			// value, else the zero value; a multi-result procedure's
 			// out parameters already hold theirs.
-			zero := zeroLiteralOf(fn.Results[0].Type)
-			if hasNamedResults(fn) {
-				zero = e.emitExpr(&ir.Ident{Name: fn.Results[0].Name})
-			}
-			e.println("return " + zero + ";")
+			e.println("return " + e.resultValue(fn) + ";")
 		} else if isMultiResult(fn) && !hasNamedResults(fn) {
 			// Unnamed results are out parameters that `return a,
 			// boom()` may have half-assigned before the panic; Go
-			// returns zeros for every unnamed result after a recover.
+			// returns zeros for every unnamed result after a recover
+			// — unless the return completed and a deferred call
+			// panicked afterwards: the results then stay as returned.
+			e.println("if not " + resultReturned + " then")
+			e.indent++
 			for i := range fn.Results {
 				out := e.emitExpr(&ir.Ident{Name: resultGoName(fn, i)})
 				e.println(out + " := " + zeroLiteralOf(fn.Results[i].Type) + ";")
 			}
+			e.indent--
+			e.println("end if;")
 		}
 		e.indent--
 	}
 
 	e.indent--
 	e.println("end " + name + ";")
+	e.curPanicFrame = false
+	e.curRecoverToken = false
+}
+
+// resultValue is the value a single-result function returns when it
+// does not reach a Go return (a recovered panic): its named result's
+// current value, else the zero value.
+func (e *emitter) resultValue(fn *ir.Function) string {
+	if hasNamedResults(fn) {
+		return e.emitExpr(&ir.Ident{Name: fn.Results[0].Name})
+	}
+	if e.curPanicFrame {
+		// The value a completed `return` stored (anyval.go).
+		if _, isStr := fn.Results[0].Type.(*ir.StringType); isStr {
+			return "Ada.Strings.Unbounded.To_String (" + resultSlot + ")"
+		}
+		return resultSlot
+	}
+	return zeroLiteralOf(fn.Results[0].Type)
 }
 
 // emitDeferClosuresAndBlocks writes the closure procedures + matching
@@ -3299,6 +3343,18 @@ func bodyHasReturn(body []ir.Stmt) bool {
 // Per-function flag drives whether the body needs the per-function
 // panic-recover wrapper.
 func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
+	return bodyHasBuiltin(body, func(n string) bool { return n == "panic" || n == "recover" })
+}
+
+// bodyCallsRecover reports whether body calls recover() itself (so the
+// function takes Go's recover token on entry; Gada.Core.Panic).
+func bodyCallsRecover(body []ir.Stmt) bool {
+	return bodyHasBuiltin(body, func(n string) bool { return n == "recover" })
+}
+
+// bodyHasBuiltin walks body (not into called functions) for a
+// BuiltinCall whose name satisfies match.
+func bodyHasBuiltin(body []ir.Stmt, match func(string) bool) bool {
 	var found bool
 	var walkExpr func(ir.Expr)
 	var walkStmt func(ir.Stmt)
@@ -3308,12 +3364,23 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 		}
 		switch x := x.(type) {
 		case *ir.BuiltinCall:
-			if x.Name == "panic" || x.Name == "recover" {
+			if match(x.Name) {
 				found = true
 				return
 			}
 			for _, a := range x.Args {
 				walkExpr(a)
+			}
+		case *ir.Call:
+			walkExpr(x.Fun)
+			for _, a := range x.Args {
+				walkExpr(a)
+			}
+		case *ir.TypeAssert:
+			walkExpr(x.X)
+		case *ir.StructLit:
+			for _, f := range x.Fields {
+				walkExpr(f.Value)
 			}
 		case *ir.BinOp:
 			walkExpr(x.X)
@@ -3348,7 +3415,7 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 		}
 		switch s := s.(type) {
 		case *ir.BuiltinCall:
-			if s.Name == "panic" || s.Name == "recover" {
+			if match(s.Name) {
 				found = true
 				return
 			}
@@ -3363,6 +3430,7 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 				walkExpr(x)
 			}
 		case *ir.If:
+			walkStmt(s.Init)
 			walkExpr(s.Cond)
 			for _, t := range s.Then {
 				walkStmt(t)
@@ -3402,6 +3470,17 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 			}
 		case *ir.DeferStmt:
 			walkStmt(s.Call)
+		case *ir.SelectStmt:
+			for _, c := range s.Cases {
+				walkExpr(c.Value)
+				for _, t := range c.Body {
+					walkStmt(t)
+				}
+			}
+		case *ir.GoStmt:
+			walkStmt(s.Call)
+		case *ir.ChanSend:
+			walkExpr(s.Value)
 		}
 	}
 	for _, s := range body {
@@ -3681,6 +3760,10 @@ func zeroLiteralOf(t ir.Type) string {
 		return "0.0"
 	case *ir.StringType:
 		return `""`
+	case *ir.AnyType:
+		return anyPkg + ".Nil_Value"
+	case *ir.ErrorType:
+		return "null"
 	}
 	return "0"
 }
@@ -4035,6 +4118,10 @@ func (e *emitter) emitTypeAssertDecl(a *ir.Assign, ta *ir.TypeAssert) {
 		e.fail(fmt.Errorf("emit: comma-ok assertion operand must be a plain identifier (got %T); it is rendered twice", ta.X))
 		return
 	}
+	if e.isAnyExpr(ta.X) {
+		e.emitAnyAssertDecl(vID.Name, okID.Name, ta)
+		return
+	}
 	name, st, err := e.typeAssertTarget(ta.X, ta.Type)
 	if err != nil {
 		e.fail(err)
@@ -4082,6 +4169,10 @@ func (e *emitter) structZeroLit(name string, st *ir.StructType) (string, error) 
 // matching Go. The operand is rendered twice, so emitTypeAssertDecl
 // only accepts a plain identifier operand.
 func (e *emitter) emitTypeAssertBlock(pa pendingTypeAssert) {
+	if pa.any != nil {
+		e.emitAnyAssertBlock(pa)
+		return
+	}
 	x := e.emitExpr(pa.X)
 	ok := adaIdent(pa.OKName)
 	e.println(ok + " := " + x + " in " + pa.Target + "'Class;")
@@ -4107,6 +4198,10 @@ func (e *emitter) emitTypeAssertBlock(pa pendingTypeAssert) {
 // so an interface/scalar target or a method-less-interface operand is a
 // loud error, never invalid Ada.
 func (e *emitter) emitTypeSwitch(s *ir.TypeSwitch) {
+	if e.isAnyExpr(s.X) {
+		e.emitAnyTypeSwitch(s)
+		return
+	}
 	e.openSwitch()
 	defer e.closeLoop()
 	// A blank binding (`switch _ := x.(type)`) discards the variable;
@@ -4420,6 +4515,8 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 			return "Gada.Std.Bytes.Byte_Slice", nil
 		case "len", "cap":
 			return adaInt, nil
+		case "recover":
+			return anyPkg + ".Any_Value", nil
 		case "append":
 			if st, ok := e.localTypes[argIdent(x.Args[0])]; ok {
 				if sl, ok := st.(*ir.SliceType); ok {
@@ -4518,12 +4615,9 @@ func (e *emitter) emitBuiltinStmt(b *ir.BuiltinCall) {
 		}
 		e.println(expr + ";")
 	case "panic":
-		if len(b.Args) != 1 {
-			e.fail(fmt.Errorf("emit: panic takes exactly 1 arg, got %d", len(b.Args)))
-			return
-		}
-		v := e.emitExpr(b.Args[0])
-		e.println("Panic_Of_Integer.Do_Panic (" + v + ");")
+		e.emitPanicStmt(b)
+	case "recover":
+		e.emitRecoverStmt()
 	case "close":
 		e.emitChanClose(b)
 	default:
@@ -4770,6 +4864,18 @@ func (e *emitter) emitReturn(r *ir.Return) {
 	}
 	if len(r.Results) > 1 {
 		e.fail(fmt.Errorf("emit: return with %d operands in a single-result function", len(r.Results)))
+		return
+	}
+	if e.curPanicFrame && !hasNamedResults(e.curFn) {
+		// A deferred call may panic after the return and be recovered:
+		// the function then returns this value (anyval.go).
+		v := e.emitExpr(r.Results[0])
+		if _, isStr := e.curFn.Results[0].Type.(*ir.StringType); isStr {
+			e.println(resultSlot + " := Ada.Strings.Unbounded.To_Unbounded_String (" + v + ");")
+		} else {
+			e.println(resultSlot + " := " + v + ";")
+		}
+		e.println("return " + e.resultValue(e.curFn) + ";")
 		return
 	}
 	e.println("return " + e.emitExpr(r.Results[0]) + ";")
@@ -5141,6 +5247,11 @@ func (e *emitter) emitFmtPrintln(c *ir.Call) {
 	for i, a := range e.forwardedArgs(c.Args) {
 		if i > 0 {
 			e.println(`Print (" ");`)
+		}
+		if e.isAnyExpr(a) {
+			// An `any` prints as Go's %v.
+			e.println("Print (" + anyPkg + ".Image (" + e.emitExpr(a) + "));")
+			continue
 		}
 		// Print is overloaded per integer kind: an untyped integer
 		// constant is Go's default int, qualified so it resolves.
@@ -5547,6 +5658,9 @@ func (e *emitter) emitTypeAssert(a *ir.TypeAssert) string {
 		e.fail(fmt.Errorf("emit: comma-ok type assertion `v, ok := x.(T)` has no expression value; it lowers at statement position (item 6b) and must not reach emitExpr"))
 		return ""
 	}
+	if e.isAnyExpr(a.X) {
+		return e.emitAnyAssert(a)
+	}
 	name, _, err := e.typeAssertTarget(a.X, a.Type)
 	if err != nil {
 		e.fail(err)
@@ -5656,7 +5770,7 @@ func (e *emitter) emitBuiltinCall(b *ir.BuiltinCall) string {
 			e.fail(fmt.Errorf("emit: recover takes no args, got %d", len(b.Args)))
 			return ""
 		}
-		return "Panic_Of_Integer.Recover"
+		return e.emitRecoverExpr()
 	case "panic":
 		// panic in expression position is rare in Go (e.g. inside a `||`
 		// for short-circuit termination) and Phase 2 does not support
@@ -6253,6 +6367,9 @@ func parenNegative(lit string) string {
 }
 
 func (e *emitter) emitBinOp(b *ir.BinOp) string {
+	if e.isAnyComparison(b) {
+		return e.emitAnyCompare(b)
+	}
 	if _, isByte := b.Type.(*ir.ByteType); isByte {
 		return e.emitByteBinOp(b)
 	}
@@ -6693,6 +6810,8 @@ func (e *emitter) typeName(t ir.Type) (string, error) {
 		return "Character", nil
 	case *ir.ErrorType:
 		return "Gada.Std.Errors.Error_Access", nil
+	case *ir.AnyType:
+		return anyPkg + ".Any_Value", nil
 	case *ir.NamedType:
 		if e.interfaceNames[t.Name] {
 			return adaIdent(t.Name) + "'Class", nil

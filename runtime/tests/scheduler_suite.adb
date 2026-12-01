@@ -203,8 +203,14 @@ package body Scheduler_Suite is
    Panic_Goroutines : constant := 100;
    type Result_Flags is array (1 .. Panic_Goroutines) of Boolean;
 
+   function Int_Image (V : Integer) return String is (V'Image);
+   function Int_Of_Text (Text : String) return Integer is (Text'Length);
+
    package Int_Panic is new Gada.Core.Panic
-     (Payload_Type => Integer, Default => 0);
+     (Payload_Type       => Integer,
+      Default            => 0,
+      Image              => Int_Image,
+      From_Runtime_Error => Int_Of_Text);
 
    protected Panic_Ledger is
       procedure Reset;

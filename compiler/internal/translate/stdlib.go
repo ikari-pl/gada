@@ -257,6 +257,10 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		if t.NumMethods() == 1 && t.Method(0).Name() == "Error" {
 			return &ir.ErrorType{}
 		}
+		// `any` / `interface{}`: the value recover() returns.
+		if t.Empty() {
+			return &ir.AnyType{}
+		}
 	case *types.Chan:
 		if elem := tr.goOneToIR(t.Elem()); elem != nil {
 			return &ir.ChanType{Elem: elem}

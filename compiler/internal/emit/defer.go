@@ -149,15 +149,41 @@ func (e *emitter) emitDeferSite(n int, d *ir.DeferStmt) {
 	e.indent++
 	e.println("if " + site.armed + " then")
 	e.indent++
+	// Go's recover rule (anyval.go): arm the recover token for a
+	// deferred function that calls recover() itself.
+	arm := e.curPanicFrame && e.calleeRecovers(site.call)
+	if arm {
+		e.println(panicPkg + ".Arm_Recover (" + panicBase + ");")
+	}
 	switch c := site.call.(type) {
 	case *ir.Call:
 		e.emitCallStmt(c)
 	case *ir.BuiltinCall:
+		if c.Name == "recover" {
+			// `defer recover()`: recover is not called *by* a deferred
+			// function, so it stops nothing (Go spec).
+			e.println("null;")
+			break
+		}
 		e.emitBuiltinStmt(c)
+	}
+	if arm {
+		e.println(panicPkg + ".Disarm_Recover;")
 	}
 	e.indent--
 	e.println("end if;")
 	e.indent--
+	if e.curPanicFrame {
+		// A panic escaping the deferred call keeps unwinding the frame
+		// (it leaves Finalize as Program_Error; Settle reads the record).
+		e.println("exception")
+		e.indent++
+		e.println("when E : others =>")
+		e.indent++
+		e.println(panicPkg + ".Deferred_Raise (E, " + panicBase + ", " + deferPanicked + ");")
+		e.println("raise;")
+		e.indent -= 2
+	}
 	e.println(fmt.Sprintf("end Gada_Defer_Closure_%d;", n))
 }
 

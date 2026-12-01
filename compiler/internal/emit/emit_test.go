@@ -2622,10 +2622,10 @@ func TestDeferAndPanicCombined(t *testing.T) {
 	if !strings.Contains(out, "Gada_Defer_Closure_1") {
 		t.Fatalf("expected Gada_Defer_Closure_1, got:\n%s", out)
 	}
-	if !strings.Contains(out, "Panic_Of_Integer.Do_Panic (99);") {
+	if !strings.Contains(flattenSpaces(out), "Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int'(99)));") {
 		t.Fatalf("expected Do_Panic (99), got:\n%s", out)
 	}
-	if !strings.Contains(out, "return False;") {
+	if !strings.Contains(out, "Gada_Result : Boolean := False;") || !strings.Contains(out, "return Gada_Result;") {
 		t.Fatalf("expected default-return False on exception path, got:\n%s", out)
 	}
 }

@@ -766,6 +766,16 @@ func (*ErrorType) irType() {}
 // NodeKind returns the JSON envelope tag for ErrorType.
 func (*ErrorType) NodeKind() string { return "ErrorType" }
 
+// AnyType is Go's empty interface (`any`, `interface{}`) as a value
+// type: the value recover() returns and panic() takes. Translates to
+// Gada.Std.Any_Values.Any_Value (a dynamic type plus a value, or nil).
+type AnyType struct{}
+
+func (*AnyType) irType() {}
+
+// NodeKind returns the JSON envelope tag for AnyType.
+func (*AnyType) NodeKind() string { return "AnyType" }
+
 // NamedType is a reference to a defined type by name — a struct or
 // interface declared elsewhere in the file (`type Point struct {…}`,
 // `type Stringer interface {…}`). It appears wherever a Go type is a
@@ -1153,6 +1163,8 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 		return &ByteType{}, nil
 	case "ErrorType":
 		return &ErrorType{}, nil
+	case "AnyType":
+		return &AnyType{}, nil
 	case "NamedType":
 		var n NamedType
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -1820,6 +1832,11 @@ func (*ByteType) MarshalJSON() ([]byte, error) {
 // MarshalJSON emits the payload-free JSON envelope for ErrorType.
 func (*ErrorType) MarshalJSON() ([]byte, error) {
 	return []byte(`{"kind":"ErrorType"}`), nil
+}
+
+// MarshalJSON emits the payload-free JSON envelope for AnyType.
+func (*AnyType) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"AnyType"}`), nil
 }
 
 func (t *NamedType) MarshalJSON() ([]byte, error) {

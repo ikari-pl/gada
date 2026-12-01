@@ -46,6 +46,7 @@ func TestNodeKind(t *testing.T) {
 		{"StringType", &StringType{}, "StringType"},
 		{"BoolType", &BoolType{}, "BoolType"},
 		{"Float64Type", &Float64Type{}, "Float64Type"},
+		{"AnyType", &AnyType{}, "AnyType"},
 		{"NamedType", &NamedType{}, "NamedType"},
 		{"SliceType", &SliceType{}, "SliceType"},
 		{"SliceLit", &SliceLit{}, "SliceLit"},
@@ -127,6 +128,7 @@ func TestSealedInterfaces(t *testing.T) {
 	var _ Type = &StringType{}
 	var _ Type = &BoolType{}
 	var _ Type = &Float64Type{}
+	var _ Type = &AnyType{}
 	var _ Type = &NamedType{}
 	var _ Type = &SliceType{}
 	var _ Type = &MapType{}
@@ -796,6 +798,26 @@ func TestDeferStmtArgTypesRoundTrip(t *testing.T) {
 	}
 	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"DeferStmt","call":{"kind":"Call","fun":{"kind":"Ident","name":"f"}},"argTypes":[{"kind":"Nope"}]}`)); err == nil {
 		t.Fatal("bad arg type accepted")
+	}
+}
+
+// TestAnyTypeRoundTrip: the empty-interface type (the value of
+// recover() / a panic) survives JSON.
+func TestAnyTypeRoundTrip(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(&DeferStmt{
+		Call:     &Call{Fun: &Ident{Name: "f"}, Args: []Expr{&Ident{Name: "r"}}},
+		ArgTypes: []Type{&AnyType{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.(*DeferStmt).ArgTypes[0].(*AnyType); !ok {
+		t.Fatalf("got %#v", out.(*DeferStmt).ArgTypes[0])
 	}
 }
 

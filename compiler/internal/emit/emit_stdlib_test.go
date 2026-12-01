@@ -2136,7 +2136,7 @@ func TestMainEarlyReturnReachesExitMain(t *testing.T) {
 	for _, want := range []string{
 		"Go_Main_Body : loop",
 		"then exit Go_Main_Body; end if;",
-		"exit Go_Main_Body; end loop Go_Main_Body; end; Gada.Core.Process.Exit_Main;",
+		"exit Go_Main_Body; end loop Go_Main_Body; exception when E : Storage_Error => Gada.Core.Process.Fatal (E); raise; end; Gada.Core.Process.Exit_Main;",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

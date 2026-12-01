@@ -298,6 +298,20 @@ func (e *emitter) emitCaptureHandler() {
 	e.indent -= 2
 }
 
+// emitFatalHandler closes a block whose Defer_Blocks are finalised after
+// its handler, in a program without the panic protocol (in a panic
+// frame Capture does this): Go's fatal error (a Storage_Error: a stack
+// overflow) ends the program before any deferred call runs.
+func (e *emitter) emitFatalHandler() {
+	e.println("exception")
+	e.indent++
+	e.println("when E : Storage_Error =>")
+	e.indent++
+	e.println("Gada.Core.Process.Fatal (E);")
+	e.println("raise;")
+	e.indent -= 2
+}
+
 // calleeRecovers reports whether the deferred call d calls a function or
 // method of this file that calls recover() directly, so its closure must
 // arm Go's recover token for it.

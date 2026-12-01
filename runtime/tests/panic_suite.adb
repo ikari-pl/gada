@@ -588,6 +588,19 @@ package body Panic_Suite is
       end;
       Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status,
               "an uncaptured goroutine runtime error exits 2");
+      Drain;
+      --  A stack overflow is Go's fatal error: Capture ends the program
+      --  before the frame's deferred calls run, and pushes nothing.
+      Last_Code := -1;
+      begin
+         raise Storage_Error with "stack overflow";
+      exception
+         when E : Storage_Error =>
+            Int_Panic.Capture (E);
+      end;
+      Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status
+              and then Int_Panic.Depth = 0,
+              "a fatal error exits 2 at Capture");
       Assert (Ada.Strings.Unbounded.To_String (Last_Text)
               = "runtime error: integer divide by zero",
               "reported as Go's runtime error");

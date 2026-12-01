@@ -132,7 +132,9 @@ package Gada.Core.Panic is
    --  A runtime error E (Constraint_Error) becomes a pending panic
    --  whose value is From_Runtime_Error (its Go text); any other
    --  exception is left alone (a Panicking occurrence already has its
-   --  value pending). Called once per occurrence, by the innermost
+   --  value pending), except a Go fatal error (Storage_Error: a stack
+   --  overflow), which ends the program at once through
+   --  Gada.Core.Process.Fatal, before any deferred call runs. Called once per occurrence, by the innermost
    --  frame with deferred calls, before they run.
    procedure Capture (E : Ada.Exceptions.Exception_Occurrence);
 

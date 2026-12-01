@@ -70,6 +70,11 @@ package body Process_Suite is
       Assert (Last_Code = 0, "main return exits 0");
    end Test_Exit_Main;
 
+   Stack_Msg : aliased constant String := "stack overflow";
+   Heap_Msg  : aliased constant String := "heap exhausted";
+   Fatal_Messages : constant array (1 .. 2) of access constant String :=
+     [Stack_Msg'Access, Heap_Msg'Access];
+
    procedure Test_Unhandled (T : in out AUnit.Test_Cases.Test_Case'Class) is
    begin
       Process.Set_Exit_Handler (Record_Exit'Access);
@@ -93,6 +98,25 @@ package body Process_Suite is
          end;
          Assert (Last_Code = Process.Panic_Exit_Status,
                  "unrecovered panic exits 2");
+      end loop;
+      --  Storage_Error is Go's fatal error (stack overflow, or out of
+      --  memory): Fatal's report, exit 2.
+      for Msg of Fatal_Messages loop
+         Last_Code := -1;
+         begin
+            begin
+               raise Storage_Error with Msg.all;
+            exception
+               when E : Storage_Error =>
+                  Assert (Process.Is_Fatal (E), "Storage_Error is fatal");
+                  Process.Unhandled (E);
+            end;
+            Assert (False, "Unhandled must not return");
+         exception
+            when Exit_Called =>
+               null;
+         end;
+         Assert (Last_Code = Process.Panic_Exit_Status, "fatal exits 2");
       end loop;
       Process.Set_Exit_Handler (null);
    end Test_Unhandled;

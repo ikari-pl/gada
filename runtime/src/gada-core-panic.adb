@@ -288,7 +288,11 @@ package body Gada.Core.Panic is
 
    procedure Capture (E : Ada.Exceptions.Exception_Occurrence) is
    begin
-      if Ada.Exceptions.Exception_Identity (E) = Constraint_Error'Identity
+      if Gada.Core.Process.Is_Fatal (E) then
+         --  Go's fatal error: the program ends before any deferred
+         --  call runs (returns only under a test exit handler).
+         Gada.Core.Process.Fatal (E);
+      elsif Ada.Exceptions.Exception_Identity (E) = Constraint_Error'Identity
       then
          Push (From_Runtime_Error (Gada.Core.Process.Runtime_Error_Text (E)));
       end if;

@@ -1,11 +1,14 @@
 --  Body of Gada.Core.Process — see spec for the Go-semantics contract.
 
+with Ada.Characters.Latin_1;
 with Ada.Real_Time;
 with Ada.Text_IO;
 with GNAT.OS_Lib;
 with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Gada.Core.Process is
+
+   use type Ada.Exceptions.Exception_Id;
 
    Handler : Exit_Handler := null;
 
@@ -84,8 +87,28 @@ package body Gada.Core.Process is
 
    procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
    begin
-      Report ("panic: " & Runtime_Error_Text (E), E);
+      if Is_Fatal (E) then
+         Fatal (E);
+      else
+         Report ("panic: " & Runtime_Error_Text (E), E);
+      end if;
    end Unhandled;
+
+   function Is_Fatal
+     (E : Ada.Exceptions.Exception_Occurrence) return Boolean
+   is (Ada.Exceptions.Exception_Identity (E) = Storage_Error'Identity);
+
+   procedure Fatal (E : Ada.Exceptions.Exception_Occurrence) is
+      Msg : constant String := Ada.Exceptions.Exception_Message (E);
+   begin
+      if Msg = "stack overflow" then
+         Report
+           ("runtime: goroutine stack exceeds 1000000000-byte limit"
+            & Ada.Characters.Latin_1.LF & "fatal error: stack overflow", E);
+      else
+         Report ("fatal error: runtime: out of memory", E);
+      end if;
+   end Fatal;
 
    procedure Unhandled_Panic (E : Ada.Exceptions.Exception_Occurrence) is
    begin

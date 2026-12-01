@@ -56,6 +56,19 @@ package Gada.Core.Process is
    --  ("raised NAME : message"), then Finish (Panic_Exit_Status).
    procedure Unhandled (E : Ada.Exceptions.Exception_Occurrence);
 
+   --  Go's fatal errors, which run no deferred calls and cannot be
+   --  recovered: a Storage_Error (stack overflow, or out of memory).
+   function Is_Fatal
+     (E : Ada.Exceptions.Exception_Occurrence) return Boolean;
+
+   --  Report the fatal error E as Go does ("runtime: goroutine stack
+   --  exceeds 1000000000-byte limit" then "fatal error: stack
+   --  overflow"; "fatal error: runtime: out of memory"), then GNAT's
+   --  line, then Finish (Panic_Exit_Status). Unhandled calls it for a
+   --  fatal E; Gada.Core.Panic.Capture calls it before a frame's
+   --  deferred calls could run.
+   procedure Fatal (E : Ada.Exceptions.Exception_Occurrence);
+
    --  Go: a `panic(v)` escaped main. E is a Gada.Core.Panic
    --  Panicking occurrence, whose message is v's image: report
    --  "panic: <v>" on standard error, then Finish (Panic_Exit_Status).

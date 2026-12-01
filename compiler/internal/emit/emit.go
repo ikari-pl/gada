@@ -2448,6 +2448,8 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.indent--
 		if mainFrame {
 			e.emitCaptureHandler()
+		} else {
+			e.emitFatalHandler()
 		}
 		e.println("end;")
 	}
@@ -3280,6 +3282,16 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.indent--
 		e.emitCaptureHandler()
 		e.println("end;")
+	}
+
+	if len(defers) > 0 && !usesPanic && e.needsMainHandler() {
+		// Without the panic protocol a stack overflow would still run
+		// the deferred calls as it unwinds: Go's fatal error runs none.
+		// The body's handler runs before the declarative part (and its
+		// Defer_Blocks) is finalised.
+		e.indent--
+		e.emitFatalHandler()
+		e.indent++
 	}
 
 	if usesPanic {

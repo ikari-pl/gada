@@ -564,3 +564,35 @@ func main() { wg.Add(1); go worker(3); wg.Wait() }`
 		t.Errorf("no deferred calls: no panic instance:\n%s", out)
 	}
 }
+
+// In a program without the panic protocol, a function or main with
+// deferred calls ends Go's fatal error (Storage_Error: a stack
+// overflow) before they run: its handler calls Gada.Core.Process.Fatal
+// ahead of the Defer_Blocks' finalisation (regression: conformance
+// lang_stack_overflow, where the deferred calls ran first).
+func TestFatalHandlerBeforeDefers(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func f(n int) int { return f(n+1) + 1 }
+func rec() { fmt.Println("deferred ran") }
+func g() {
+	defer rec()
+	fmt.Println(f(0))
+}
+func main() { defer rec(); g() }`)
+	wantInOrder(t, out,
+		"procedure G is",
+		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
+		"begin",
+		"exception",
+		"when E : Storage_Error =>",
+		"Gada.Core.Process.Fatal (E);",
+		"raise;",
+		"end G;",
+		"Gada_Defer_Armed_1 := True;",
+		"when E : Storage_Error =>",
+		"Gada.Core.Process.Fatal (E);",
+		"end;",
+		"Gada.Core.Process.Unhandled (E);")
+}

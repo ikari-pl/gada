@@ -12,6 +12,7 @@ with AUnit.Assertions; use AUnit.Assertions;
 with Gada.Async.Channels.Unbounded;
 with Gada.Async.Scheduler;
 with Gada.Std.Runtime; use Gada.Std.Runtime;
+with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Runtime_Suite is
 
@@ -19,9 +20,15 @@ package body Runtime_Suite is
 
    package Unit_Channels is new Gada.Async.Channels.Unbounded (Boolean, False);
 
-   --  Cross-task counter: volatile so the poll loop re-reads memory.
-   Ready_Count : Natural := 0;
-   pragma Volatile (Ready_Count);
+   --  Cross-task counter, bumped by blockers on both workers of an
+   --  Init (Workers => 2): the bump must be atomic, since two blockers
+   --  starting at once would otherwise lose one and the wait for 2
+   --  would give up with both still parked (the lost update that hung
+   --  scheduler_suite; see Scheduler_Suite.Counter).
+   type Atomic_Count is new Integer with Atomic;
+   package Count_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Atomic_Count);
+   Ready_Count : aliased Atomic_Count := 0;
 
    Release_Chan : Unit_Channels.Channel;
 
@@ -29,7 +36,7 @@ package body Runtime_Suite is
       V  : Boolean;
       OK : Boolean;
    begin
-      Ready_Count := Ready_Count + 1;
+      Count_Ops.Atomic_Add (Ready_Count, 1);
       Unit_Channels.Receive (Release_Chan, V, OK);
    end Blocker_Body;
 
@@ -64,13 +71,21 @@ package body Runtime_Suite is
          exit when Ready_Count = 2;
          delay 0.001;
       end loop;
-      Assert (Ready_Count = 2, "both blockers started, got"
-              & Natural'Image (Ready_Count));
-      Assert (Num_Goroutine = N0 + 2, "NumGoroutine counts the 2 parked"
-              & " goroutines, got" & Natural'Image (Num_Goroutine));
-      Unit_Channels.Send (Release_Chan, True);
-      Unit_Channels.Send (Release_Chan, True);
-      Scheduler.Shutdown;
+      --  Snapshot, then release both blockers BEFORE asserting: an
+      --  Assert that fired first would leave them parked, and the next
+      --  test's Shutdown would wait for them forever.
+      declare
+         Started : constant Atomic_Count := Ready_Count;
+         Counted : constant Natural := Num_Goroutine;
+      begin
+         Unit_Channels.Send (Release_Chan, True);
+         Unit_Channels.Send (Release_Chan, True);
+         Scheduler.Shutdown;
+         Assert (Started = 2, "both blockers started, got"
+                 & Started'Image);
+         Assert (Counted = N0 + 2, "NumGoroutine counts the 2 parked"
+                 & " goroutines, got" & Natural'Image (Counted));
+      end;
       Assert (Num_Goroutine = N0, "back to baseline after drain, got"
               & Natural'Image (Num_Goroutine));
    end Test_Num_Goroutine;
@@ -96,10 +111,16 @@ package body Runtime_Suite is
          exit when Ready_Count = 1;
          delay 0.001;
       end loop;
-      Assert (GOMAXPROCS (4) = 3, "live resize returns old count");
-      Assert (Scheduler.Live_Workers = 3, "live pool not resized");
-      Unit_Channels.Send (Release_Chan, True);
-      Scheduler.Shutdown;
+      declare
+         Old_Count : constant Natural := GOMAXPROCS (4);
+         Live      : constant Natural := Scheduler.Live_Workers;
+      begin
+         --  Release the blocker before asserting (see Test_Num_Goroutine).
+         Unit_Channels.Send (Release_Chan, True);
+         Scheduler.Shutdown;
+         Assert (Old_Count = 3, "live resize returns old count");
+         Assert (Live = 3, "live pool not resized");
+      end;
       --  Recorded request applies at the next default Init.
       Assert (GOMAXPROCS (0) = 4, "not running: reports the recorded 4");
       Scheduler.Init;

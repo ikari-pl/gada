@@ -56,6 +56,7 @@ with System.Address_To_Access_Conversions;
 with Ada.Characters.Latin_1;
 with Ada.Strings.Unbounded;
 with Ada.Unchecked_Deallocation;
+with Gada.Async.Channels;
 with Gada.Async.Scheduler;
 with Gada.Core.Process;
 
@@ -277,13 +278,21 @@ package body Gada.Core.Panic is
       return Pop (S);
    end Recover;
 
+   --  A Go run-time panic raised by Ada code: a failed language check
+   --  (Constraint_Error) or a closed-channel operation.
+   function Is_Runtime_Error
+     (E : Ada.Exceptions.Exception_Occurrence) return Boolean
+   is (Ada.Exceptions.Exception_Identity (E) = Constraint_Error'Identity
+       or else Ada.Exceptions.Exception_Identity (E)
+               = Gada.Async.Channels.Channel_Closed'Identity);
+
    function Is_Go_Panic
      (E : Ada.Exceptions.Exception_Occurrence) return Boolean
    is
       Id : constant Ada.Exceptions.Exception_Id :=
         Ada.Exceptions.Exception_Identity (E);
    begin
-      return Id = Panicking'Identity or else Id = Constraint_Error'Identity;
+      return Id = Panicking'Identity or else Is_Runtime_Error (E);
    end Is_Go_Panic;
 
    procedure Capture (E : Ada.Exceptions.Exception_Occurrence) is
@@ -292,8 +301,7 @@ package body Gada.Core.Panic is
          --  Go's fatal error: the program ends before any deferred
          --  call runs (returns only under a test exit handler).
          Gada.Core.Process.Fatal (E);
-      elsif Ada.Exceptions.Exception_Identity (E) = Constraint_Error'Identity
-      then
+      elsif Is_Runtime_Error (E) then
          Push (From_Runtime_Error (Gada.Core.Process.Runtime_Error_Text (E)));
       end if;
    end Capture;

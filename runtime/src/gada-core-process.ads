@@ -90,9 +90,17 @@ package Gada.Core.Process is
    --  runtime raises Go-worded messages itself, e.g. "index out of
    --  range [5] with length 3"), else E's exception name. A message
    --  already in Go's "interface conversion: ..." form (a failed type
-   --  assertion, which Go does not prefix) is returned unchanged.
+   --  assertion, which Go does not prefix) is returned unchanged, as
+   --  is one of the plain texts below.
    function Runtime_Error_Text
      (E : Ada.Exceptions.Exception_Occurrence) return String;
+
+   --  Go's run-time panics whose text has no "runtime error: " prefix
+   --  (Go's plainError): the channel package raises them with exactly
+   --  this message, and Runtime_Error_Text returns it unchanged.
+   Send_On_Closed  : constant String := "send on closed channel";
+   Close_Of_Closed : constant String := "close of closed channel";
+   Close_Of_Nil    : constant String := "close of nil channel";
 
    --  Test seam: the procedure Finish calls last. The default (null)
    --  is GNAT.OS_Lib.OS_Exit; AUnit installs one that records the code

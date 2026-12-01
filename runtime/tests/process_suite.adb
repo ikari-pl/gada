@@ -202,6 +202,10 @@ package body Process_Suite is
              "runtime error: index out of range [5] with length 3");
       Check ("t.adb:1 range check failed",
              "runtime error: range check failed");
+      --  Go's plain run-time panics carry no "runtime error: " prefix.
+      Check (Process.Send_On_Closed, "send on closed channel");
+      Check (Process.Close_Of_Closed, "close of closed channel");
+      Check (Process.Close_Of_Nil, "close of nil channel");
       Check ("notafile:1 x", "runtime error: notafile:1 x");
       Check (" lead", "runtime error:  lead");
       Check ("interface conversion: interface {} is string, not int",

@@ -55,6 +55,7 @@
 
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Unchecked_Deallocation;
+with Gada.Core.Process; use Gada.Core.Process;
 
 package body Gada.Async.Channels.Unbounded is
 
@@ -344,7 +345,7 @@ package body Gada.Async.Channels.Unbounded is
       C.Ref.State.Send_Or_Handoff (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Unbounded.Send: channel is closed";
+           with Send_On_Closed;
       end if;
       pragma Assert (Stored, "Send_Or_Handoff returned not-Stored without"
                      & " setting Was_Closed");
@@ -437,12 +438,12 @@ package body Gada.Async.Channels.Unbounded is
    begin
       if C.Ref = null then
          raise Constraint_Error
-           with "Gada.Async.Channels.Unbounded.Close: No_Channel";
+           with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
       if Already_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Unbounded.Close: already closed";
+           with Close_Of_Closed;
       end if;
    end Close;
 

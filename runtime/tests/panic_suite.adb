@@ -7,6 +7,7 @@ with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Core.Process;
 
+with Gada.Async.Channels;
 with Gada.Core.Defer;
 with Gada.Core.Panic;
 
@@ -335,6 +336,19 @@ package body Panic_Suite is
       Assert (Last_Text = "runtime error: integer divide by zero",
               "its value comes from Go's runtime-error text");
       Assert (Int_Panic.Recover = -1, "the runtime-error value");
+      --  A closed-channel operation is a Go run-time panic too.
+      begin
+         raise Gada.Async.Channels.Channel_Closed
+           with Gada.Core.Process.Send_On_Closed;
+      exception
+         when E : Gada.Async.Channels.Channel_Closed =>
+            Assert (Int_Panic.Is_Go_Panic (E), "send on closed panics");
+            Int_Panic.Capture (E);
+      end;
+      Assert (Int_Panic.Depth = 1
+              and then Last_Text = "send on closed channel",
+              "captured with Go's plain text");
+      Drain;
       begin
          raise Program_Error;
       exception

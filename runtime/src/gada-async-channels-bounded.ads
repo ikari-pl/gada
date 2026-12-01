@@ -174,7 +174,7 @@ package Gada.Async.Channels.Bounded is
    --  that is already closed. Maps to Go's runtime panic for
    --  send-after-close / close-after-close in Phase 4's panic
    --  marshalling.
-   Channel_Closed : exception;
+   Channel_Closed : exception renames Gada.Async.Channels.Channel_Closed;
 
 private
 

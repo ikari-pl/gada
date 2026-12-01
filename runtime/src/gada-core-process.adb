@@ -153,8 +153,10 @@ package body Gada.Core.Process is
         Strip_Location (Ada.Exceptions.Exception_Message (E));
       Conv : constant String := "interface conversion:";
    begin
-      if Msg'Length >= Conv'Length
-        and then Msg (Msg'First .. Msg'First + Conv'Length - 1) = Conv
+      if (Msg'Length >= Conv'Length
+          and then Msg (Msg'First .. Msg'First + Conv'Length - 1) = Conv)
+        or else Msg = Send_On_Closed or else Msg = Close_Of_Closed
+        or else Msg = Close_Of_Nil
       then
          return Msg;
       elsif Msg = "divide by zero" then

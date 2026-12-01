@@ -115,7 +115,7 @@ package Gada.Async.Channels.Unbounded is
    --  callers that need to catch both can `with` both packages and
    --  match each Channel_Closed separately, or wrap Receive/Send in
    --  a thin adapter.
-   Channel_Closed : exception;
+   Channel_Closed : exception renames Gada.Async.Channels.Channel_Closed;
 
 private
 

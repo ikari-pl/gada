@@ -58,6 +58,7 @@
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Unchecked_Deallocation;
 with Gada.Async.Scheduler;
+with Gada.Core.Process; use Gada.Core.Process;
 
 package body Gada.Async.Channels.Bounded is
 
@@ -440,7 +441,7 @@ package body Gada.Async.Channels.Bounded is
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Send: channel is closed";
+           with Send_On_Closed;
       end if;
       if Stored then
          return;
@@ -474,7 +475,7 @@ package body Gada.Async.Channels.Bounded is
          end;
          if Was_Closed then
             raise Channel_Closed
-              with "Gada.Async.Channels.Bounded.Send: channel is closed";
+              with Send_On_Closed;
          end if;
          return;
       end if;
@@ -486,7 +487,7 @@ package body Gada.Async.Channels.Bounded is
       if Was_Closed then
          Free_Slot (Slot);
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Send: closed during park";
+           with Send_On_Closed;
       end if;
       if Stored then
          --  Room appeared between Try_Buffered_Send and Park_Sender.
@@ -504,8 +505,7 @@ package body Gada.Async.Channels.Bounded is
          Free_Slot (Slot);
          if Closed_On_Wake then
             raise Channel_Closed
-              with "Gada.Async.Channels.Bounded.Send: channel was "
-                   & "closed while sender was parked";
+              with Send_On_Closed;
          end if;
       end;
    end Send;
@@ -591,12 +591,12 @@ package body Gada.Async.Channels.Bounded is
    begin
       if C.Ref = null then
          raise Constraint_Error
-           with "Gada.Async.Channels.Bounded.Close: No_Channel";
+           with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
       if Already_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Close: already closed";
+           with Close_Of_Closed;
       end if;
    end Close;
 
@@ -615,7 +615,7 @@ package body Gada.Async.Channels.Bounded is
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Try_Send: channel is closed";
+           with Send_On_Closed;
       end if;
       Sent := Stored;
    end Try_Send;

@@ -42,8 +42,9 @@
 --  * A panic raised inside a deferred call replaces the one in flight
 --    (Go marks that one aborted) and keeps unwinding, so later
 --    deferred calls can recover it (Deferred_Raise, Settle).
---  * A runtime error (an Ada Constraint_Error from a failed check) is
---    a Go panic too: Capture turns it into one whose value is
+--  * A runtime error (an Ada Constraint_Error from a failed check, or
+--    Gada.Async.Channels.Channel_Closed from a send on / close of a
+--    closed channel) is a Go panic too: Capture turns it into one whose value is
 --    From_Runtime_Error (its Go error text), so recover() stops it.
 --    Every other Ada exception (Storage_Error, Program_Error, ...) is
 --    not a Go panic and is never stopped by recover().
@@ -125,17 +126,18 @@ package Gada.Core.Panic is
    ---------------------------------------------------------------
 
    --  True iff E is a Go panic: Panicking or a runtime error
-   --  (Constraint_Error).
+   --  (Constraint_Error, Gada.Async.Channels.Channel_Closed).
    function Is_Go_Panic
      (E : Ada.Exceptions.Exception_Occurrence) return Boolean;
 
-   --  A runtime error E (Constraint_Error) becomes a pending panic
+   --  A runtime error E (see Is_Go_Panic) becomes a pending panic
    --  whose value is From_Runtime_Error (its Go text); any other
    --  exception is left alone (a Panicking occurrence already has its
    --  value pending), except a Go fatal error (Storage_Error: a stack
    --  overflow), which ends the program at once through
-   --  Gada.Core.Process.Fatal, before any deferred call runs. Called once per occurrence, by the innermost
-   --  frame with deferred calls, before they run.
+   --  Gada.Core.Process.Fatal, before any deferred call runs. Called
+   --  once per occurrence, by the innermost frame with deferred
+   --  calls, before they run.
    procedure Capture (E : Ada.Exceptions.Exception_Occurrence);
 
    --  A deferred call of the frame whose entry Depth was Base ended

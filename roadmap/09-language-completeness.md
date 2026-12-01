@@ -660,20 +660,42 @@ a numbered phase.
         literal as the matching `Selectors_Of_<T>`, whose formal package
         now ties the two together.
 
-  - [ ] **Deep finite recursion inside a goroutine**
-        *Files:* `runtime/src/gada-async-scheduler.adb` (goroutine `Context.Make`, `Stack_Size => 256 * 1024`), `runtime/src/gada-async-context.*`, case `lang_goroutine_deep_rec`
-        *Verify:* `make conformance CASE=lang_goroutine_deep_rec` (passes once the case's KNOWN_FAILURES line is removed)
-        *Done when:* a goroutine that recurses 200000 frames deep (finite)
-        completes as in Go (prints 200000, exit 0). Today every goroutine
-        runs on a fixed 256 KiB libco stack, so it ends in `fatal error:
-        stack overflow`, exit 2 (loud; found by the verifier 2026-12-01,
-        probe `g_deep_rec`). The same recursion in main runs on the
-        process stack and passes. Go grows goroutine stacks on demand up
-        to 1 GB; candidate fixes are a larger reserved-but-lazily-committed
-        stack per goroutine (mmap with guard page, so the cost is address
-        space, not memory), a per-`go` statement size hint, or segmented
-        stacks — a design decision (memory per goroutine × goroutine count),
-        not a constant bump. Recorded in `docs/imperfections.md`.
+  - [ ] **Goroutine stack overflow: a guard page, then deep finite recursion**
+        *Files:* `runtime/src/gada-async-scheduler.adb` (goroutine `Context.Make`, `Stack_Size => 256 * 1024`), `runtime/src/gada-async-context.*`, `runtime/src/vendor/libco/settings.h` (`LIBCO_MALLOC` is plain `malloc`), case `lang_goroutine_deep_rec` (to add)
+        *Verify:* `make conformance CASE=lang_goroutine_deep_rec`, run at
+        least 20 times (`for i in $(seq 20); do make conformance
+        CASE=lang_goroutine_deep_rec || break; done`) and inside a full
+        `make conformance`, where the overflow has gone unnoticed.
+        *Done when:* this program behaves as in Go (prints 200000, exit
+        0) on every run, and a goroutine that overflows its stack fails
+        with Go's `fatal error: stack overflow` (exit 2) on every run:
+
+        ```go
+        func f(n int) int { if n == 0 { return 0 }; return f(n-1) + 1 }
+        func w(ch chan int) { ch <- f(200000) }
+        func main() { ch := make(chan int); go w(ch); v := <-ch; fmt.Println(v) }
+        ```
+
+        *Found (verifier, 2026-12-01, probe `g_deep_rec`):* every
+        goroutine runs on a fixed 256 KiB libco stack allocated with plain
+        `malloc` — no guard page. 200000 frames run megabytes past its
+        end. Usually that reaches unmapped memory and the program ends
+        in `fatal error: stack overflow`, exit 2 (98 of 98 standalone
+        runs, 68 of them in parallel). But in 2 of 3 full
+        `make conformance` runs the same binary printed 200000 and exited
+        0: most likely the overflow landed in mapped memory and wrote
+        over it unnoticed, so a goroutine stack overflow can silently
+        corrupt the heap. That nondeterminism is why the case is not in
+        the corpus yet: the KNOWN_FAILURES ratchet needs a stable
+        result. The same recursion in main runs on the process stack and
+        passes. Order: first a guard page below every goroutine stack
+        (an mmap-based `LIBCO_MALLOC`/`LIBCO_FREE` pair with a
+        `PROT_NONE` low page, as libco's OpenBSD path already maps its
+        stacks; check libgc root registration for the stacks), which
+        makes overflow deterministic and lets the case join
+        KNOWN_FAILURES at stage `run`; then growable or lazily committed
+        stacks so the recursion itself works. Recorded in
+        `docs/imperfections.md`.
 
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`

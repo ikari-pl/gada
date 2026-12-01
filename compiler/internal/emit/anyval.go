@@ -27,6 +27,7 @@ package emit
 //	      exception
 //	         when E : others =>
 //	            Panic_Of_Any.Deferred_Raise (E, Gada_Panic_Base, Gada_Defer_Panicked);
+//	            Panic_Of_Any.Disarm_Recover;  -- when armed above
 //	            raise;
 //	      end Gada_Defer_Closure_1;
 //	      Gada_Defer_1 : Gada.Core.Defer.Defer_Block (...);

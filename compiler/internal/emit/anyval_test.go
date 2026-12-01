@@ -506,3 +506,31 @@ func main() { f() }`)
 		wantInOrder(t, out, "with Gada.Std.Errors;", "procedure Catch is")
 	}
 }
+
+// An armed deferred-call closure closes its arm level on the raise path
+// too (Deferred_Raise, then Disarm_Recover), so the runtime's level
+// count stays balanced and a nested frame's Disarm_Recover keeps an
+// outer deferred call's recovered record (regression: the "[recovered]"
+// line of Go's report chain was lost after a nested deferred call).
+// An unarmed closure does not disarm.
+func TestArmedClosureDisarmsOnRaise(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func quiet() { recover() }
+func tidy() { defer quiet(); defer fmt.Println("t") }
+func main() { defer tidy(); panic("first") }`)
+	wantInOrder(t, out,
+		"procedure Tidy is",
+		"Panic_Of_Any.Arm_Recover (Gada_Panic_Base);",
+		"Quiet;",
+		"Panic_Of_Any.Disarm_Recover;",
+		"Panic_Of_Any.Deferred_Raise (E, Gada_Panic_Base, Gada_Defer_Panicked);",
+		"Panic_Of_Any.Disarm_Recover;",
+		"raise;",
+		"end Gada_Defer_Closure_1;")
+	main := out[strings.Index(out, "end Tidy;"):]
+	if strings.Contains(main, "Disarm_Recover") {
+		t.Errorf("main's closure (Tidy does not recover) must not disarm:\n%s", main)
+	}
+}

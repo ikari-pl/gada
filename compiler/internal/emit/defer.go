@@ -181,6 +181,10 @@ func (e *emitter) emitDeferSite(n int, d *ir.DeferStmt) {
 		e.println("when E : others =>")
 		e.indent++
 		e.println(panicPkg + ".Deferred_Raise (E, " + panicBase + ", " + deferPanicked + ");")
+		if arm {
+			// Close the armed level Arm_Recover opened.
+			e.println(panicPkg + ".Disarm_Recover;")
+		}
 		e.println("raise;")
 		e.indent -= 2
 	}

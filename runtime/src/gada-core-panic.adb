@@ -102,6 +102,12 @@ package body Gada.Core.Panic is
       --  Depth it was popped from (0 = nothing).
       Recovered      : UB.Unbounded_String;
       Recovered_From : Natural := 0;
+      --  Deferred calls armed and not yet disarmed (nesting: a deferred
+      --  call can call a function whose own deferred calls run), and
+      --  the level whose call recorded Recovered: a nested call's
+      --  Disarm_Recover must not drop an outer call's record.
+      Arm_Level       : Natural := 0;
+      Recovered_Level : Natural := 0;
    end record;
 
    package State_Conv is
@@ -215,6 +221,7 @@ package body Gada.Core.Panic is
       --  No state means no panic was ever raised here: nothing to arm.
       if S /= null then
          S.Token := (if S.Pending_Count > Base then S.Pending_Count else 0);
+         S.Arm_Level := @ + 1;
       end if;
    end Arm_Recover;
 
@@ -223,8 +230,15 @@ package body Gada.Core.Panic is
    begin
       if S /= null then
          S.Token := 0;
-         S.Recovered_From := 0;
-         S.Recovered := UB.Null_Unbounded_String;
+         if S.Recovered_Level >= S.Arm_Level then
+            S.Recovered_From := 0;
+            S.Recovered := UB.Null_Unbounded_String;
+         end if;
+         --  No state at Arm_Recover time means no level was opened:
+         --  every enclosing arm saw no state either.
+         if S.Arm_Level > 0 then
+            S.Arm_Level := @ - 1;
+         end if;
       end if;
    end Disarm_Recover;
 
@@ -248,6 +262,7 @@ package body Gada.Core.Panic is
       S.Recovered :=
         S.Pending (Token).Prefix & Image (S.Pending (Token).Value);
       S.Recovered_From := Token;
+      S.Recovered_Level := S.Arm_Level;
       return Pop (S);
    end Recover;
 

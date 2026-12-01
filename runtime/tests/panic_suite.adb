@@ -415,11 +415,42 @@ package body Panic_Suite is
             exception
                when E : Int_Panic.Panicking =>
                   Int_Panic.Deferred_Raise (E, 0, Panicked);
+                  Int_Panic.Disarm_Recover;
             end;
       end;
       Assert (Int_Panic.Message = "10 [recovered]" & Sep & "20",
               "recovered chain, got " & Int_Panic.Message);
       Drain;
+      --  The same, but between recovering 10 and panicking 20 the
+      --  deferred call runs a function whose own deferred call is armed
+      --  and disarmed: that nested Disarm_Recover keeps the outer
+      --  call's record, so 20 still follows "10 [recovered]".
+      Panicked := False;
+      begin
+         Int_Panic.Do_Panic (10);
+      exception
+         when Int_Panic.Panicking =>
+            Int_Panic.Arm_Recover (0);
+            Token := Int_Panic.Take_Recover_Token;
+            Got := Int_Panic.Recover (Token);
+            Assert (Got = 10, "recovered 10 again");
+            Int_Panic.Arm_Recover (0);
+            Int_Panic.Disarm_Recover;
+            begin
+               Int_Panic.Do_Panic (20);
+            exception
+               when E : Int_Panic.Panicking =>
+                  Int_Panic.Deferred_Raise (E, 0, Panicked);
+                  Int_Panic.Disarm_Recover;
+            end;
+      end;
+      Assert (Int_Panic.Message = "10 [recovered]" & Sep & "20",
+              "nested disarm kept the record, got " & Int_Panic.Message);
+      Drain;
+      --  A Disarm_Recover with no level open (state created after the
+      --  Arm_Recover that found none) leaves the level at 0.
+      Int_Panic.Disarm_Recover;
+      Int_Panic.Disarm_Recover;
       --  A runtime error escaping a deferred call becomes the panic.
       Panicked := False;
       begin

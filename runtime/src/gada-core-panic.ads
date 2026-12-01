@@ -101,8 +101,12 @@ package Gada.Core.Panic is
    --  is in flight (the deferred call runs because of it).
    procedure Arm_Recover (Base : Natural);
 
-   --  Called by the same closure once the deferred function returns:
-   --  drop an unused token and the record of what it recovered.
+   --  Called by the same closure once the deferred function returns,
+   --  or after Deferred_Raise when it raised: drop an unused token and
+   --  the record of what this call recovered (an enclosing armed call's
+   --  record stays: a deferred function that recovered and then calls a
+   --  function whose deferred calls run keeps its record for the
+   --  report chain of a later panic).
    procedure Disarm_Recover;
 
    --  First thing a function that calls recover() does: take the

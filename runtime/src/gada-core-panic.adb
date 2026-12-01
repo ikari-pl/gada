@@ -350,4 +350,9 @@ package body Gada.Core.Panic is
       end if;
    end Main_Exit;
 
+   procedure Goroutine_Exit (E : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      Main_Exit (E, 0, False);
+   end Goroutine_Exit;
+
 end Gada.Core.Panic;

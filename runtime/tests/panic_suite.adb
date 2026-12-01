@@ -545,6 +545,17 @@ package body Panic_Suite is
       Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status,
               "an unrecovered panic exits 2");
       Drain;
+      --  Goroutine_Exit: the same decision for a goroutine's body.
+      Last_Code := -1;
+      begin
+         Int_Panic.Do_Panic (4);
+      exception
+         when E : Int_Panic.Panicking =>
+            Int_Panic.Goroutine_Exit (E);
+      end;
+      Assert (Last_Code = Gada.Core.Process.Panic_Exit_Status,
+              "an unrecovered goroutine panic exits 2");
+      Drain;
       Last_Code := -1;
       begin
          raise Constraint_Error;

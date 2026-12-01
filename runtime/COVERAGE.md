@@ -95,7 +95,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 692–698)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 717–723)*
 
 ```ada
 begin
@@ -104,13 +104,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 692
-      Run_Queue.Worker_Stopped;            --  line 693
-      Run_Queue.Mark_Shutdown;             --  line 694
-      Run_Queue.Drain;                     --  line 695
-      The_Workers := null;                  --  line 696
-      Run_Queue.Set_Initialised (False);   --  line 697
-      raise;                                --  line 698
+   when others =>                          --  line 717
+      Run_Queue.Worker_Stopped;            --  line 718
+      Run_Queue.Mark_Shutdown;             --  line 719
+      Run_Queue.Drain;                     --  line 720
+      The_Workers := null;                  --  line 721
+      Run_Queue.Set_Initialised (False);   --  line 722
+      raise;                                --  line 723
 end;
 ```
 
@@ -139,16 +139,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 743–745)*
+#### `Spawn` — `Make` failure leak guard  *(lines 768–770)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 743
-      Free_Goroutine (G);  --  line 744
-      raise;                --  line 745
+   when others =>          --  line 768
+      Free_Goroutine (G);  --  line 769
+      raise;                --  line 770
 end;
 ```
 

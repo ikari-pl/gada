@@ -42,6 +42,7 @@
 --  to depend on `Gada.Async.Context`. Channels, select, and timers
 --  build on Park/Unpark exposed here, not on the raw context API.
 
+with Ada.Exceptions;
 with System;
 
 package Gada.Async.Scheduler is
@@ -211,6 +212,28 @@ package Gada.Async.Scheduler is
    procedure Set_Local_Storage
      (Addr      : System.Address;
       Finalizer : Storage_Finalizer := null);
+
+   --  ## Unrecovered panics in goroutines
+   --
+   --  Go ends the whole program when a panic in any goroutine is not
+   --  recovered: the goroutine's deferred calls run, "panic: <v>" goes
+   --  to standard error and the process exits with status 2. When a
+   --  goroutine body raises, the scheduler therefore calls the
+   --  installed Unhandled_Handler with the occurrence, still on that
+   --  goroutine (so its per-goroutine panic state is readable), and
+   --  never lets the exception reach libco's C entry. With no handler
+   --  installed it calls Gada.Core.Process.Unhandled, which reports a
+   --  runtime error and exits 2. A generated program that has a
+   --  Gada.Core.Panic instance installs that instance's Goroutine_Exit,
+   --  which also knows Go panic values and their report chain.
+   --
+   --  The handler is expected to end the process; if it returns or
+   --  raises (an AUnit exit seam does), the goroutine is reaped as if
+   --  it had returned.
+   type Unhandled_Handler is access procedure
+     (E : Ada.Exceptions.Exception_Occurrence);
+
+   procedure Set_Unhandled_Handler (H : Unhandled_Handler);
 
    --  Block until every spawned goroutine has finished, then tear
    --  down the worker pool. After Shutdown returns, Init must be

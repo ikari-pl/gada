@@ -172,4 +172,12 @@ package Gada.Core.Panic is
       Base     : Natural;
       Panicked : Boolean);
 
+   --  The scheduler's Unhandled_Handler for this instance
+   --  (Gada.Async.Scheduler.Set_Unhandled_Handler): E escaped a
+   --  goroutine's body, whose frames have all run their deferred
+   --  calls. Go ends the program as for main: Main_Exit (E, 0, False)
+   --  reports the panic still pending on the goroutine, with its
+   --  report chain, or E as a runtime error, and exits 2.
+   procedure Goroutine_Exit (E : Ada.Exceptions.Exception_Occurrence);
+
 end Gada.Core.Panic;

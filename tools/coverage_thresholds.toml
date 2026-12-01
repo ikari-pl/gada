@@ -97,7 +97,7 @@ reason = "Trampoline C-boundary exception arm — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [692, 693, 694, 695, 696, 697, 698]
+lines = [717, 718, 719, 720, 721, 722, 723]
 reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 
 # Spawn's `Make` failure leak guard. Same fault-injection prerequisite
@@ -109,7 +109,7 @@ reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [743, 744, 745]
+lines = [768, 769, 770]
 reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 
 # Park_Sender's race-recheck arm: between the caller's

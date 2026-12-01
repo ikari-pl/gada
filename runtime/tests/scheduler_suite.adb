@@ -23,10 +23,12 @@ with Ada.Real_Time;
 with Ada.Task_Identification;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
+with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Scheduler; use Gada.Async.Scheduler;
 with Gada.Core.Panic;
+with Gada.Core.Process;
 with System; use type System.Address;
 
 package body Scheduler_Suite is
@@ -43,6 +45,8 @@ package body Scheduler_Suite is
    procedure Self_Test_Unpark_Of_Never_Run;
    procedure Syscall_Body;
    procedure Body_That_Raises;
+   procedure Body_That_Panics;
+   procedure Token_Probe_Body;
    procedure Panic_Isolation_Body;
    procedure Closure_Worker;
    procedure Spinner_Body;
@@ -433,6 +437,60 @@ package body Scheduler_Suite is
         with "Goroutine body raise — exercises trampoline exception arm";
    end Body_That_Raises;
 
+   --  ## Unrecovered goroutine exceptions
+   --
+   --  Goroutine_Trampoline hands an exception escaping a body to the
+   --  installed Unhandled_Handler, else to Gada.Core.Process.Unhandled,
+   --  which ends the process. The tests swap the process exit for
+   --  Record_Exit (records the code and raises, as a real exit never
+   --  returns; the trampoline drops that exception) and the handler
+   --  for Record_Unhandled. Both run on the goroutine's worker; the
+   --  tests read the results only after Shutdown has joined it.
+   Exit_Called    : exception;
+   Last_Exit_Code : Integer := -1;
+   pragma Atomic (Last_Exit_Code);
+   Handler_Saw    : Natural := 0;
+   Handler_Raises : Boolean := False;
+   Handler_Name   : String (1 .. 64) := (others => ' ');
+   Handler_Len    : Natural := 0;
+
+   procedure Record_Exit (Code : Integer);
+   procedure Record_Exit (Code : Integer) is
+   begin
+      Last_Exit_Code := Code;
+      raise Exit_Called;
+   end Record_Exit;
+
+   procedure Record_Unhandled (E : Ada.Exceptions.Exception_Occurrence);
+   procedure Record_Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+      N : constant String := Ada.Exceptions.Exception_Name (E);
+   begin
+      Handler_Saw := Handler_Saw + 1;
+      Handler_Len := Natural'Min (N'Length, Handler_Name'Length);
+      Handler_Name (1 .. Handler_Len) :=
+        N (N'First .. N'First + Handler_Len - 1);
+      if Handler_Raises then
+         raise Program_Error with "scheduler_suite: handler raises";
+      end if;
+   end Record_Unhandled;
+
+   --  An uncaught Go panic, as a transpiled goroutine whose frames
+   --  recovered nothing lets it escape.
+   procedure Body_That_Panics is
+   begin
+      Int_Panic.Do_Panic (7);
+   end Body_That_Panics;
+
+   --  A fresh goroutine has no panic state yet: taking the recover
+   --  token (a function that calls recover() does so on entry) must
+   --  read 0 without allocating it.
+   Token_Seen : Integer := -1;
+   pragma Atomic (Token_Seen);
+   procedure Token_Probe_Body is
+   begin
+      Token_Seen := Int_Panic.Take_Recover_Token;
+   end Token_Probe_Body;
+
    --  ## Syscall_Body — sub-item 3e
    --
    --  Mirrors Park_Body's shape but uses Enter_Syscall and a distinct
@@ -524,6 +582,14 @@ package body Scheduler_Suite is
          "A goroutine whose body raises is reaped without taking the "
          & "worker down — Shutdown returns and a follow-up goroutine "
          & "still runs (covers Goroutine_Trampoline's exception arm)");
+      Register_Routine
+        (T, Test_Unhandled_Handler_Sees_Goroutine_Exception'Access,
+         "Set_Unhandled_Handler: the handler gets the goroutine's "
+         & "exception; one that raises is contained and reaped");
+      Register_Routine
+        (T, Test_Goroutine_Panic_Exits_Through_Panic_Instance'Access,
+         "An unrecovered panic in a goroutine exits 2 through the "
+         & "panic instance's Goroutine_Exit (lang_goroutine_panic)");
       Register_Routine
         (T, Test_Panic_Isolation_Across_Goroutines'Access,
          "100 concurrent panicking goroutines on Workers => 4 each "
@@ -961,19 +1027,26 @@ package body Scheduler_Suite is
    begin
       --  The contract under test: Goroutine_Trampoline catches Ada
       --  exceptions raised from the user body so they don't propagate
-      --  across the libco C-convention boundary, AND it still sets
-      --  State => DONE so the worker reaps the cothread on the next
-      --  case-arm. Two observable consequences:
+      --  across the libco C-convention boundary, reports them the way
+      --  Go does (no handler installed: Gada.Core.Process.Unhandled,
+      --  "panic: runtime error: ..." and exit 2 — here the recording
+      --  exit seam, which returns by raising), AND still sets
+      --  State => DONE when the report returns, so the worker reaps
+      --  the cothread. Observable consequences:
       --
-      --    (1) Shutdown returns rather than hanging on Drain (which
+      --    (1) the exit status Go uses for a panic, 2, was requested;
+      --    (2) Shutdown returns rather than hanging on Drain (which
       --        would happen if the worker died at the unexpected-
       --        RUNNING-state Program_Error arm without a balancing
-      --        Worker_Stopped).
-      --    (2) A follow-up goroutine on the same Init still runs to
+      --        Worker_Stopped);
+      --    (3) a follow-up goroutine on the same Init still runs to
       --        completion — proves the worker is alive after the
       --        raising body, not just "didn't deadlock once."
       Counter := 0;
+      Last_Exit_Code := -1;
       Shutdown;
+      Set_Unhandled_Handler (null);
+      Gada.Core.Process.Set_Exit_Handler (Record_Exit'Access);
       Init (Workers => 1);
       Unused_G := Spawn (Body_That_Raises'Access);
 
@@ -983,12 +1056,77 @@ package body Scheduler_Suite is
       --  we wait deterministically on Counter rather than on time.
       Unused_G := Spawn (Increment_Once'Access);
       Shutdown;
+      Gada.Core.Process.Set_Exit_Handler (null);
+      Assert (Last_Exit_Code = Gada.Core.Process.Panic_Exit_Status,
+              "a goroutine's unrecovered exception must end the "
+              & "process with status 2 (Go), got" & Last_Exit_Code'Image);
       Assert (Counter = 1,
               "Follow-up goroutine did not run after a raising body; "
               & "Counter =" & Counter'Image
               & " (expected 1) — trampoline likely killed the worker "
               & "rather than reaping the raised goroutine cleanly");
    end Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly;
+
+   procedure Test_Unhandled_Handler_Sees_Goroutine_Exception
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  An installed handler gets the body's own occurrence; one that
+      --  raises in turn is contained (nothing reaches libco) and the
+      --  goroutine is still reaped.
+      Shutdown;
+      for Raises in Boolean loop
+         Handler_Saw := 0;
+         Handler_Len := 0;
+         Handler_Raises := Raises;
+         Counter := 0;
+         Set_Unhandled_Handler (Record_Unhandled'Access);
+         Init (Workers => 1);
+         Unused_G := Spawn (Body_That_Raises'Access);
+         Unused_G := Spawn (Increment_Once'Access);
+         Shutdown;
+         Set_Unhandled_Handler (null);
+         Assert (Handler_Saw = 1,
+                 "handler calls:" & Handler_Saw'Image & " (want 1)");
+         Assert (Handler_Name (1 .. Handler_Len) = "CONSTRAINT_ERROR",
+                 "handler saw " & Handler_Name (1 .. Handler_Len));
+         Assert (Counter = 1, "worker survives the handler");
+      end loop;
+      Handler_Raises := False;
+   end Test_Unhandled_Handler_Sees_Goroutine_Exception;
+
+   procedure Test_Goroutine_Panic_Exits_Through_Panic_Instance
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  What a transpiled program installs: the panic instance's
+      --  Goroutine_Exit reports the goroutine's pending Go panic
+      --  ("panic: 7") and exits 2, as main's crash handler does.
+      Counter := 0;
+      Last_Exit_Code := -1;
+      Shutdown;
+      Set_Unhandled_Handler (Int_Panic.Goroutine_Exit'Access);
+      Gada.Core.Process.Set_Exit_Handler (Record_Exit'Access);
+      Token_Seen := -1;
+      Init (Workers => 1);
+      Unused_G := Spawn (Token_Probe_Body'Access);
+      Unused_G := Spawn (Body_That_Panics'Access);
+      Unused_G := Spawn (Increment_Once'Access);
+      Shutdown;
+      Gada.Core.Process.Set_Exit_Handler (null);
+      Set_Unhandled_Handler (null);
+      Assert (Token_Seen = 0,
+              "a fresh goroutine's recover token is 0, got"
+              & Token_Seen'Image);
+      Assert (Last_Exit_Code = Gada.Core.Process.Panic_Exit_Status,
+              "an unrecovered goroutine panic exits 2, got"
+              & Last_Exit_Code'Image);
+      Assert (Counter = 1, "worker survives the reported panic");
+   end Test_Goroutine_Panic_Exits_Through_Panic_Instance;
 
    procedure Test_Panic_Isolation_Across_Goroutines
      (T : in out AUnit.Test_Cases.Test_Case'Class)

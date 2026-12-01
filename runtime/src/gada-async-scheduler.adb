@@ -473,35 +473,60 @@ package body Gada.Async.Scheduler is
    --  goroutine runs on the same OS thread as the worker that just
    --  Switch_To'd into it.
 
+   Unhandled_Hook : Unhandled_Handler := null;
+   pragma Atomic (Unhandled_Hook);
+
+   procedure Set_Unhandled_Handler (H : Unhandled_Handler) is
+   begin
+      Unhandled_Hook := H;
+   end Set_Unhandled_Handler;
+
+   --  Hand E to the installed handler (Gada.Core.Process.Unhandled by
+   --  default). Anything the handler itself raises is dropped here, for
+   --  the same no-unwinding-into-libco reason.
+   procedure Report_Unhandled (E : Ada.Exceptions.Exception_Occurrence);
+
+   procedure Report_Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+      H : constant Unhandled_Handler := Unhandled_Hook;
+   begin
+      if H /= null then
+         H (E);
+      else
+         Gada.Core.Process.Unhandled (E);
+      end if;
+   exception
+      when others =>
+         null;
+   end Report_Unhandled;
+
+   --  Run a goroutine body. An exception escaping it is a Go panic or
+   --  runtime error nothing recovered; Go ends the program there, so
+   --  it is reported (and the process ended) from this handler. It must
+   --  not propagate: Goroutine_Trampoline is libco's C entry and
+   --  unwinding across the C ABI is undefined (the same constraint
+   --  Gada.Async.Context.Trampoline documents). See
+   --  Set_Unhandled_Handler in the spec.
+   procedure Run_Body (Body_Proc : Goroutine_Body);
+
+   procedure Run_Body (Body_Proc : Goroutine_Body) is
+   begin
+      Body_Proc.all;
+   exception
+      when E : others =>
+         Report_Unhandled (E);
+   end Run_Body;
+
    procedure Goroutine_Trampoline;
 
    procedure Goroutine_Trampoline is
       G : constant Goroutine_Access := Current_Goroutine;
    begin
       if G /= null and then G.Body_Proc /= null then
-         begin
-            G.Body_Proc.all;
-         exception
-            when others =>
-               --  User body raised. We MUST still set State := DONE
-               --  so the worker reaps cleanly — without this, the
-               --  worker reads RUNNING post-Switch_To and hits the
-               --  unexpected-state arm, which kills the worker
-               --  without Worker_Stopped and deadlocks Drain.
-               --
-               --  The exception details are not propagated up here
-               --  (Goroutine_Trampoline runs on the goroutine's
-               --  libco stack and is itself the C-convention entry
-               --  to libco; propagating across the C ABI is UB —
-               --  same constraint Gada.Async.Context.Trampoline
-               --  documents). Phase 3+ panic propagation will land a
-               --  per-goroutine panic-record that the spawner /
-               --  parent can inspect; for now, a goroutine whose
-               --  body raised is reaped silently. The
-               --  Gada.Async.Context.Trampoline outer arm logs the
-               --  exception to stderr, so the failure is visible.
-               null;
-         end;
+         Run_Body (G.Body_Proc);
+         --  Reached when the body returned, or when the report did not
+         --  end the process (a test seam): State := DONE lets the
+         --  worker reap cleanly instead of hitting its unexpected-
+         --  state arm, which would deadlock Drain.
          G.State := DONE;
       end if;
    end Goroutine_Trampoline;

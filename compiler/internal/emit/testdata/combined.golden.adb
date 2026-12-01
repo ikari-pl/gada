@@ -7,9 +7,11 @@ procedure Main is
    function Demo (N : Gada.Core.Ints.Int) return Gada.Core.Ints.Int is
       X : Gada.Core.Ints.Int := 0;
    begin
-      for I in Gada.Core.Ints.Int range 0 .. N - 1 loop
-         X := X + (I * 2);
-      end loop;
+      if 0 < N then
+         for I in Gada.Core.Ints.Int range 0 .. N - 1 loop
+            X := X + (I * 2);
+         end loop;
+      end if;
       if X > 100 then
          Print ("big");
          New_Line;

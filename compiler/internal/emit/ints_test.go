@@ -195,3 +195,37 @@ func main() {
 		"Print (not (-A));",
 		"Print (A / (+B));")
 }
+
+// TestEmitSignedLoopGuard pins the guard on a signed counting loop:
+// `End - 1` wraps when End is the kind's minimum, so only a
+// non-negative literal End (never the minimum) goes unguarded.
+func TestEmitSignedLoopGuard(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	var e int8 = -128
+	for i := int8(0); i < e; i++ {
+		fmt.Println(i)
+	}
+	for j := 0; j < -5; j++ {
+		fmt.Println(j)
+	}
+	for k := 0; k < 0; k++ {
+		fmt.Println(k)
+	}
+	for m := uint(0); m < 0; m++ {
+		fmt.Println(m)
+	}
+}`)
+	wantInOrder(t, out,
+		"if 0 < E then",
+		"for I in Gada.Core.Ints.Int8 range 0 .. E - 1 loop",
+		"if 0 < (-5) then",
+		"for K in Gada.Core.Ints.Int range 0 .. 0 - 1 loop",
+		"if 0 < 0 then",
+		"for M in Gada.Core.Ints.Uint range 0 .. 0 - 1 loop")
+	if strings.Contains(out, "if 0 < 0 then\n         for K") {
+		t.Error("a signed loop with a literal 0 end needs no guard")
+	}
+}

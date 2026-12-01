@@ -312,6 +312,7 @@ how the decision is realised, they do not change it.
 - A shift count is passed as `Natural (N)`; an unsigned count above
   `Natural'Last` raises where Go yields 0 or the sign fill.
 - Counting loops avoid `End - 1`: `for i := range n` iterates
-  `1 .. n` and an unsigned `for i := a; i < n; i++` is guarded by
-  `a < n`, since the wrapping `-` would turn an empty loop into a
-  near-endless one.
+  `1 .. n` and `for i := a; i < n; i++` is guarded by `a < n`
+  unless `n` is a literal that cannot be its kind's minimum, since the
+  wrapping `-` would turn an empty loop into a near-endless one (an
+  unsigned `n` of 0, or a signed `n` of `T'First`).

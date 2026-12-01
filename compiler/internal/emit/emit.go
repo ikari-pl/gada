@@ -4752,11 +4752,14 @@ func (e *emitter) emitFor(f *ir.For) {
 		}
 		tName := intsUnit + "." + intsName(loopT)
 		lo, hi := e.emitExpr(start), e.emitBinOperand(end)
-		// `End - 1` wraps for an unsigned End of 0 (Go: no
-		// iterations), so an unsigned loop runs only when Start < End.
+		// `End - 1` wraps when End is its kind's minimum (0 for an
+		// unsigned kind, T'First for a signed one), turning a loop Go
+		// never enters into a near-endless one, so the loop runs only
+		// when Start < End. A non-negative literal End cannot be the
+		// minimum, except 0 for an unsigned kind.
 		_, signed := unsignedOf[intsName(loopT)]
-		positiveLit := isDecimalLit(hi) && hi != "0"
-		guard := !signed && !positiveLit
+		safeLit := isDecimalLit(hi) && (signed || hi != "0")
+		guard := !safeLit
 		if guard {
 			e.println("if " + lo + " < " + hi + " then")
 			e.indent++

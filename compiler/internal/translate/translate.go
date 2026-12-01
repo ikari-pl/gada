@@ -23,6 +23,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -72,6 +73,7 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 		}
 	}
 
+	initFuncs := 0
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.GenDecl:
@@ -113,14 +115,56 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 			if err != nil {
 				return nil, err
 			}
+			if d.Recv == nil && d.Name.Name == "init" {
+				// A package may declare any number of init funcs; none
+				// can be named by user code, so each gets a hidden
+				// name the emitter calls at program start.
+				initFuncs++
+				fn.Name = ir.InitFuncName(initFuncs)
+			}
 			irFile.Decls = append(irFile.Decls, fn)
 		default:
 			return nil, fmt.Errorf("translate: unsupported top-level decl %T", d)
 		}
 	}
 
+	tr.sortVarsByInitOrder(irFile.Decls)
 	pkg.Files = []*ir.File{irFile}
 	return pkg, nil
+}
+
+// sortVarsByInitOrder reorders the initialised package-level VarDecls
+// in decls (in place, within the slots they already occupy) into Go's
+// initialisation order, types.Info.InitOrder, which resolves
+// dependencies through the functions an initialiser calls (`var b =
+// f(); var a = 1` with f reading a initialises a first). Vars without
+// an initialiser stay put: their zero value depends on nothing. The
+// emitter declares and initialises package vars in IR order, so this
+// order is the program's.
+func (tr *translator) sortVarsByInitOrder(decls []ir.Decl) {
+	if tr.info == nil {
+		return
+	}
+	rank := map[types.Object]int{}
+	for i, in := range tr.info.InitOrder {
+		for _, v := range in.Lhs {
+			rank[v] = i
+		}
+	}
+	var slots []int
+	var vars []*ir.VarDecl
+	for i, d := range decls {
+		if vd, ok := d.(*ir.VarDecl); ok && vd.Value != nil {
+			slots = append(slots, i)
+			vars = append(vars, vd)
+		}
+	}
+	sort.SliceStable(vars, func(i, j int) bool {
+		return rank[tr.varObjs[vars[i]]] < rank[tr.varObjs[vars[j]]]
+	})
+	for k, i := range slots {
+		decls[i] = vars[k]
+	}
 }
 
 // transPkgVars lowers a package-level `var` declaration to one
@@ -155,6 +199,7 @@ func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
 				return nil, fmt.Errorf("translate: package-level var %s: unsupported type %s", name.Name, obj.Type())
 			}
 			vd := &ir.VarDecl{Name: goName, Type: t}
+			tr.varObjs[vd] = obj
 			if len(vs.Values) != 0 {
 				v, err := tr.transExpr(vs.Values[i])
 				if err != nil {

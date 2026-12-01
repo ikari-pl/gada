@@ -591,9 +591,11 @@ func (e *emitter) emitGlobalVars() {
 	}
 }
 
-// emitGlobalInits assigns the call-initialised package-level vars, in
-// source order, at the start of the program (Go runs package
-// initialisers before main).
+// emitGlobalInits runs package initialisation at the start of the
+// program, as Go does before main: the call-initialised package-level
+// vars are assigned in initialisation order (the translator puts the
+// VarDecls in types.Info.InitOrder), then every `func init()` is
+// called in source order.
 func (e *emitter) emitGlobalInits() bool {
 	for _, vd := range e.globalInits {
 		e.emitAssign(&ir.Assign{
@@ -601,7 +603,23 @@ func (e *emitter) emitGlobalInits() bool {
 			RHS: []ir.Expr{vd.Value},
 		})
 	}
-	return len(e.globalInits) > 0
+	inits := e.initFuncs()
+	for _, fn := range inits {
+		e.println(adaIdent(fn.Name) + ";")
+	}
+	return len(e.globalInits) > 0 || len(inits) > 0
+}
+
+// initFuncs returns the file's `func init()` declarations in source
+// order.
+func (e *emitter) initFuncs() []*ir.Function {
+	var out []*ir.Function
+	for _, d := range e.file.Decls {
+		if fn, ok := d.(*ir.Function); ok && fn.IsInitFunc() {
+			out = append(out, fn)
+		}
+	}
+	return out
 }
 
 // recordSelectorElem mirrors recordChanElem but for selects. Called
@@ -1876,7 +1894,7 @@ func (e *emitter) gatherMain() mainLayout {
 	l.main = main
 	l.others = others
 	if main != nil {
-		l.decls, l.body = splitDecls(main.Body)
+		l.decls, l.body = splitDecls(main.Body, e.readsPackageInit)
 		l.defers = collectDefers(main.Body)
 		l.gos = collectGoStmts(main.Body)
 		l.usesPanic = bodyUsesPanicOrRecover(main.Body)
@@ -1899,6 +1917,28 @@ func (e *emitter) gatherMain() mainLayout {
 	// crash report) before the handler matches.
 	l.defersInsideWrapper = len(l.defers) > 0 && e.needsMainHandler()
 	return l
+}
+
+// readsPackageInit reports whether main's head define a may observe
+// package initialisation: the program initialises package state at run
+// time (call-initialised vars, init funcs) and a's initialiser reads a
+// package var or calls a function (which may read one). Main's
+// declarative part elaborates before its body runs that
+// initialisation, so such a define must stay in the body.
+func (e *emitter) readsPackageInit(a *ir.Assign) bool {
+	if len(e.globalInits) == 0 && len(e.initFuncs()) == 0 {
+		return false
+	}
+	return exprAny(&ir.Call{Args: a.RHS}, func(x ir.Expr) bool {
+		switch x := x.(type) {
+		case *ir.Call:
+			return x.Fun != nil
+		case *ir.Ident:
+			_, global := e.globalTypes[x.Name]
+			return global
+		}
+		return false
+	})
 }
 
 // needsProcessExit reports whether the generated main must end the
@@ -2454,7 +2494,7 @@ func (e *emitter) emitPackageBody() {
 	}
 	// Module-init: register every defined type's metadata in the
 	// package body's elaboration part (runs once, before any caller).
-	if len(metaEntries) > 0 || len(e.globalInits) > 0 {
+	if len(metaEntries) > 0 || len(e.globalInits) > 0 || len(e.initFuncs()) > 0 {
 		e.println("begin")
 		e.indent++
 		if len(metaEntries) > 0 {

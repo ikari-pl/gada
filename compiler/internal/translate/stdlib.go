@@ -20,12 +20,17 @@ type translator struct {
 	// blankVars numbers the synthetic variables standing in for
 	// package-level `var _ = expr`.
 	blankVars int
+	// varObjs maps each package-level VarDecl to its types.Var, so
+	// the decls can be put in types.Info.InitOrder (blank vars carry
+	// synthetic names, so the name alone does not identify them).
+	varObjs map[*ir.VarDecl]types.Object
 }
 
 // newTranslator builds the context for one file (the driver loads
 // exactly one .go file per package).
 func newTranslator(f *ast.File, info *types.Info) (*translator, error) {
-	tr := &translator{imports: map[string]string{}, info: info}
+	tr := &translator{imports: map[string]string{}, info: info,
+		varObjs: map[*ir.VarDecl]types.Object{}}
 	for _, imp := range f.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {

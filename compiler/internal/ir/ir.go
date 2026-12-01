@@ -26,6 +26,7 @@ package ir
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Package is the top-level IR node: one Go package becomes one Ada
@@ -62,6 +63,22 @@ type Function struct {
 	Params   []*Param
 	Results  []*Param
 	Body     []Stmt
+}
+
+// initFuncPrefix starts the hidden name of a package's `func init()`.
+// `·` is not a Go identifier character, so no user function can carry
+// it; the emitter's hidden-name mapping turns it into the Ada
+// identifier Gada_Init_<n>.
+const initFuncPrefix = "gada·Init_"
+
+// InitFuncName is the IR name of the package's n-th `func init()`
+// (1-based, in source order). Go allows any number of init funcs and
+// forbids naming them, so each gets a distinct hidden name.
+func InitFuncName(n int) string { return fmt.Sprintf("%s%d", initFuncPrefix, n) }
+
+// IsInitFunc reports whether f is one of the package's init funcs.
+func (f *Function) IsInitFunc() bool {
+	return f.Receiver == nil && strings.HasPrefix(f.Name, initFuncPrefix)
 }
 
 func (*Function) irDecl()          {}

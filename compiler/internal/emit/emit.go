@@ -6213,6 +6213,9 @@ func (e *emitter) typedOperand(x ir.Expr, t ir.Type) string {
 	s := e.emitExpr(x)
 	if l, ok := x.(*ir.Lit); ok && l.Kind == ir.LitInt {
 		if t == nil {
+			t = l.Type // a folded typed constant keeps its kind
+		}
+		if t == nil {
 			t = &ir.IntType{}
 		}
 		if it, isInt := t.(*ir.IntType); isInt {

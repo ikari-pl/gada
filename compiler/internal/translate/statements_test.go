@@ -348,6 +348,31 @@ func TestConstValueLitEdgeCases(t *testing.T) {
 	}
 }
 
+// TestSizedConstKind pins which folded constants carry their kind: the
+// sized and unsigned integer kinds do; int, byte, untyped constants and
+// defined types do not (their literal takes Go int's or the context's
+// type).
+func TestSizedConstKind(t *testing.T) {
+	t.Parallel()
+	if k, ok := sizedConstKind(types.Typ[types.Uint64]).(*ir.IntType); !ok || k.Kind != "uint64" {
+		t.Errorf("uint64: got %#v", k)
+	}
+	if k, ok := sizedConstKind(types.Universe.Lookup("rune").Type()).(*ir.IntType); !ok || k.Kind != "int32" {
+		t.Errorf("rune: got %#v", k)
+	}
+	named := types.NewNamed(types.NewTypeName(token.NoPos, nil, "D", nil), types.Typ[types.Int64], nil)
+	for _, typ := range []types.Type{types.Typ[types.Int], types.Typ[types.Uint8],
+		types.Typ[types.UntypedInt], types.Typ[types.Float64], named} {
+		if k := sizedConstKind(typ); k != nil {
+			t.Errorf("%v: got %#v, want nil", typ, k)
+		}
+	}
+	lit := constValueLit(constant.MakeUint64(1<<64-1), types.Typ[types.Uint64])
+	if k, ok := lit.Type.(*ir.IntType); !ok || k.Kind != "uint64" || lit.Value != "18446744073709551615" {
+		t.Errorf("uint64 max: got %#v", lit)
+	}
+}
+
 func TestPkgVarsTranslated(t *testing.T) {
 	t.Parallel()
 	f := typedFile(t, `package p

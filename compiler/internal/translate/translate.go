@@ -1813,10 +1813,27 @@ func constValueLit(v constant.Value, t types.Type) *ir.Lit {
 		if isFloat {
 			return &ir.Lit{Kind: ir.LitFloat, Value: v.ExactString() + ".0"}
 		}
-		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString()}
+		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString(), Type: sizedConstKind(t)}
 	case constant.Float:
 		f, _ := constant.Float64Val(v)
 		return &ir.Lit{Kind: ir.LitFloat, Value: adaFloat(f)}
+	}
+	return nil
+}
+
+// sizedConstKind is the IR kind of a constant typed as one of the
+// sized or unsigned integer kinds (nil for int, byte, untyped and
+// defined types: their literals take Go int's or the context's type).
+func sizedConstKind(t types.Type) ir.Type {
+	b, ok := types.Unalias(t).(*types.Basic)
+	if !ok {
+		return nil
+	}
+	switch b.Kind() {
+	case types.Int8, types.Int16, types.Int32, types.Int64,
+		types.Uint, types.Uint16, types.Uint32, types.Uint64,
+		types.Uintptr:
+		return &ir.IntType{Kind: types.Typ[b.Kind()].Name()}
 	}
 	return nil
 }

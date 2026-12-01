@@ -229,3 +229,22 @@ func main() {
 		t.Error("a signed loop with a literal 0 end needs no guard")
 	}
 }
+
+// TestEmitTypedConstPrintKeepsKind pins that a folded typed constant
+// printed by fmt.Println is qualified by its own kind, not Go int's: a
+// uint64 constant above MaxInt64 must not be read as Int.
+func TestEmitTypedConstPrintKeepsKind(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	const cu uint64 = 1<<64 - 1
+	const r rune = 'x'
+	fmt.Println(cu, uint32(4294967295), r, 7)
+}`)
+	wantInOrder(t, out,
+		"Print (Gada.Core.Ints.Uint64'(18446744073709551615));",
+		"Print (Gada.Core.Ints.Uint32'(4294967295));",
+		"Print (Gada.Core.Ints.Int32'(120));",
+		"Print (Gada.Core.Ints.Int'(7));")
+}

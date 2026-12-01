@@ -248,6 +248,12 @@ const (
 type Lit struct {
 	Kind  LitKind
 	Value string
+	// Type is the sized or unsigned integer kind of a folded typed
+	// constant (`const c uint64 = 1<<64 - 1`), nil for an untyped
+	// literal and for Go int. A use with no type context of its own
+	// (an operand of fmt.Println) types the literal by it, so a value
+	// outside Go int's range still resolves.
+	Type Type
 }
 
 func (*Lit) irExpr()          {}

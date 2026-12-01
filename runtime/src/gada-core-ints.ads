@@ -12,7 +12,10 @@
 --      arithmetic identity (no Unchecked_Conversion, no Suppress).
 --      Comparisons, 'Image, literals and indexing stay predefined.
 --    - `/` by zero and `rem` by zero raise Constraint_Error, Go's
---      "integer divide by zero" panic;
+--      "integer divide by zero" panic. Their `Pre => R /= 0` is the
+--      SPARK contract (the caller proves the divisor non-zero); no
+--      GADA build enables assertions, so at run time the check stays
+--      the predefined division's;
 --    - Go `int`/`uint` are word-sized (decision 6).
 --
 --  Emitted code uses plain operator syntax (`A + B`, `A rem B`,
@@ -58,7 +61,9 @@ package Gada.Core.Ints with SPARK_Mode => On is
    --  The word-sized signed base of Int: Int derives from it so the
    --  overriding operators below can reach the predefined ones through
    --  a conversion, exactly as the fixed-width kinds reach theirs
-   --  through Interfaces.Integer_N.
+   --  through Interfaces.Integer_N. Internal: its operators are the
+   --  predefined checking ones, so neither emitted code nor an Ada
+   --  caller should compute in Word_Int (Go int is Int).
    type Word_Int is
      range -2 ** (System.Word_Size - 1) .. 2 ** (System.Word_Size - 1) - 1
      with Size => System.Word_Size;
@@ -189,11 +194,11 @@ package Gada.Core.Ints with SPARK_Mode => On is
    overriding function "/" (L, R : Int64) return Int64 is
      (if R = -1 then -L
       else Int64 (Interfaces.Integer_64 (L) / Interfaces.Integer_64 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    overriding function "rem" (L, R : Int64) return Int64 is
      (if R = -1 then 0
       else Int64 (Interfaces.Integer_64 (L) rem Interfaces.Integer_64 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    function "and" (L, R : Int64) return Int64 is
      (To_Int64 (Uint64'Mod (L) and Uint64'Mod (R))) with Inline_Always;
    function "or" (L, R : Int64) return Int64 is
@@ -214,11 +219,11 @@ package Gada.Core.Ints with SPARK_Mode => On is
    overriding function "/" (L, R : Int32) return Int32 is
      (if R = -1 then -L
       else Int32 (Interfaces.Integer_32 (L) / Interfaces.Integer_32 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    overriding function "rem" (L, R : Int32) return Int32 is
      (if R = -1 then 0
       else Int32 (Interfaces.Integer_32 (L) rem Interfaces.Integer_32 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    function "and" (L, R : Int32) return Int32 is
      (To_Int32 (Uint32'Mod (L) and Uint32'Mod (R))) with Inline_Always;
    function "or" (L, R : Int32) return Int32 is
@@ -239,11 +244,11 @@ package Gada.Core.Ints with SPARK_Mode => On is
    overriding function "/" (L, R : Int16) return Int16 is
      (if R = -1 then -L
       else Int16 (Interfaces.Integer_16 (L) / Interfaces.Integer_16 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    overriding function "rem" (L, R : Int16) return Int16 is
      (if R = -1 then 0
       else Int16 (Interfaces.Integer_16 (L) rem Interfaces.Integer_16 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    function "and" (L, R : Int16) return Int16 is
      (To_Int16 (Uint16'Mod (L) and Uint16'Mod (R))) with Inline_Always;
    function "or" (L, R : Int16) return Int16 is
@@ -264,11 +269,11 @@ package Gada.Core.Ints with SPARK_Mode => On is
    overriding function "/" (L, R : Int8) return Int8 is
      (if R = -1 then -L
       else Int8 (Interfaces.Integer_8 (L) / Interfaces.Integer_8 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    overriding function "rem" (L, R : Int8) return Int8 is
      (if R = -1 then 0
       else Int8 (Interfaces.Integer_8 (L) rem Interfaces.Integer_8 (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    function "and" (L, R : Int8) return Int8 is
      (To_Int8 (Uint8'Mod (L) and Uint8'Mod (R))) with Inline_Always;
    function "or" (L, R : Int8) return Int8 is
@@ -288,10 +293,10 @@ package Gada.Core.Ints with SPARK_Mode => On is
      (To_Int (Uint'Mod (L) * Uint'Mod (R))) with Inline_Always;
    overriding function "/" (L, R : Int) return Int is
      (if R = -1 then -L else Int (Word_Int (L) / Word_Int (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    overriding function "rem" (L, R : Int) return Int is
      (if R = -1 then 0 else Int (Word_Int (L) rem Word_Int (R)))
-     with Inline_Always;
+     with Pre => R /= 0, Inline_Always;
    function "and" (L, R : Int) return Int is
      (To_Int (Uint'Mod (L) and Uint'Mod (R))) with Inline_Always;
    function "or" (L, R : Int) return Int is

@@ -323,6 +323,17 @@ how the decision is realised, they do not change it.
   64 does, so the cap keeps a count above `Natural'Last` from raising
   where Go yields 0 or the sign fill; a negative count still raises in
   the conversion, Go's panic.
+- SPARK posture, still unproved (no `gnatprove` on the development
+  host): `/` and `rem` on every signed kind carry `Pre => R /= 0`, so
+  a division by zero is the caller's proof obligation rather than an
+  unprovable check inside the unit (no GADA build enables assertions,
+  so the aspect changes nothing at run time). `Word_Int` is visible
+  only so `Int`'s operators can reach the predefined ones; its own
+  operators check, so nothing should compute in it.
+  `Gada.Core.UTF8.Encode_Rune` returns an unconstrained `String`, which
+  needs the secondary stack: the light runtimes provide one, but a
+  zero-footprint profile without it would need a fixed-size buffer
+  form.
 - Counting loops avoid `End - 1`: `for i := range n` iterates
   `1 .. n` and `for i := a; i < n; i++` is guarded by `a < n`
   unless `n` is a literal that cannot be its kind's minimum, since the

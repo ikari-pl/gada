@@ -567,18 +567,26 @@ a numbered phase.
         exceptions (`Storage_Error`, a genuine `Program_Error`) are not
         Go panics and are never recovered.
 
-  - [ ] **An unrecovered panic in a goroutine ends the program**
-        *Files:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`), `runtime/src/gada-core-process.*`, case `lang_goroutine_panic`
-        *Verify:* `make conformance CASE=lang_goroutine_panic`
+  - [x] **An unrecovered panic in a goroutine ends the program**
+        *Files:* `runtime/src/gada-async-scheduler.adb` (`Goroutine_Trampoline`), `runtime/src/gada-core-panic.*` (`Goroutine_Exit`), `compiler/internal/emit/emit.go`, cases `lang_goroutine_panic`, `lang_goroutine_panic_wg`
+        *Verify:* `make conformance CASE=lang_goroutine_panic,lang_goroutine_panic_wg`
         *Done when:* a goroutine whose panic nothing recovers runs its
         deferred calls, writes `panic: <v>` to stderr and exits the
         whole program with status 2, as Go does, and
-        `lang_goroutine_panic` leaves KNOWN_FAILURES. Today
-        `Goroutine_Trampoline` swallows the exception (`when others =>
-        null`): the case prints `main finished` and exits 0, and a main
-        that waits on the goroutine with a `sync.WaitGroup` hangs
+        `lang_goroutine_panic` leaves KNOWN_FAILURES. Before the fix
+        `Goroutine_Trampoline` swallowed the exception (`when others =>
+        null`): the case printed `main finished` and exited 0, and a main
+        that waits on the goroutine with a `sync.WaitGroup` hung
         instead. Found by the verifier (2026-12-01,
         `docs/imperfections.md`).
+        *Done (2026-12-01):* the trampoline hands the escaping exception
+        to `Gada.Async.Scheduler`'s unhandled-exception handler on the
+        goroutine itself (nothing unwinds into libco); the default is
+        `Gada.Core.Process.Unhandled`, and a generated main with a panic
+        instance installs `Panic_Of_Any.Goroutine_Exit` after
+        `Scheduler.Init`, which reports like main's crash handler
+        (report chain included) and exits 2. New case
+        `lang_goroutine_panic_wg` covers the WaitGroup shape.
 
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`

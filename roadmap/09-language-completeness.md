@@ -434,6 +434,10 @@ a numbered phase.
       `Println`/`Printf`/`Sprintf`/`Sprint*`/`Errorf`/`Fprint*` accept
       `bool`, `error`, all integer and float kinds, strings, slices,
       maps, structs (`%v`/`%+v`) and `Stringer`/`error` values.
+      `Gada.Std.Fmt.Arg` carries integers at full width: its `Int_Arg`
+      is still a 32-bit `Integer`, so `fmt.Sprintf("%d", 1<<40)` must
+      print 1099511627776, not raise (ADR-0012; docs/imperfections.md,
+      the resolved "GADA `int` is 32 bits" entry).
 
 - [ ] **`panic(any)` / `recover()` values**
       *Files:* `compiler/internal/emit/emit.go`, `runtime/src/gada-core-panic.*`, case `lang_panic_values`

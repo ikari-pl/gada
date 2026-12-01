@@ -1,5 +1,6 @@
 --  Ints_Suite body — see spec for test rationale.
 
+with Ada.Exceptions;
 with Ada.Strings;
 with Ada.Strings.Fixed;
 
@@ -250,6 +251,33 @@ package body Ints_Suite is
       D64; R64; D32; R32; D16; R16; D8; R8; D; R;
    end Test_Divide_By_Zero;
 
+   --  Shift_Count: a signed count capped at 64, or Go's "negative
+   --  shift amount" for a negative one (the text the program reports).
+   function Count_Of (N : Int64) return Int64 with No_Inline;
+   function Count_Of (N : Int64) return Int64 is (N);
+
+   procedure Check_Shift_Count;
+   procedure Check_Shift_Count is
+   begin
+      Assert (Shift_Count (Count_Of (3)) = 3, "Shift_Count (3)");
+      Assert (Shift_Count (Count_Of (1000)) = 64, "Shift_Count caps at 64");
+      Assert (Shift_Count (Int32 (Count_Of (5))) = 5, "Int32 count");
+      Assert (Shift_Count (Int16 (Count_Of (6))) = 6, "Int16 count");
+      Assert (Shift_Count (Int8 (Count_Of (7))) = 7, "Int8 count");
+      Assert (Shift_Count (Int (Count_Of (8))) = 8, "Int count");
+      declare
+         N : Natural;
+      begin
+         N := Shift_Count (Int (Count_Of (-1)));
+         Assert (False, "Shift_Count (-1) returned" & N'Image);
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E)
+                    = "negative shift amount",
+                    "Go's text: " & Ada.Exceptions.Exception_Message (E));
+      end;
+   end Check_Shift_Count;
+
    procedure Test_Negative_Shift
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -263,7 +291,7 @@ package body Ints_Suite is
       end;
    exception
       when Constraint_Error =>
-         null;
+         Check_Shift_Count;
    end Test_Negative_Shift;
 
 end Ints_Suite;

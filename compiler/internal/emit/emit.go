@@ -6521,6 +6521,11 @@ func shiftCount(n string, t ir.Type) string {
 	case *ir.ByteType:
 		return "Character'Pos (" + n + ")"
 	case *ir.IntType:
+		if strings.HasPrefix(intsName(t), "Int") {
+			// A signed count may be negative: Go's "negative shift
+			// amount" panic (Shift_Count raises it with Go's text).
+			return intsUnit + ".Shift_Count (" + n + ")"
+		}
 		return "Natural (" + intsUnit + "." + intsName(t) + "'Min (" + n + ", 64))"
 	}
 	return "Natural (" + n + ")"

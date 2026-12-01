@@ -120,7 +120,7 @@ func main() {
 		"B := B and 3;",
 		"B := B or 4;",
 		"B := B xor 5;",
-		"B := B and not 6;",
+		"B := B and not Gada.Core.Ints.Int'(6);",
 		"B := Gada.Core.Ints.Shl (B, 7);",
 		"B := Gada.Core.Ints.Shr (B, 8);",
 		"B := not B;")
@@ -803,4 +803,17 @@ func main() {
 		"when E : others =>",
 		"Gada.Core.Process.Unhandled (E);",
 		"end Main;")
+}
+
+// `&^` qualifies its right operand with the kind, so `not (-8)`
+// resolves among Gada.Core.Ints' overloads.
+func TestEmitAndNotQualifiesOperand(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	var f int8 = -16
+	fmt.Println(f &^ -8)
+}`)
+	wantInOrder(t, out, "F and not Gada.Core.Ints.Int8'((-8))")
 }

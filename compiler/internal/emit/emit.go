@@ -6209,7 +6209,14 @@ func (e *emitter) emitBinOp(b *ir.BinOp) string {
 		return intsUnit + "." + fn + " (" + e.typedOperand(b.X, b.Type) +
 			", " + shiftCount(e.emitExpr(b.Y), b.CountType) + ")"
 	case "&^":
-		return e.emitBinOperand(b.X) + " and not " + e.emitBinOperand(b.Y)
+		// `not` is overloaded for every integer kind in Gada.Core.Ints,
+		// so a literal or negated-literal operand (`not (-8)`) is
+		// ambiguous: qualify it with the expression's kind.
+		y := e.emitBinOperand(b.Y)
+		if it, ok := b.Type.(*ir.IntType); ok {
+			y = intsUnit + "." + intsName(it) + "'(" + e.emitExpr(b.Y) + ")"
+		}
+		return e.emitBinOperand(b.X) + " and not " + y
 	}
 	op := translateBinOp(b.Op)
 	if _, isStr := b.Type.(*ir.StringType); isStr && b.Op == "+" {

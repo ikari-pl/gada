@@ -285,8 +285,7 @@ func main() {
 		"N : Gada.Core.Ints.Int",
 		"Err : Gada.Std.Errors.Error_Access",
 		"begin",
-		`Gada.Std.Strconv.Atoi ("42", Gada_Rt_Int_1, Err);`,
-		"N := Gada.Core.Ints.Int (Gada_Rt_Int_1);",
+		`Gada.Std.Strconv.Atoi ("42", N, Err);`,
 		"Print (N);",
 		"end;",
 		"end if;")

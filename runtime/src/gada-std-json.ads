@@ -22,6 +22,7 @@
 
 with Ada.Containers.Vectors;
 with Ada.Strings.Unbounded;
+with Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Values;
 with Gada.Std.Bytes;
@@ -57,8 +58,14 @@ package Gada.Std.Json is
 
    --  Typed scalar encoders (the building blocks the compiler-generated
    --  per-struct marshalers in item 2b compose).
-   function Encode_Int (X : Integer)
+   --  Encode_Int/Encode_Uint take the widest signed and unsigned
+   --  values, so a struct field of any Go integer kind (Go int is 64
+   --  bits, uint64 can exceed Long_Long_Integer) encodes without
+   --  raising; the compiler converts the field to one of them.
+   function Encode_Int (X : Long_Long_Integer)
                         return Ada.Strings.Unbounded.Unbounded_String;
+   function Encode_Uint (X : Gada.Core.Ints.Uint64)
+                         return Ada.Strings.Unbounded.Unbounded_String;
    function Encode_Float (X : Long_Float)
                           return Ada.Strings.Unbounded.Unbounded_String;
    function Encode_Bool (X : Boolean)
@@ -72,7 +79,10 @@ package Gada.Std.Json is
    ---------------------------------------------------------------
 
    --  Parsed scalar token kinds.
-   type Scalar_Kind is (K_Null, K_Bool, K_Int, K_Float, K_String,
+   --  K_Uint is an integer above int64's range that fits uint64 (a
+   --  uint64 struct field takes it; Go widens only past that to
+   --  float64).
+   type Scalar_Kind is (K_Null, K_Bool, K_Int, K_Uint, K_Float, K_String,
                         K_Invalid);
 
    --  A parsed JSON scalar. Only the component matching Kind is
@@ -83,6 +93,8 @@ package Gada.Std.Json is
             B : Boolean;
          when K_Int =>
             I : Long_Long_Integer;
+         when K_Uint =>
+            U : Gada.Core.Ints.Uint64;
          when K_Float =>
             F : Long_Float;
          when K_String =>

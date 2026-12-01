@@ -1527,7 +1527,9 @@ func (e *emitter) emitOutCallStmt(c *ir.Call, lhs []string) {
 	// convert, since Gada.Core.Ints.Int is a distinct type.
 	var tmps, assigns []string
 	lhs = append([]string(nil), lhs...)
-	isPort := e.isPortCall(c) // a user subprogram's out params are Go-typed
+	// A user subprogram's out params are Go-typed, and so are those of
+	// a port that carries int values.
+	isPort := e.isPortCall(c) && !intValuePorts[e.emitExpr(c.Fun)]
 	for i := range lhs {
 		if isPort && i < len(c.ResultTypes) && isGoInt(c.ResultTypes[i]) {
 			tmp := fmt.Sprintf("Gada_Rt_Int_%d", i+1)
@@ -1620,6 +1622,16 @@ var bitSizeArg = map[string]int{
 	"Gada.Std.Strconv.Format_Float": 3, // FormatFloat(f, fmt, prec, bitSize)
 }
 
+// intValuePorts are the stdlib members whose Go int parameters and
+// results carry values rather than indices or lengths. Their ports take
+// Gada.Core.Ints.Int itself (ADR-0012 decision 6 converts to Integer
+// only where the range check is Go's own index panic): strconv.Itoa
+// (1 << 40) and strconv.Atoi("5000000000") must succeed as in Go.
+var intValuePorts = map[string]bool{
+	"Gada.Std.Strconv.Itoa": true,
+	"Gada.Std.Strconv.Atoi": true,
+}
+
 // stdlibCallArgs renders a stdlib call's Go arguments as Ada actuals,
 // dropping the bitSize argument the ports do not take. Only the
 // constant 64 is accepted there: 32 would need float32, which the
@@ -1644,7 +1656,8 @@ func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
 			continue
 		}
 		arg := e.emitExpr(a)
-		if i < len(c.ParamTypes) && isGoInt(c.ParamTypes[i]) {
+		if i < len(c.ParamTypes) && isGoInt(c.ParamTypes[i]) &&
+			!intValuePorts[e.emitExpr(c.Fun)] {
 			// The ports take Ada Integer for Go int (ADR-0012
 			// decision 6); a value outside it raises, Go's
 			// out-of-range panic.

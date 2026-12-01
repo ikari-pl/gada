@@ -562,13 +562,15 @@ and EOF arms, Lookup_Host — are covered by Net_Suite, not excluded.
 
 145-146 — `Unescape`'s `Code > 16#FFFF#` reject: unreachable, four hex
 digits cap Code at 0xFFFF (the surrogate-half reject at 140-142 IS
-covered by the `\uD800` bad case). 392-393, 404-405 — `Parse_Scalar_At`'s
-`Constraint_Error` arms on `Long_Float'Value`: a syntactically valid
-JSON number always parses as a float64, so these cannot fire (the
-int64-overflow → float-widening arm IS covered by the 20-digit test).
-606-608 — `Marshal`'s NaN arm: Go's encoder rejects NaN, but Ada has no
+covered by the `\uD800` bad case). 392-393 — `Parse_Scalar_At`'s
+`Constraint_Error` arm on the fractional `Long_Float'Value`: a
+syntactically valid JSON number always parses as a float64, so it
+cannot fire (the int64-overflow → uint64 → float-widening arms ARE
+covered by the 20-digit and max-uint64 tests; the integer path's own
+float arm was dropped with the uint64 step, 2026-12-01). 609-611 —
+`Marshal`'s NaN arm: Go's encoder rejects NaN, but Ada has no
 portable non-finite `Long_Float` literal to test with. 153, 220, 228,
-264, 310, 411, 638, 665, 689, 711 — lcov 2.4 no-return-block
+264, 310, 412, 478, 641, 668, 692, 714 — lcov 2.4 no-return-block
 misattribution on declare / end / subprogram-header lines (same class
 as gada-std-net.adb). Everything else — Escape/Unescape tables incl.
 2/3-byte UTF-8, Float_Image in both plain and scientific forms,

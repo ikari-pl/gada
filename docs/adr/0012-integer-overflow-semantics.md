@@ -305,7 +305,13 @@ how the decision is realised, they do not change it.
   Go parameter type (`ir.Call.ParamTypes`); a Go `int` argument is
   converted to `Integer`, an `int` out-result is received in an
   `Integer` temporary, and a single integer result of any kind is
-  value-converted to its `Gada.Core.Ints` type.
+  value-converted to its `Gada.Core.Ints` type. The conversion to
+  `Integer` is right for indices, lengths and counts, where its range
+  check is Go's own panic, and wrong for a port that carries an int
+  *value*: `strconv.Itoa`/`Atoi` therefore take `Gada.Core.Ints.Int`
+  itself (`emit.intValuePorts`), and a struct's integer fields marshal
+  to JSON through `Long_Long_Integer`/`Uint64` encoders and unmarshal
+  numbers above `int64` (a `K_Uint` token) into unsigned fields.
 - `byte`/`uint8` stays Ada `Character` for now (it is `[]byte`'s
   storage element); its arithmetic runs in `Uint8` and converts at
   each end, and an integer constant go/types types as a byte

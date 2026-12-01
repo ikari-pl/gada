@@ -17,6 +17,7 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Unchecked_Conversion;
 with Interfaces;
+with Gada.Core.Ints;
 with Gada.Std.Errors;
 
 package body Gada.Std.Strconv is
@@ -710,17 +711,18 @@ package body Gada.Std.Strconv is
         and then (To_U64 (F) and 16#8000_0000_0000_0000#) /= 0;
    end Is_Neg_Zero;
 
-   function Itoa (I : Integer) return String is
-     (Ada.Strings.Fixed.Trim (Integer'Image (I), Ada.Strings.Left));
+   function Itoa (I : Gada.Core.Ints.Int) return String is
+     (Ada.Strings.Fixed.Trim (I'Image, Ada.Strings.Left));
 
-   procedure Atoi (S : String; Value : out Integer;
+   procedure Atoi (S : String; Value : out Gada.Core.Ints.Int;
                    Err : out Errors.Error_Access) is
+      use type Interfaces.Unsigned_64;
       I        : Integer := S'First;
       Neg      : Boolean := False;
-      Acc      : Long_Integer := 0;
+      Acc      : Interfaces.Unsigned_64 := 0;  --  the magnitude
       N_Dig    : Natural := 0;
       Overflow : Boolean := False;
-      Limit    : Long_Integer;
+      Limit    : Interfaces.Unsigned_64;
    begin
       Value := 0;
       Err := Errors.No_Error;
@@ -736,13 +738,14 @@ package body Gada.Std.Strconv is
          Err := New_Num_Error ("Atoi", S, Err_Syntax);
          return;
       end if;
-      Limit := (if Neg then -Long_Integer (Integer'First)
-                else Long_Integer (Integer'Last));
+      --  |Int'First| = Int'Last + 1 bounds a negative magnitude.
+      Limit := Interfaces.Unsigned_64 (Gada.Core.Ints.Int'Last) +
+        Boolean'Pos (Neg);
       while I <= S'Last and then S (I) in '0' .. '9' loop
          N_Dig := N_Dig + 1;
          declare
-            D : constant Long_Integer :=
-              Long_Integer (Character'Pos (S (I)) - Character'Pos ('0'));
+            D : constant Interfaces.Unsigned_64 :=
+              Character'Pos (S (I)) - Character'Pos ('0');
          begin
             if not Overflow then
                if Acc > (Limit - D) / 10 then
@@ -759,11 +762,14 @@ package body Gada.Std.Strconv is
          return;
       end if;
       if Overflow then
-         Value := (if Neg then Integer'First else Integer'Last);
+         Value := (if Neg then Gada.Core.Ints.Int'First
+                   else Gada.Core.Ints.Int'Last);
          Err := New_Num_Error ("Atoi", S, Err_Range);
          return;
       end if;
-      Value := Integer (if Neg then -Acc else Acc);
+      --  The two's-complement reading of -Acc is exact down to Int'First.
+      Value := Gada.Core.Ints.To_Int
+        (Gada.Core.Ints.Uint'Mod (if Neg then -Acc else Acc));
    end Atoi;
 
    function Format_Float (F : Long_Float; Fmt : Character := 'g';

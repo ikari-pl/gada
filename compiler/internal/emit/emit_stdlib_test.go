@@ -1987,7 +1987,7 @@ func TestErrorWithClauseFromBoundErrors(t *testing.T) {
 	if !strings.Contains(out, with) {
 		t.Errorf("strconv-only Atoi: missing %q in:\n%s", with, out)
 	}
-	if !strings.Contains(out, `Gada.Std.Strconv.Atoi ("12", Gada_Rt_Int_1, Err); N := Gada.Core.Ints.Int (Gada_Rt_Int_1);`) {
+	if !strings.Contains(out, `Gada.Std.Strconv.Atoi ("12", N, Err);`) {
 		t.Errorf("missing the out-call in:\n%s", out)
 	}
 
@@ -2041,9 +2041,9 @@ func TestBlankOutCallLHS(t *testing.T) {
 	)
 	for _, want := range []string{
 		"Gada_Discard_1 : Gada.Std.Errors.Error_Access;",
-		`Gada.Std.Strconv.Atoi ("7", Gada_Rt_Int_1, Gada_Discard_1); N := Gada.Core.Ints.Int (Gada_Rt_Int_1);`,
+		`Gada.Std.Strconv.Atoi ("7", N, Gada_Discard_1);`,
 		"Gada_Discard_2 : Gada.Core.Ints.Int;",
-		`Gada.Std.Strconv.Atoi ("7", Gada_Rt_Int_1, Err); Gada_Discard_2 := Gada.Core.Ints.Int (Gada_Rt_Int_1);`,
+		`Gada.Std.Strconv.Atoi ("7", Gada_Discard_2, Err);`,
 		`Gada_Discard_3 : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
 		`Gada.Std.Strconv.Unquote ("x", Gada_Discard_3, Q);`,
 		"with Ada.Strings.Unbounded;",

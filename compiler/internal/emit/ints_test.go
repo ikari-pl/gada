@@ -277,3 +277,33 @@ func main() {
 		"Gada.Core.Ints.Shr (X, Character'Pos (C))",
 		"X := Gada.Core.Ints.Shl (X, Natural (Gada.Core.Ints.Uint64'Min (N, 64)));")
 }
+
+// TestEmitIntValuePorts pins the split ADR-0012 decision 6 makes at
+// the stdlib boundary. strconv.Itoa/Atoi carry int values, so their
+// ports take Gada.Core.Ints.Int directly (no Integer conversion that
+// would raise for 1 << 40); a port whose int result is a length or a
+// count (binary.Uvarint's n) still receives it in an Integer temporary.
+func TestEmitIntValuePorts(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"encoding/binary"
+	"fmt"
+	"strconv"
+)
+func main() {
+	big := 1 << 40
+	s := strconv.Itoa(big)
+	n, err := strconv.Atoi(s)
+	v, k := binary.Uvarint([]byte("x"))
+	fmt.Println(s, n, err == nil, v, k)
+}`)
+	wantInOrder(t, out,
+		"Gada.Std.Strconv.Itoa (Big)",
+		"Gada.Std.Strconv.Atoi (Ada.Strings.Unbounded.To_String (S), N, Err);",
+		"Gada_Rt_Int_2 : Integer;",
+		"K := Gada.Core.Ints.Int (Gada_Rt_Int_2);")
+	if strings.Contains(out, "Itoa (Integer (") {
+		t.Error("Itoa's argument must not be narrowed to Integer")
+	}
+}

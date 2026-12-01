@@ -202,9 +202,14 @@ func (e *emitter) emitJSONMarshalers() {
 // as JSON text (an Unbounded_String).
 func (e *emitter) jsonFieldEncode(fieldName string, t ir.Type) (string, error) {
 	f := "V." + adaIdent(fieldName)
-	switch t.(type) {
+	switch t := t.(type) {
 	case *ir.IntType:
-		return "Gada.Std.Json.Encode_Int (" + rtInt(f) + ")", nil
+		// The widest signed or unsigned value: a field of any Go
+		// integer kind encodes without raising.
+		if _, signed := unsignedOf[intsName(t)]; !signed {
+			return "Gada.Std.Json.Encode_Uint (" + intsUnit + ".Uint64 (" + f + "))", nil
+		}
+		return "Gada.Std.Json.Encode_Int (Long_Long_Integer (" + f + "))", nil
 	case *ir.BoolType:
 		return "Gada.Std.Json.Encode_Bool (" + f + ")", nil
 	case *ir.Float64Type:
@@ -249,19 +254,28 @@ func (e *emitter) jsonFieldDecode(fieldName string, t ir.Type) []string {
 	msg := "json: field " + fieldName + " type mismatch"
 	switch t := t.(type) {
 	case *ir.IntType:
-		return []string{
-			"when Gada.Std.Json.K_Int =>",
-			"   begin",
-			"      " + f + " := " + intsUnit + "." + intsName(t) + " (Mem.Val.I);",
-			"   exception",
-			"      when Constraint_Error =>",
-			"         Err := Gada.Std.Errors.New_K (\"json: field " + fieldName + " out of range\");",
-			"   end;",
+		arm := func(kind, val string) []string {
+			return []string{
+				"when Gada.Std.Json." + kind + " =>",
+				"   begin",
+				"      " + f + " := " + intsUnit + "." + intsName(t) + " (Mem.Val." + val + ");",
+				"   exception",
+				"      when Constraint_Error =>",
+				"         Err := Gada.Std.Errors.New_K (\"json: field " + fieldName + " out of range\");",
+				"   end;",
+			}
+		}
+		arms := arm("K_Int", "I")
+		if _, signed := unsignedOf[intsName(t)]; !signed {
+			// A number above int64's range (K_Uint) still fits an
+			// unsigned field, as in Go.
+			arms = append(arms, arm("K_Uint", "U")...)
+		}
+		return append(arms,
 			"when Gada.Std.Json.K_Null =>",
 			"   null;",
 			"when others =>",
-			"   Err := Gada.Std.Errors.New_K (\"" + msg + "\");",
-		}
+			"   Err := Gada.Std.Errors.New_K (\""+msg+"\");")
 	case *ir.BoolType:
 		return []string{
 			"when Gada.Std.Json.K_Bool =>",
@@ -275,6 +289,8 @@ func (e *emitter) jsonFieldDecode(fieldName string, t ir.Type) []string {
 		return []string{
 			"when Gada.Std.Json.K_Int =>",
 			"   " + f + " := Long_Float (Mem.Val.I);",
+			"when Gada.Std.Json.K_Uint =>",
+			"   " + f + " := Long_Float (Mem.Val.U);",
 			"when Gada.Std.Json.K_Float =>",
 			"   " + f + " := Mem.Val.F;",
 			"when Gada.Std.Json.K_Null =>",

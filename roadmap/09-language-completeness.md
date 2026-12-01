@@ -228,6 +228,13 @@ a numbered phase.
         as a number, shifts, converts), `[]byte` elements convert at
         the index/assignment boundary, and `lang_compound_float_byte`
         still passes.
+        *Known failing today* (`lang_byte_arith`, listed in
+        KNOWN_FAILURES; round-3 verification, 2026-12-01): a scalar
+        byte/uint8 is an Ada `Character`, so `b << n` / `b >> n` are
+        rejected by the emitter, and a counting loop
+        `for i := uint8(250); i < 255; i++` (mismatched range types),
+        unary `-b` / `^b`, and `fmt.Println(b)` fail at the GNAT
+        compile.
 
   - [ ] **Defined types over the sized and unsigned integer kinds**
         *Files:* `compiler/internal/{translate,emit}`, case `lang_defined_int`

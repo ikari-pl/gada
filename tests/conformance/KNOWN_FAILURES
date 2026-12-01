@@ -33,6 +33,7 @@ lang_case_collision       lang:names            build  `X` and `x` in one scope 
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 lang_defined_int          lang:numeric          build  defined types over sized/unsigned integer kinds (`type Big uint64`) are rejected until lowered
+lang_byte_arith           lang:numeric          build  scalar byte/uint8 is an Ada Character: `<<`/`>>` rejected, counting loop range, unary -/^ and Println of a uint8 do not compile
 std_bufio_NewReader       lang:methods          build  `*bufio.Reader` pointer to a stdlib type
 std_time_Duration         lang:methods          build  method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          build  direct (non-interface) method call resp.Body.Close

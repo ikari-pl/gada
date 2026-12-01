@@ -484,3 +484,25 @@ func main() { run(A{1}); run(B{1}) }`)
 		t.Errorf("a method with another name takes no token:\n%s", other)
 	}
 }
+
+// `r.(error)` and `case error:` on a recovered value name
+// Gada.Std.Errors.Error_Access, so the file withs Gada.Std.Errors even
+// when it never imports errors (regression: GNAT's `missing "with
+// Gada.Std.Errors;"`; conformance lang_recover_error_assert).
+func TestAnyErrorAssertWithsErrors(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"_, ok := r.(error)\n\tif ok { fmt.Println(\"e\") }",
+		"switch r.(type) {\n\tcase error:\n\t\tfmt.Println(\"e\")\n\t}",
+	} {
+		out := mustGoToAda(t, `package main
+import "fmt"
+func catch() {
+	r := recover()
+	`+body+`
+}
+func f() { defer catch(); panic(1) }
+func main() { f() }`)
+		wantInOrder(t, out, "with Gada.Std.Errors;", "procedure Catch is")
+	}
+}

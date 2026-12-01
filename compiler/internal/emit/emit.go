@@ -829,6 +829,8 @@ func (e *emitter) walkStmt(s ir.Stmt) {
 	case *ir.TypeSwitch:
 		e.walkExpr(s.X)
 		for _, c := range s.Cases {
+			// A `case error:` arm names Gada.Std.Errors.Error_Access.
+			e.noteErrorType(c.Type)
 			e.walkStmts(c.Body)
 		}
 	case *ir.DeferStmt:
@@ -989,6 +991,12 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		e.walkExpr(x.X)
 		e.walkExpr(x.Y)
 	case *ir.UnaryOp:
+		e.walkExpr(x.X)
+	case *ir.TypeAssert:
+		// `x.(error)` names Gada.Std.Errors.Error_Access even in a
+		// program that never imports errors (a recovered runtime
+		// error asserted to error).
+		e.noteErrorType(x.Type)
 		e.walkExpr(x.X)
 	case *ir.Convert:
 		if _, toStr := x.To.(*ir.StringType); toStr {

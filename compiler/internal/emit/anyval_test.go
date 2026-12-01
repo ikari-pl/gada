@@ -1,6 +1,7 @@
 package emit
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -393,4 +394,37 @@ func main() {
 		"Gada_Result : P := P'(X => 0);",
 		"function Er return Gada.Std.Errors.Error_Access is",
 		"Gada_Result : Gada.Std.Errors.Error_Access := null;")
+}
+
+// A `package main` with goroutines installs its panic instance as the
+// scheduler's unhandled-exception handler, so a panic nothing recovers
+// in a goroutine ends the program like Go (regression:
+// lang_goroutine_panic, where the scheduler swallowed it). Without a
+// panic instance the scheduler's own default (Gada.Core.Process.
+// Unhandled) applies and nothing is installed.
+func TestGoroutinePanicHandlerInstalled(t *testing.T) {
+	t.Parallel()
+	const set = "Gada.Async.Scheduler.Set_Unhandled_Handler (Panic_Of_Any.Goroutine_Exit'Unrestricted_Access);"
+	mk := func(workerBody ...ir.Stmt) string {
+		pkg := &ir.Package{Name: "main", Files: []*ir.File{
+			{Name: "x.go", Decls: []ir.Decl{
+				&ir.Function{Name: "worker", Body: workerBody},
+				funcMain(&ir.GoStmt{Call: &ir.Call{Fun: idn("worker")}}),
+			}},
+		}}
+		var buf bytes.Buffer
+		if err := Package(pkg, &buf); err != nil {
+			t.Fatalf("emit: %v", err)
+		}
+		return flattenSpaces(buf.String())
+	}
+	out := mk(&ir.BuiltinCall{Name: "panic", Args: []ir.Expr{litInt("3")}})
+	init := strings.Index(out, "Gada.Async.Scheduler.Init;")
+	at := strings.Index(out, set)
+	if init < 0 || at < init {
+		t.Errorf("panicking goroutine: want %q after Scheduler.Init in:\n%s", set, out)
+	}
+	if out := mk(); strings.Contains(out, "Set_Unhandled_Handler") {
+		t.Errorf("panic-free program must not install a handler:\n%s", out)
+	}
 }

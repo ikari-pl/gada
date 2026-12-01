@@ -2281,6 +2281,16 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	// "Init not called" precondition.
 	if e.needsAsyncScheduler {
 		e.println("Gada.Async.Scheduler.Init;")
+		// A panic nothing recovers in a goroutine ends the program as
+		// in main. Without a panic instance the scheduler's default
+		// (Gada.Core.Process.Unhandled) already reports runtime errors;
+		// with one, its Goroutine_Exit also reports Go panic values and
+		// their report chain. 'Unrestricted_Access: the instance may be
+		// nested in Main, which never returns while goroutines run (it
+		// ends through Gada.Core.Process).
+		if e.needsCorePanic {
+			e.println("Gada.Async.Scheduler.Set_Unhandled_Handler (" + panicPkg + ".Goroutine_Exit'Unrestricted_Access);")
+		}
 	}
 	if e.needsDeadlockDetection() {
 		e.println("Gada.Async.Scheduler.Set_Deadlock_Detection (True);")

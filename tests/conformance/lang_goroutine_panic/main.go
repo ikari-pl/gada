@@ -1,8 +1,7 @@
 // An unrecovered panic in a goroutine ends the whole program: Go prints
-// "panic: 3" and exits 2 before main's sleep is over. GADA swallows it,
-// main finishes and the program exits 0. (A main that waits for the
-// goroutine with a WaitGroup hangs instead; this sleep-based shape is
-// used so the harness cannot hang on it.)
+// "panic: 3" and exits 2 before main's sleep is over. GADA used to
+// swallow it, so main finished and the program exited 0. The WaitGroup
+// shape, where main waits for the goroutine, is lang_goroutine_panic_wg.
 package main
 
 import (

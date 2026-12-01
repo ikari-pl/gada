@@ -30,15 +30,29 @@ with Gada.Async.Scheduler; use Gada.Async.Scheduler;
 with Gada.Core.Panic;
 with Gada.Core.Process;
 with System; use type System.Address;
+with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Scheduler_Suite is
 
-   Counter        : Natural := 0;
+   --  Counter is bumped by Increment_Once from every worker of a
+   --  multi-worker Init, so the bump must be atomic: a plain
+   --  `Counter := @ + 1` loses an increment when two workers run it
+   --  at once. That lost update left Test_Syscall_Doesnt_Stall_
+   --  Siblings at 49 of 50, and because its assertion fired before
+   --  Exit_Syscall, the parked goroutine was never woken and the next
+   --  test's Shutdown waited for it forever — the intermittent
+   --  "hangs after the ping-pong benchmark" suite hang
+   --  (docs/imperfections.md, Resolved).
+   type Atomic_Count is new Integer with Atomic;
+   package Count_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Atomic_Count);
+   Counter        : aliased Atomic_Count := 0;
    Yield_Iterations : constant := 100;
    Yields_Run     : Natural := 0;
    Yield_Done     : Boolean := False;
 
    procedure Increment_Once;
+   procedure Increment_Many;
    procedure Yield_Then_Mark;
    procedure Record_Current_Worker;
    procedure Park_Body;
@@ -102,8 +116,19 @@ package body Scheduler_Suite is
 
    procedure Increment_Once is
    begin
-      Counter := @ + 1;
+      Count_Ops.Atomic_Add (Counter, 1);
    end Increment_Once;
+
+   --  Bumps_Per_Body back-to-back Increment_Once calls: run on several
+   --  workers at once, these collide often enough that a non-atomic
+   --  Increment_Once loses updates on practically every run.
+   Bumps_Per_Body : constant := 10_000;
+   procedure Increment_Many is
+   begin
+      for Bump in 1 .. Bumps_Per_Body loop
+         Increment_Once;
+      end loop;
+   end Increment_Many;
 
    procedure Yield_Then_Mark is
    begin
@@ -578,6 +603,11 @@ package body Scheduler_Suite is
          & "scheduler still runs other goroutines to completion on "
          & "the free worker (sub-item 3e verify gate)");
       Register_Routine
+        (T, Test_Multi_Worker_Increments_Are_Exact'Access,
+         "8 goroutines x 10000 Increment_Once on Workers => 4 leave "
+         & "Counter = 80000 exactly — the shared counter the multi-"
+         & "worker tests poll loses no concurrent increment");
+      Register_Routine
         (T, Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly'Access,
          "A goroutine whose body raises is reaped without taking the "
          & "worker down — Shutdown returns and a follow-up goroutine "
@@ -837,10 +867,12 @@ package body Scheduler_Suite is
       --  Wait for the goroutine to reach Park. We use a brief
       --  bounded delay loop rather than a fixed sleep — fast on
       --  warm caches, still bounded if the host is heavily loaded.
-      --  The goroutine reaches Mark ('1') very quickly (sub-ms);
-      --  100 × 1 ms gives 100 ms ceiling — orders of magnitude
-      --  beyond what a healthy CI runner needs.
-      for Attempt in 1 .. 100 loop
+      --  The goroutine reaches Mark ('1') very quickly (sub-ms), but
+      --  the ceiling is 5 s (5_000 × 1 ms, the bound the other suites
+      --  use): if this wait gave up early on a loaded host, the
+      --  goroutine would park after the Assert and never be Unpark'd,
+      --  and the next test's Shutdown would hang on it.
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -931,7 +963,7 @@ package body Scheduler_Suite is
       --  Wait for Mark ('1') — proves the goroutine reached
       --  Enter_Syscall and parked. Same bounded-poll shape as
       --  Test_Park_Unpark_Round_Trip.
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -956,7 +988,7 @@ package body Scheduler_Suite is
       --  N_Siblings: how many sibling goroutines we expect to drain
       --  while Syscall_G is parked. Picked at 50 — large enough to
       --  visibly demonstrate sibling progress, small enough to
-      --  drain in well under the 100 ms poll budget on every CI
+      --  drain in well under the 5 s poll budget on every CI
       --  runner we contract for.
       N_Siblings : constant := 50;
    begin
@@ -986,7 +1018,7 @@ package body Scheduler_Suite is
       --  we start counting sibling progress. Without this barrier
       --  the assertion below would race the goroutine's first
       --  Switch_To.
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -1002,22 +1034,58 @@ package body Scheduler_Suite is
          Unused_G := Spawn (Increment_Once'Access);
       end loop;
 
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Counter = N_Siblings;
          delay 0.001;
       end loop;
-      Assert (Counter = N_Siblings,
-              "Sibling goroutines did not drain while Syscall_G "
-              & "was parked; Counter =" & Counter'Image
-              & ", expected" & N_Siblings'Image);
 
-      --  Wake the parked goroutine and reap.
-      Exit_Syscall (Syscall_G);
-      Shutdown;
+      --  Snapshot the result, then wake the parked goroutine and reap
+      --  BEFORE asserting. An Assert that fires first leaves Syscall_G
+      --  parked with nobody to Exit_Syscall it, and the next test's
+      --  Shutdown then waits for it forever: one failed assertion here
+      --  used to hang the whole suite with no report at all.
+      declare
+         Drained : constant Atomic_Count := Counter;
+      begin
+         Exit_Syscall (Syscall_G);
+         Shutdown;
+         Assert (Drained = N_Siblings,
+                 "Sibling goroutines did not drain while Syscall_G "
+                 & "was parked; Counter =" & Drained'Image
+                 & ", expected" & N_Siblings'Image);
+      end;
       Assert (Park_Tracker.Sequence = "13",
               "Syscall_G did not complete its post-Exit_Syscall "
               & "marker; Sequence = '" & Park_Tracker.Sequence & "'");
    end Test_Syscall_Doesnt_Stall_Siblings;
+
+   procedure Test_Multi_Worker_Increments_Are_Exact
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+      --  Regression guard for the lost-update suite hang (see Counter):
+      --  with a plain `Counter := @ + 1`, workers running
+      --  Increment_Once at the same moment drop increments, which is
+      --  what stranded Test_Syscall_Doesnt_Stall_Siblings at 49 of 50.
+      --  Eight goroutines each bumping 10000 times on four workers make
+      --  concurrent bumps the common case, so a non-atomic
+      --  Increment_Once fails here, loudly, instead of as a rare hang.
+      N_Spawns : constant := 8;
+      Expected : constant := N_Spawns * Bumps_Per_Body;
+   begin
+      Counter := 0;
+      Shutdown;
+      Init (Workers => 4);
+      for Iteration in 1 .. N_Spawns loop
+         Unused_G := Spawn (Increment_Many'Access);
+      end loop;
+      Shutdown;
+      Assert (Counter = Expected,
+              "Expected Counter =" & Expected'Image & " after"
+              & N_Spawns'Image & " goroutines of" & Bumps_Per_Body'Image
+              & " concurrent Increment_Once, got" & Counter'Image);
+   end Test_Multi_Worker_Increments_Are_Exact;
 
    procedure Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly
      (T : in out AUnit.Test_Cases.Test_Case'Class)

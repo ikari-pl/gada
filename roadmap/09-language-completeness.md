@@ -660,6 +660,21 @@ a numbered phase.
         literal as the matching `Selectors_Of_<T>`, whose formal package
         now ties the two together.
 
+  - [ ] **Deep finite recursion inside a goroutine**
+        *Files:* `runtime/src/gada-async-scheduler.adb` (goroutine `Context.Make`, `Stack_Size => 256 * 1024`), `runtime/src/gada-async-context.*`, case `lang_goroutine_deep_rec`
+        *Verify:* `make conformance CASE=lang_goroutine_deep_rec` (passes once the case's KNOWN_FAILURES line is removed)
+        *Done when:* a goroutine that recurses 200000 frames deep (finite)
+        completes as in Go (prints 200000, exit 0). Today every goroutine
+        runs on a fixed 256 KiB libco stack, so it ends in `fatal error:
+        stack overflow`, exit 2 (loud; found by the verifier 2026-12-01,
+        probe `g_deep_rec`). The same recursion in main runs on the
+        process stack and passes. Go grows goroutine stacks on demand up
+        to 1 GB; candidate fixes are a larger reserved-but-lazily-committed
+        stack per goroutine (mmap with guard page, so the cost is address
+        space, not memory), a per-`go` statement size hint, or segmented
+        stacks — a design decision (memory per goroutine × goroutine count),
+        not a constant bump. Recorded in `docs/imperfections.md`.
+
 - [ ] **Generics: type parameters on functions and types**
       *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
       *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`

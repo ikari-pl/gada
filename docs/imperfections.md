@@ -60,6 +60,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* root cause found and fixed; the full suite passes 50 consecutive runs (`for i in $(seq 50); do make -C runtime test || break; done`), and a regression test reproduces the original interleaving.
 *Tracker:* none yet. Every hang costs a CI rerun, and a flaky gate trains people to ignore red CI.
 
+### Goroutine stacks are a fixed 256 KiB
+*Where:* `runtime/src/gada-async-scheduler.adb` — every goroutine's libco context is made with `Stack_Size => 256 * 1024`. Go starts goroutines on small stacks that grow on demand (up to 1 GB), so finite but deep recursion inside a goroutine works in Go; in GADA 200000 frames of `f(n-1) + 1` overflow the stack and the program ends with `fatal error: stack overflow`, exit 2 (Go prints the result, exit 0). Loud, never a wrong answer. The same recursion in main runs on the process stack and matches Go. Found by the verifier, 2026-12-01 (probe `g_deep_rec`).
+*Why not fixed yet:* the size is a memory-per-goroutine trade-off (256 KiB × goroutine count is the v1 bound; the comment at the `Context.Make` call explains why 64 KiB was too small). Raising the constant helps one depth and costs every goroutine; the real fix is a growable or lazily committed stack, which touches the libco context layer.
+*What "fixed" looks like:* conformance case `lang_goroutine_deep_rec` matches `go run` and leaves `KNOWN_FAILURES`, without raising the committed memory of a goroutine that does not recurse (e.g. a large mmap-reserved stack with a guard page, committed on touch).
+*Tracker:* `roadmap/09-language-completeness.md`, sub-item "Deep finite recursion inside a goroutine".
+
 ### libgc switches must be redeclared in every executable project
 *Where:* `runtime/tests/aunit_harness.gpr` re-declares `GC_Switches := external_as_list ("GADA_GC_LDFLAGS", " ") & ("-lgc");` independently from `runtime/gada_core.gpr`.
 *Why not fixed yet:* GNAT does not propagate `Linker.Default_Switches` from imported library projects to the importing executable; gada_core (a static library) emits the warning *"Linker switches not taken into account in library projects"* if you try, so the package was removed there. Each new executable project that links gada_core has to redeclare GC_Switches.

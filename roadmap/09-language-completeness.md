@@ -164,7 +164,7 @@ a numbered phase.
       or a length, so the runtime types land first, then `int` alone,
       then the other kinds on the same machinery.
 
-  - [ ] **`Gada.Core.Ints`: the ADR-0012 types and wrapping operators**
+  - [x] **`Gada.Core.Ints`: the ADR-0012 types and wrapping operators**
         *Files:* `runtime/src/gada-core-ints.ads`, `runtime/src/gada-core-io.*` (`Print` per kind), `runtime/tests/ints_suite.*`
         *Verify:* `make -C runtime test PKG=core.ints && make coverage-gate`
         *Done when:* every type of ADR-0012 decision 1 exists; signed
@@ -172,6 +172,12 @@ a numbered phase.
         truncating `To_<Kind>` conversions match `go run` vectors
         (MinInt/-1, overflow wrap, shifts at and past the width,
         `int8(300)`); `Print` renders every kind as Go's `Println` does.
+        *Done (2026-12-01):* 121 `go run`-generated vectors in
+        `Ints_Suite`; the unit is not `Pure` because its parent
+        `Gada.Core` is not (same limit as `Gada.Core.Hash`). The
+        per-kind `Print` overloads ship with the `int` switch below:
+        they make an untyped `Print (5)` ambiguous, so they cannot
+        land before the emitter types its integer literals.
 
   - [ ] **Go `int` is the word-sized `Gada.Core.Ints.Int` and wraps**
         *Files:* `compiler/internal/{ir,translate,emit}`, `runtime/src/gada-core-bits.*` (retired), case `lang_overflow`

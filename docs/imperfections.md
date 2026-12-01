@@ -227,6 +227,18 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* the `byte`/`uint8` and `float32` sub-items of the numeric-types item are done, `map[int64]V`/`map[uint32]V` build and behave like Go, and ports taking `Interfaces` types convert sized arguments and results at the call.
 *Tracker:* `roadmap/09-language-completeness.md` numeric-types item, sub-items "`byte`/`uint8` as `Uint8` outside `[]byte` storage" and "`float32`, float printing and float↔integer conversion"; the map-key and port-boundary gaps are noted in the "Sized and unsigned integer kinds" and "Stdlib cases unlocked by unsigned kinds" sub-items.
 
+### A main local that shadows a package-level function fails to build
+*Where:* `compiler/internal/emit`. Go lets `main` declare a local named like a package-level function (`func first() int` and, in main, `first := 10`). GADA declares main's locals in `Main`'s declarative part, next to the package subprograms, so GNAT rejects the second `First` ("conflicts with declaration"). Seen with a call-initialised package var (`var p = first()`) and with an earlier `x := first()` in main. Loud (build failure), never a wrong answer.
+*Why not fixed yet:* the fix is the emitter renaming one side of a collision, the same mechanism the case-names item needs; it was found in the round-3 verification (2026-12-01) and is pre-existing.
+*What "fixed" looks like:* conformance case `lang_shadow_func` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, names item, sub-item "A main local that shadows a package-level function".
+
+### A package var of a struct type with methods cannot be initialised by a call
+*Where:* `compiler/internal/emit` (`Main_Types` layout). `var o = origin()`, where `origin` returns a struct type that has methods (an Ada tagged type), declares `O` in `Main_Types` before `function Origin`'s spec; the object declaration freezes the tagged type, and GNAT rejects the later function as "this primitive operation is declared too late". A struct type without methods is unaffected. Loud (build failure), never a wrong answer.
+*Why not fixed yet:* the package-var declarations need to move after every primitive's spec (or the function out of the primitive set); found in the round-3 verification (2026-12-01) and pre-existing.
+*What "fixed" looks like:* conformance case `lang_struct_var_init` matches `go run` and leaves `KNOWN_FAILURES`.
+*Tracker:* `roadmap/09-language-completeness.md`, methods item, sub-item "Package var of a struct type with methods, initialised by a call".
+
 ### Defined types over sized and unsigned integer kinds are rejected
 *Where:* `compiler/internal/translate` (`transTypeDecl`). A Go defined type over `int8`…`int64`, `uint`…`uint64`, `uintptr` or `byte` (`type Celsius int16`, `type Big uint64`) has no Ada declaration: the emitter resolves named types against struct and interface declarations only. Before the review of the numeric-types work (2026-12-01) a constant initialiser (`var b Big = 1`) declared the variable as Go `int`, so `b -= 2` printed -1 instead of 18446744073709551615, silently. `gada build` now rejects the type declaration; defined types over `int` are still accepted.
 *Why not fixed yet:* lowering defined types needs an Ada type per Go type (with methods, and distinct from its underlying kind in type switches and `%T`), which is more than the numeric-types review fixes cover.

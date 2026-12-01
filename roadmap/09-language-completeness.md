@@ -434,6 +434,18 @@ a numbered phase.
       (dispatching) methods are callable yet" and "pointer type over
       *ir.NamedType not supported" diagnostics.
 
+  - [ ] **Package var of a struct type with methods, initialised by a call**
+        *Files:* `compiler/internal/emit`, case `lang_struct_var_init`
+        *Verify:* `make conformance CASE=lang_struct_var_init`
+        *Done when:* `var o = origin()` where `origin` returns a struct
+        type with methods builds and matches `go run`, and
+        `lang_struct_var_init` leaves KNOWN_FAILURES. Today the var is
+        declared in `Main_Types` before the function's spec, so the
+        object declaration freezes the tagged type and GNAT rejects
+        `function Origin return Point` ("this primitive operation is
+        declared too late"). Loud, pre-existing; found in the round-3
+        verification (2026-12-01, `docs/imperfections.md`).
+
 - [ ] **`fmt` routed through `Gada.Std.Fmt` for every supported type**
       *Files:* `compiler/internal/ir/stdlib.go` (add `"fmt"`), `compiler/internal/emit/emit.go`, `runtime/src/gada-std-fmt.*`, cases `std_fmt_println_types`, `std_fmt_sprintf`, `std_fmt_errorf`, `std_fmt_fprintf`
       *Verify:* `make conformance CASE=std_fmt_println_types,std_fmt_sprintf,std_fmt_errorf,std_fmt_fprintf`
@@ -483,6 +495,19 @@ a numbered phase.
       the round-3 review (2026-12-01): the nested-scope shape printed
       wrong answers silently, so it is rejected until then
       (`docs/imperfections.md`).
+
+  - [ ] **A main local that shadows a package-level function**
+        *Files:* `compiler/internal/emit`, case `lang_shadow_func`
+        *Verify:* `make conformance CASE=lang_shadow_func`
+        *Done when:* `first := 10` inside `main`, with `func first()`
+        at package level, builds and matches `go run` — both with a
+        call-initialised package var (`var p = first()`) and with an
+        earlier `x := first()` in main — and `lang_shadow_func` leaves
+        KNOWN_FAILURES. Today main's locals are declared in Main's
+        declarative part next to the package subprograms, so GNAT
+        rejects the second `First` ("conflicts with declaration").
+        Loud, pre-existing; found in the round-3 verification
+        (2026-12-01, `docs/imperfections.md`).
 
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`

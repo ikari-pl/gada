@@ -30,6 +30,8 @@ lang_defer_loop           lang:closures         build  defer inside a loop (one 
 lang_param_mut            lang:slices           build  len() of a non-identifier slice expression
 lang_ptr                  lang:names            build  param/local `p` and type `P` fold to one Ada identifier (rejected); then `&P{}` / `*P` parameter: pointer to a user struct type (methods item)
 lang_case_collision       lang:names            build  `X` and `x` in one scope chain fold to one Ada identifier; rejected until the emitter renames one side
+lang_shadow_func          lang:names            build  a main local shadowing a package function (`first := 10`) conflicts with it in Main's declarative part
+lang_struct_var_init      lang:methods          build  package var of a struct type with methods initialised by a call: the var freezes the tagged type before the function is declared
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 lang_defined_int          lang:numeric          build  defined types over sized/unsigned integer kinds (`type Big uint64`) are rejected until lowered

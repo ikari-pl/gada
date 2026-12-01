@@ -428,3 +428,23 @@ func TestGoroutinePanicHandlerInstalled(t *testing.T) {
 		t.Errorf("panic-free program must not install a handler:\n%s", out)
 	}
 }
+
+// `return v` in a panic frame with a single named result stores v in
+// the result before returning, so the frame's handler returns it when a
+// deferred call panics afterwards and is recovered (regression: the
+// handler returned the named result's zero value; conformance
+// lang_panic_after_return).
+func TestPanicFrameNamedResultStored(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func rescue() { recover() }
+func named() (n int) { defer rescue(); return 42 }
+func main() { fmt.Println(named()) }`)
+	wantInOrder(t, out,
+		"function Named return Gada.Core.Ints.Int is",
+		"N := 42;",
+		"return N;",
+		"Panic_Of_Any.Settle (E, Gada_Panic_Base, Gada_Defer_Panicked);",
+		"return N;")
+}

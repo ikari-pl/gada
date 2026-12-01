@@ -4921,7 +4921,17 @@ func (e *emitter) emitReturn(r *ir.Return) {
 		e.fail(fmt.Errorf("emit: return with %d operands in a single-result function", len(r.Results)))
 		return
 	}
-	if e.curPanicFrame && !hasNamedResults(e.curFn) {
+	if e.curPanicFrame && hasNamedResults(e.curFn) {
+		// `return v` with a named result stores v in it first (Go's
+		// rule): a deferred call that panics after the return and is
+		// recovered leaves the function returning that result, which
+		// the frame's handler reads.
+		name := e.curFn.Results[0].Name
+		e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: name}}, RHS: r.Results})
+		e.println("return " + e.emitExpr(&ir.Ident{Name: name}) + ";")
+		return
+	}
+	if e.curPanicFrame {
 		// A deferred call may panic after the return and be recovered:
 		// the function then returns this value (anyval.go).
 		v := e.emitExpr(r.Results[0])

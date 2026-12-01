@@ -159,6 +159,66 @@ a numbered phase.
       *and* unsigned) maps onto Ada (modular types vs. checked types vs.
       suppressed checks) — Go does not trap, Ada does; this must be an
       explicit, recorded decision, not an accident of emission.
+      *Decomposed (2026-12-01):* ADR-0012 is accepted; moving `int` off
+      Ada `Integer` touches every runtime boundary that takes an index
+      or a length, so the runtime types land first, then `int` alone,
+      then the other kinds on the same machinery.
+
+  - [ ] **`Gada.Core.Ints`: the ADR-0012 types and wrapping operators**
+        *Files:* `runtime/src/gada-core-ints.ads`, `runtime/src/gada-core-io.*` (`Print` per kind), `runtime/tests/ints_suite.*`
+        *Verify:* `make -C runtime test PKG=core.ints && make coverage-gate`
+        *Done when:* every type of ADR-0012 decision 1 exists; signed
+        `+ - * / rem`, unary `-`, `and or xor not`, `Shl`/`Shr` and the
+        truncating `To_<Kind>` conversions match `go run` vectors
+        (MinInt/-1, overflow wrap, shifts at and past the width,
+        `int8(300)`); `Print` renders every kind as Go's `Println` does.
+
+  - [ ] **Go `int` is the word-sized `Gada.Core.Ints.Int` and wraps**
+        *Files:* `compiler/internal/{ir,translate,emit}`, `runtime/src/gada-core-bits.*` (retired), case `lang_overflow`
+        *Verify:* `make conformance CASE=lang_overflow,lang_shift_width,lang_compound_int,lang_const_fold && make example HELLO=collections`
+        *Done when:* Go `int` emits as `Gada.Core.Ints.Int` (64 bits on
+        the 64-bit hosts), `+ - * % & | ^ &^ << >>` lower to operator
+        syntax / `Shl` / `Shr` per ADR-0012 decision 4, runtime APIs
+        that take `Integer` get a conversion at the call, and
+        `docs/imperfections.md` "GADA `int` is 32 bits" is resolved.
+
+  - [ ] **Sized and unsigned integer kinds, conversions, typed constants**
+        *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_sized_ints`, `lang_unsigned`, `lang_int_conversions`
+        *Verify:* `make conformance CASE=lang_sized_ints,lang_unsigned,lang_int_conversions`
+        *Done when:* `int8…int64`, `uint`, `uint16…uint64`, `uintptr`
+        declare, compute, compare, print, shift (by signed and unsigned
+        counts) and convert between each other (`T(x)` truncating, never
+        raising) as `go run` does; typed constants fold to their kind.
+
+  - [ ] **Rune and character literals**
+        *Files:* `compiler/internal/{translate,emit}`, `runtime/src/gada-core-utf8.*`, case `lang_rune_literals`
+        *Verify:* `make conformance CASE=lang_rune_literals`
+        *Done when:* `'x'`, `'\n'`, `'é'`, `'é'` are `rune`
+        (`Int32`) values that print, compare and do arithmetic as in Go,
+        and `string(r)` encodes UTF-8.
+
+  - [ ] **`byte`/`uint8` as `Uint8` outside `[]byte` storage**
+        *Files:* `compiler/internal/emit`
+        *Verify:* `make conformance CASE=lang_byte_arith`
+        *Done when:* a scalar `byte` is `Gada.Core.Ints.Uint8` (prints
+        as a number, shifts, converts), `[]byte` elements convert at
+        the index/assignment boundary, and `lang_compound_float_byte`
+        still passes.
+
+  - [ ] **`float32`, float printing and float↔integer conversion**
+        *Files:* `compiler/internal/{translate,emit}`, `runtime/src/gada-core-*`, `docs/adr/` (float-to-int decision ADR-0012 left open), case `lang_float32`
+        *Verify:* `make conformance CASE=lang_float32`
+        *Done when:* `float32` arithmetic rounds to single precision,
+        `fmt.Println` prints float32/float64 with Go's shortest
+        round-trip formatting, and `int(f)` / `float64(i)` follow the
+        recorded decision.
+
+  - [ ] **Stdlib cases unlocked by unsigned kinds**
+        *Files:* `compiler/internal/translate/stdlib.go`, `tests/conformance/KNOWN_FAILURES`
+        *Verify:* `make conformance CASE=std_crc32_var,std_crc32_IEEE,std_adler32_Checksum,std_strconv_ParseInt`
+        *Done when:* every `KNOWN_FAILURES` entry whose only blocker
+        was an unsupported integer kind passes or is re-tagged with its
+        next blocker.
 
 - [ ] **`range` over slices, arrays, strings, integers, channels**
       *Files:* `compiler/internal/emit/emit.go`, cases `lang_range_slice`, `lang_range_string`, `lang_range_int`, `lang_range_chan`

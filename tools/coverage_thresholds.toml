@@ -365,7 +365,7 @@ reason = "unreachable-by-construction / non-portable arms — see runtime/COVERA
 # gada-std-net.adb). Rationale: runtime/COVERAGE.md (gada-std-json).
 [[exclude]]
 file = "runtime/src/gada-std-json.adb"
-lines = [153, 220, 228, 264, 310, 412, 478, 641, 668, 692, 714]
+lines = [153, 220, 228, 264, 310, 412, 478, 641, 668, 694, 716]
 reason = "lcov block-terminator artifacts — see runtime/COVERAGE.md"
 
 # Phase 7 wave 3 (net/http). 122/181/229/323/446/558-559: `end X;`/block

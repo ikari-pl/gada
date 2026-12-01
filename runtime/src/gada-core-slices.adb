@@ -29,8 +29,9 @@ package body Gada.Core.Slices is
    use type System.Address;
 
    --  N'Image without Ada's leading blank.
-   function Image (N : Natural) return String is
-     (N'Image (N'Image'First + 1 .. N'Image'Last));
+   function Image (N : Integer) return String is
+     (if N < 0 then N'Image
+      else N'Image (N'Image'First + 1 .. N'Image'Last));
 
    --  Element size in storage units (= bytes on every supported
    --  target). Object_Size is the in-storage size including any
@@ -126,17 +127,20 @@ package body Gada.Core.Slices is
    --  against the length, not the capacity the overlay spans (an
    --  element between the two is not part of the slice), and the
    --  message is Go's 0-based "index out of range [i] with length n".
-   procedure Check_Index (Index : Positive; Length : Natural);
-   procedure Check_Index (Index : Positive; Length : Natural) is
+   procedure Check_Index (Index : Integer; Length : Natural);
+   procedure Check_Index (Index : Integer; Length : Natural) is
    begin
-      if Index > Length then
+      if Index < 1 then
+         raise Constraint_Error
+           with "index out of range [" & Image (Index - 1) & "]";
+      elsif Index > Length then
          raise Constraint_Error
            with "index out of range [" & Image (Index - 1)
                 & "] with length " & Image (Length);
       end if;
    end Check_Index;
 
-   function Element (S : Slice; Index : Positive) return Element_Type
+   function Element (S : Slice; Index : Integer) return Element_Type
    is
       A : Element_Array (1 .. S.Capacity)
         with Address => S.Buf, Import => True;
@@ -146,7 +150,7 @@ package body Gada.Core.Slices is
    end Element;
 
    procedure Set_Element
-     (S : Slice; Index : Positive; Value : Element_Type)
+     (S : Slice; Index : Integer; Value : Element_Type)
    is
       A : Element_Array (1 .. S.Capacity)
         with Address => S.Buf, Import => True;
@@ -189,18 +193,40 @@ package body Gada.Core.Slices is
    --  Slicing — view, no copy.
    ---------------------------------------------------------------
 
+   --  Go's bounds checks for s[Low - 1 : High - 1], in Go's order.
+   procedure Check_Bounds (Low, High : Integer; Capacity : Natural);
+   procedure Check_Bounds (Low, High : Integer; Capacity : Natural) is
+      Lo : constant Integer := Low - 1;
+      Hi : constant Integer := High - 1;
+   begin
+      if Hi < 0 then
+         raise Constraint_Error
+           with "slice bounds out of range [:" & Image (Hi) & "]";
+      elsif Hi > Capacity then
+         raise Constraint_Error
+           with "slice bounds out of range [:" & Image (Hi)
+                & "] with capacity " & Image (Capacity);
+      elsif Lo < 0 then
+         raise Constraint_Error
+           with "slice bounds out of range [" & Image (Lo) & ":]";
+      elsif Lo > Hi then
+         raise Constraint_Error
+           with "slice bounds out of range [" & Image (Lo) & ":"
+                & Image (Hi) & "]";
+      end if;
+   end Check_Bounds;
+
    function Slice_Of
-     (S : Slice; Low, High : Positive) return Slice
+     (S : Slice; Low, High : Integer) return Slice
    is
-      Offset : constant Storage_Count :=
-        Storage_Count (Low - 1) * Element_Bytes;
       Result : Slice;
    begin
+      Check_Bounds (Low, High, S.Capacity);
       if S.Buf = System.Null_Address then
          --  Slicing the empty slice yields the empty slice.
          return Empty;
       end if;
-      Result.Buf      := S.Buf + Offset;
+      Result.Buf      := S.Buf + Storage_Count (Low - 1) * Element_Bytes;
       Result.Length   := High - Low;
       Result.Capacity := S.Capacity - (Low - 1);
       return Result;

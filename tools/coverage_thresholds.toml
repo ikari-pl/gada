@@ -498,10 +498,18 @@ reason = "end Encode_To_String terminator — see runtime/COVERAGE.md"
 # runtime/COVERAGE.md (gada-core-panic / gada-std-errors, Phase 9).
 [[exclude]]
 file = "runtime/src/gada-core-panic.adb"
-lines = [137, 189]
-reason = "end Finalize_State / end Push terminators — see runtime/COVERAGE.md"
+lines = [137, 189, 313]
+reason = "end Finalize_State / end Push terminators; Deferred_Raise header (Linux gcov) — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-errors.adb"
 lines = [32]
 reason = "end Image terminator — see runtime/COVERAGE.md"
+
+# Linux gcov (GNAT 14) header line of the Go_Name expression function,
+# which is called by every failed-assertion test. Rationale:
+# runtime/COVERAGE.md (gada-core-panic / gada-std-errors, Phase 9).
+[[exclude]]
+file = "runtime/src/gada-std-any_values.adb"
+lines = [12]
+reason = "Go_Name expression-function header (Linux gcov) — see runtime/COVERAGE.md"

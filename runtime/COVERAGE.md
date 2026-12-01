@@ -773,6 +773,15 @@ and the expression-function form is rejected by lcov ("function ... is
 hit but no contained lines are hit", aab218f). Same fixed toolchain
 property as `gada-async-race.adb:80`.
 
+Linux CI only (GNAT 14 gcov; macOS GNAT 15 counts both lines):
+panic.adb 313 (`procedure Deferred_Raise` header) and any_values.adb 12
+(`function Go_Name` expression-function header) read 0 although both
+subprograms run in the suite — Deferred_Raise by `panic_suite`'s
+deferred-raise tests and the re-panic conformance cases, Go_Name by
+every failed type assertion on an `any` (`any_values_suite`). Same
+subprogram-header artifact class as the gada-std-json.adb and
+gada-std-net.adb header exclusions.
+
 The sibling miss found with them, `gada-core-ints.ads` Shift_Count for
 `Int`, was a real fix, not an exclusion: the overload converted to
 Int64, which is free for the word-sized Int on 64-bit targets, so the

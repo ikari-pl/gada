@@ -510,8 +510,12 @@ package body Channels_Unbounded_Suite is
       Assert (OK and then V = 99,
               "main-task poll-receive expected (99, True), got ("
               & V'Image & "," & OK'Image & ")");
-      Assert (Recv_Done, "sender goroutine did not complete");
+      --  The sender sets Recv_Done only after its Send returns, which
+      --  can be after this Receive has already taken the value: read
+      --  it once Shutdown has joined the goroutine, not before (the
+      --  early read failed about once in 240 loaded full-suite runs).
       Gada.Async.Scheduler.Shutdown;
+      Assert (Recv_Done, "sender goroutine did not complete");
    end Test_Main_Task_Receive_Polls_Until_Send;
 
    procedure Test_Main_Task_Receive_Poll_Closed_Gives_False

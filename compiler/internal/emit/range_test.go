@@ -98,8 +98,8 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"Gada_Count_1 : constant Gada.Core.Ints.Int := 3;",
-		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
-		"I : Gada.Core.Ints.Int := Gada_Index_1;",
+		"for Gada_Index_1 in 1 .. Gada_Count_1 loop",
+		"I : Gada.Core.Ints.Int := Gada_Index_1 - 1;",
 		"Gada_Chan_2 : constant Channels_Of_Int.Channel := C;",
 		"Gada_Value_2 : Gada.Core.Ints.Int;",
 		"Gada_OK_2 : Boolean;",
@@ -128,7 +128,7 @@ func main() {
 	fmt.Println(k, w)
 }`)
 	wantInOrder(t, out,
-		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop", "K := Gada_Index_1;",
+		"for Gada_Index_1 in 1 .. Gada_Count_1 loop", "K := Gada_Index_1 - 1;",
 		"K := Gada.Core.Ints.Int (Gada_Index_2);", "W := Gada.Std.Strings.String_Vectors.Element (Gada_Range_2, Gada_Index_2 + 1);")
 	// A non-unbounded String target (a parameter) gets To_String.
 	pkg := wrapPkg(&ir.Function{
@@ -187,7 +187,7 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Gada_Loop_1 : for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
+		"Gada_Loop_1 : for Gada_Index_1 in 1 .. Gada_Count_1 loop",
 		"goto Gada_Continue_1;", "exit Gada_Loop_1;", "<<Gada_Continue_1>>", "end loop Gada_Loop_1;",
 		"Gada_Loop_2 : loop", "exit Gada_Loop_2;", "end loop Gada_Loop_2;",
 		"for I in Gada.Core.Ints.Int range 0 .. 3 - 1 loop", "goto Gada_Continue_3;", "<<Gada_Continue_3>>", "end loop;",

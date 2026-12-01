@@ -466,10 +466,10 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 // and i runs 0 .. n-1 (no iterations when n <= 0).
 //
 //	declare
-//	   Count_N : constant Gada.Core.Ints.Int := <x>;
+//	   Count_N : constant <x's integer type> := <x>;
 //	begin
-//	   for Index_N in 0 .. Count_N - 1 loop
-//	      <iteration: i := Index_N>
+//	   for Index_N in 1 .. Count_N loop
+//	      <iteration: i := Index_N - 1>
 //	   end loop;
 //	end;
 func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
@@ -486,13 +486,21 @@ func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
 	defer e.closeLoop()
 	e.println("declare")
 	e.indent++
-	e.println(cnt + " : constant " + adaInt + " := " + x + ";")
+	cntType, err := e.typeName(s.XType)
+	if err != nil {
+		e.fail(err)
+		return
+	}
+	e.println(cnt + " : constant " + cntType + " := " + x + ";")
 	e.indent--
 	e.println("begin")
 	e.indent++
-	e.println(f.head() + "for " + idx + " in 0 .. " + cnt + " - 1 loop")
+	// 1 .. Count, not 0 .. Count - 1: with Go's wrapping operators
+	// `Count - 1` would wrap for an unsigned count of 0 (and for
+	// MinInt), turning an empty loop into a huge one.
+	e.println(f.head() + "for " + idx + " in 1 .. " + cnt + " loop")
 	e.indent++
-	e.emitIteration(s, []iterVar{{s.KeyName, &ir.IntType{}, adaInt, idx}})
+	e.emitIteration(s, []iterVar{{s.KeyName, s.XType, cntType, idx + " - 1"}})
 	e.emitContinueLabel(f)
 	e.indent--
 	e.println(f.end())

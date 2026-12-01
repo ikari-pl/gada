@@ -217,6 +217,11 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		switch t.Kind() {
 		case types.Int:
 			return &ir.IntType{}
+		case types.Int8, types.Int16, types.Int32, types.Int64,
+			types.Uint, types.Uint16, types.Uint32, types.Uint64,
+			types.Uintptr:
+			// t.Name() is the Go spelling ("int32" for rune too).
+			return &ir.IntType{Kind: types.Typ[t.Kind()].Name()}
 		case types.String:
 			return &ir.StringType{}
 		case types.Bool:

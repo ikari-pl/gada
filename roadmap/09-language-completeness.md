@@ -194,13 +194,20 @@ a numbered phase.
         `fmt.Println` gains `Print` per integer kind, and an untyped
         constant operand is qualified (`Gada.Core.Ints.Int'(5)`).
 
-  - [ ] **Sized and unsigned integer kinds, conversions, typed constants**
+  - [x] **Sized and unsigned integer kinds, conversions, typed constants**
         *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_sized_ints`, `lang_unsigned`, `lang_int_conversions`
         *Verify:* `make conformance CASE=lang_sized_ints,lang_unsigned,lang_int_conversions`
         *Done when:* `int8…int64`, `uint`, `uint16…uint64`, `uintptr`
         declare, compute, compare, print, shift (by signed and unsigned
         counts) and convert between each other (`T(x)` truncating, never
         raising) as `go run` does; typed constants fold to their kind.
+        *Done (2026-12-01):* `ir.IntType.Kind` names the kind,
+        `ir.Convert` carries `T(x)`; ADR-0012 "Implementation notes"
+        records the lowering. Typed constants of every kind fold, and a
+        folded define keeps its declared kind. Map keys stay `int`-only
+        (one `Gada.Core.Hash` function); `float64`→integer waits on the
+        float32 sub-item. `std_crc32_var`, `std_crc32_IEEE`,
+        `std_adler32_Checksum` and `std_crc64_Checksum` now pass.
 
   - [ ] **Rune and character literals**
         *Files:* `compiler/internal/{translate,emit}`, `runtime/src/gada-core-utf8.*`, case `lang_rune_literals`

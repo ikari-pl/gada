@@ -681,15 +681,19 @@ func TestTransStructTypeNilFields(t *testing.T) {
 func TestUnsupportedBuiltinTypes(t *testing.T) {
 	t.Parallel()
 	denied := []string{
-		"int8", "int16", "int32", "int64",
-		"uint", "uint16", "uint32", "uint64", "uintptr",
-		"rune", "float32", "complex64", "complex128",
+		"float32", "complex64", "complex128",
 		"any", "comparable",
 	}
 	// Phase 5 wave 1 promotes byte/uint8 (→ ByteType) and error
 	// (→ ErrorType) from the denylist to supported types.
+	// The numeric-types item promotes every sized integer kind
+	// (ADR-0012), rune included, to IntType.
 	supported := map[string]string{
 		"byte": "ByteType", "uint8": "ByteType", "error": "ErrorType",
+		"int8": "IntType", "int16": "IntType", "int32": "IntType",
+		"int64": "IntType", "uint": "IntType", "uint16": "IntType",
+		"uint32": "IntType", "uint64": "IntType", "uintptr": "IntType",
+		"rune": "IntType",
 	}
 	for name, want := range supported {
 		name, want := name, want

@@ -1582,3 +1582,48 @@ func TestCallParamTypesRoundTrip(t *testing.T) {
 		t.Fatal("bad param type accepted")
 	}
 }
+
+// TestConvertAndIntKindRoundTrip: a Convert and a sized IntType survive
+// JSON; plain int keeps the payload-free envelope; a Convert missing
+// its operand or target, or carrying a bad type, is rejected.
+func TestConvertAndIntKindRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &Convert{X: &Ident{Name: "x"}, To: &IntType{Kind: "int8"}, From: &IntType{}}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"intKind":"int8"`) || !strings.Contains(string(b), `"from":{"kind":"IntType"}`) {
+		t.Fatalf("marshal = %s", b)
+	}
+	out, err := unmarshalExpr(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.(*Convert)
+	if c.To.(*IntType).Kind != "int8" || c.From.(*IntType).Kind != "" || c.X.(*Ident).Name != "x" {
+		t.Fatalf("got %#v", c)
+	}
+	if c.NodeKind() != "Convert" {
+		t.Fatal(c.NodeKind())
+	}
+	noFrom, err := unmarshalExpr(json.RawMessage(`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"Float64Type"}}`))
+	if err != nil || noFrom.(*Convert).From != nil {
+		t.Fatalf("no from: %#v, %v", noFrom, err)
+	}
+	for _, bad := range []string{
+		`{"kind":"Convert","to":{"kind":"IntType"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"}}`,
+		`{"kind":"Convert","x":{"kind":"Nope"},"to":{"kind":"IntType"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"Nope"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"IntType"},"from":{"kind":"Nope"}}`,
+		`{"kind":"Convert","x":5}`,
+	} {
+		if _, err := unmarshalExpr(json.RawMessage(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, err := unmarshalType(json.RawMessage(`{"kind":"IntType","intKind":5}`)); err == nil {
+		t.Error("accepted a non-string intKind")
+	}
+}

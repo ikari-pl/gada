@@ -267,11 +267,17 @@ func (tr *translator) transFieldList(fl *ast.FieldList) ([]*ir.Param, error) {
 // float64) are handled by transType's explicit cases and are absent
 // here; every other predeclared type name is listed.
 var unsupportedBuiltinType = map[string]bool{
-	"int8": true, "int16": true, "int32": true, "int64": true,
-	"uint": true, "uint8": true, "uint16": true, "uint32": true,
-	"uint64": true, "uintptr": true, "rune": true,
 	"float32": true, "complex64": true, "complex128": true,
 	"any": true, "comparable": true,
+}
+
+// sizedIntKinds are the Go integer type names other than int and
+// byte/uint8, each its own Gada.Core.Ints type (ADR-0012); rune is
+// int32's alias.
+var sizedIntKinds = map[string]string{
+	"int8": "int8", "int16": "int16", "int32": "int32", "rune": "int32",
+	"int64": "int64", "uint": "uint", "uint16": "uint16",
+	"uint32": "uint32", "uint64": "uint64", "uintptr": "uintptr",
 }
 
 func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
@@ -291,6 +297,9 @@ func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
 		case "error":
 			return &ir.ErrorType{}, nil
 		default:
+			if k, ok := sizedIntKinds[t.Name]; ok {
+				return &ir.IntType{Kind: k}, nil
+			}
 			// A Go *predeclared* type GADA does not support (the wider
 			// numerics, complex, byte/rune, error, any) is rejected here —
 			// it is a builtin, not a user type. Any other identifier names
@@ -546,10 +555,13 @@ func (tr *translator) transDeclStmt(s *ast.DeclStmt) (ir.Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Types carries the declared type: `var u uint = 3` folds its
+		// RHS to a bare literal, which alone would read as int.
 		return &ir.Assign{
 			LHS:    []ir.Expr{&ir.Ident{Name: vs.Names[0].Name}},
 			Define: true,
 			RHS:    []ir.Expr{rhs},
+			Types:  tr.defineTypes([]ast.Expr{vs.Names[0]}),
 		}, nil
 	}
 	if len(vs.Names) != 1 {
@@ -614,8 +626,12 @@ func (tr *translator) rangeXType(x ast.Expr) ir.Type {
 	}
 	if b, ok := t.Underlying().(*types.Basic); ok {
 		switch {
-		case b.Kind() == types.UntypedInt, b.Kind() == types.Int:
+		case b.Kind() == types.UntypedInt:
 			return &ir.IntType{}
+		case b.Info()&types.IsInteger != 0:
+			// A defined type over an integer (`type Num int`) ranges
+			// as its underlying kind.
+			return tr.goOneToIR(b)
 		case b.Info()&types.IsString != 0:
 			return &ir.StringType{}
 		}
@@ -1443,6 +1459,11 @@ func (tr *translator) transExpr(e ast.Expr) (ir.Expr, error) {
 				return &ir.BuiltinCall{Name: "bytes", Args: args}, nil
 			}
 		}
+		if cv, ok, err := tr.tryNumericConvert(e); err != nil {
+			return nil, err
+		} else if ok {
+			return cv, nil
+		}
 		// Phase 3 channel-emit sub-item (b): `make (chan T, N)` and
 		// `make (chan T)` are intercepted *before* tryBuiltinCall
 		// because their first argument is a type expression, not an
@@ -1741,7 +1762,13 @@ func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
 	}
 	switch b.Kind() {
 	case types.Int, types.UntypedInt, types.Float64, types.UntypedFloat,
-		types.Bool, types.UntypedBool, types.String, types.UntypedString:
+		types.Bool, types.UntypedBool, types.String, types.UntypedString,
+		types.Int8, types.Int16, types.Int32, types.Int64,
+		types.Uint, types.Uint16, types.Uint32, types.Uint64,
+		types.Uintptr, types.UntypedRune:
+		// Typed constants of every Gada.Core.Ints kind fold too: the
+		// value is exact and in range for its kind (go/types checked),
+		// and the use site's type gives the literal its Ada type.
 		return constValueLit(tv.Value, tv.Type)
 	}
 	return nil
@@ -1842,4 +1869,33 @@ func (tr *translator) transSelector(sel *ast.SelectorExpr) (*ir.Selector, error)
 		return nil, err
 	}
 	return &ir.Selector{X: x, Sel: sel.Sel.Name}, nil
+}
+
+// tryNumericConvert lowers a Go conversion `T(x)` whose T is an
+// integer kind, byte or float64 to *ir.Convert (ADR-0012 decision 4).
+// A constant conversion never reaches here: foldConst has already
+// folded it to a literal. ok=false for anything else (a call, or a
+// conversion to a string, slice or named type).
+func (tr *translator) tryNumericConvert(c *ast.CallExpr) (*ir.Convert, bool, error) {
+	if tr.info == nil || len(c.Args) != 1 {
+		return nil, false, nil
+	}
+	tv, ok := tr.info.Types[c.Fun]
+	if !ok || !tv.IsType() {
+		return nil, false, nil
+	}
+	if _, basic := tv.Type.(*types.Basic); !basic {
+		return nil, false, nil
+	}
+	to := tr.goOneToIR(tv.Type)
+	switch to.(type) {
+	case *ir.IntType, *ir.ByteType, *ir.Float64Type:
+	default:
+		return nil, false, nil
+	}
+	x, err := tr.transExpr(c.Args[0])
+	if err != nil {
+		return nil, false, err
+	}
+	return &ir.Convert{X: x, To: to, From: tr.typeOf(c.Args[0])}, true, nil
 }

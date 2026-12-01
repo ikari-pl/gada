@@ -65,3 +65,89 @@ func TestEmitIntHelpers(t *testing.T) {
 		t.Error("Go int must not map to Ada Integer (ADR-0012)")
 	}
 }
+
+// TestEmitSizedIntKinds pins the sized and unsigned kinds: each is its
+// own Gada.Core.Ints type, a typed constant keeps its kind through a
+// define, a minimum-value literal is spelled so it never raises, and
+// an unsigned counting loop is guarded against `End - 1` wrapping.
+func TestEmitSizedIntKinds(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+type P struct{ A int16 }
+func main() {
+	var a int8 = -128
+	b := int64(-9223372036854775808)
+	var u uint = 7
+	xs := []uint32{1, 2}
+	var n uint16
+	for i := uint16(0); i < n; i++ {
+		fmt.Println(i)
+	}
+	for j := range u {
+		fmt.Println(j)
+	}
+	pv := P{A: 1}
+	fmt.Println(a, b, u, xs[0], pv.A, uint64(1)<<n)
+}`)
+	wantInOrder(t, out,
+		"A : Gada.Core.Ints.Int16;",
+		"package Slices_Of_Uint32 is new Gada.Core.Slices (Element_Type => Gada.Core.Ints.Uint32);",
+		"A : Gada.Core.Ints.Int8 := (-127 - 1);",
+		"B : Gada.Core.Ints.Int64 := (-9223372036854775807 - 1);",
+		"U : Gada.Core.Ints.Uint := 7;",
+		"if 0 < N then",
+		"for I in Gada.Core.Ints.Uint16 range 0 .. N - 1 loop",
+		"end if;",
+		"Gada_Count_1 : constant Gada.Core.Ints.Uint := U;",
+		"Gada.Core.Ints.Shl (Gada.Core.Ints.Uint64'(1), Natural (N))")
+}
+
+// TestEmitIntConversions pins ADR-0012's conversion table: unsigned
+// targets keep the low bits with 'Mod, signed targets read them back
+// with To_<Kind>, the same kind is the operand itself, and bytes go
+// through Character'Pos / Character'Val.
+func TestEmitIntConversions(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	x := 300
+	var y int64 = 5
+	bs := []byte("a")
+	fmt.Println(int8(x), uint32(x), int(x), int64(x+1), float64(y) > 1)
+	fmt.Println(int(bs[0]))
+	bs[0] = byte(x)
+}`)
+	wantInOrder(t, out,
+		"Gada.Core.Ints.To_Int8 (Gada.Core.Ints.Uint8'Mod (X))",
+		"Gada.Core.Ints.Uint32'Mod (X)",
+		"Print (X);",
+		"Gada.Core.Ints.To_Int64 (Gada.Core.Ints.Uint64'Mod ((X + 1)))",
+		"Long_Float (Y) > 1.0",
+		"Gada.Core.Ints.To_Int (Gada.Core.Ints.Uint'Mod (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1))))",
+		"Character'Val (Gada.Core.Ints.Uint8'Mod (X))")
+}
+
+// TestEmitConvertRejects: conversions the item does not lower fail
+// loudly instead of miscompiling.
+func TestEmitConvertRejects(t *testing.T) {
+	t.Parallel()
+	_, err := goToAda(t, `package main
+import "fmt"
+func main() {
+	f := 2.5
+	fmt.Println(int(f))
+}`)
+	if err == nil || !strings.Contains(err.Error(), "float64") {
+		t.Fatalf("float64 -> int: err = %v, want a float64 conversion error", err)
+	}
+	_, err = goToAda(t, `package main
+func main() {
+	m := map[int8]int{}
+	_ = m
+}`)
+	if err == nil || !strings.Contains(err.Error(), "int8") {
+		t.Fatalf("map[int8]: err = %v, want an int8 key error", err)
+	}
+}

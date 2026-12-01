@@ -667,6 +667,20 @@ func (*BuiltinCall) irExpr()          {}
 func (*BuiltinCall) irStmt()          {}
 func (*BuiltinCall) NodeKind() string { return "BuiltinCall" }
 
+// Convert is a Go conversion `T(x)` between numeric types: To is T,
+// From the operand's type (both from *types.Info). Integer conversions
+// truncate or sign-extend and never panic (ADR-0012 decision 4).
+type Convert struct {
+	X    Expr
+	To   Type
+	From Type
+}
+
+func (*Convert) irExpr() {}
+
+// NodeKind returns the JSON envelope tag for Convert.
+func (*Convert) NodeKind() string { return "Convert" }
+
 // Type is the sealed interface for type references. Phase 1 covers
 // the four Go basic types the corpus uses; named, struct, slice,
 // map, channel, and function types arrive in later phases.
@@ -675,8 +689,13 @@ type Type interface {
 	NodeKind() string
 }
 
-// IntType is Go `int` (translates to Ada `Integer`).
-type IntType struct{}
+// IntType is a Go integer type other than byte/uint8: Kind is "" for
+// `int` and otherwise the Go type name ("int8", "int16", "int32" — also
+// `rune` —, "int64", "uint", "uint16", "uint32", "uint64", "uintptr").
+// Each maps to its own Gada.Core.Ints type (ADR-0012).
+type IntType struct {
+	Kind string
+}
 
 func (*IntType) irType()          {}
 func (*IntType) NodeKind() string { return "IntType" }
@@ -1050,6 +1069,12 @@ func unmarshalExpr(raw json.RawMessage) (Expr, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "Convert":
+		var n Convert
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	case "MapLit":
 		var n MapLit
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -1084,7 +1109,13 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 	}
 	switch env.Kind {
 	case "IntType":
-		return &IntType{}, nil
+		var n struct {
+			Kind string `json:"intKind"`
+		}
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &IntType{Kind: n.Kind}, nil
 	case "StringType":
 		return &StringType{}, nil
 	case "BoolType":
@@ -1731,8 +1762,15 @@ func (e *Selector) UnmarshalJSON(b []byte) error {
 // `{"kind":"<TypeName>"}`. They have no UnmarshalJSON: the dispatcher
 // in unmarshalType constructs them directly.
 
-func (*IntType) MarshalJSON() ([]byte, error) {
-	return []byte(`{"kind":"IntType"}`), nil
+// MarshalJSON emits IntType; plain `int` keeps the payload-free form.
+func (t *IntType) MarshalJSON() ([]byte, error) {
+	if t.Kind == "" {
+		return []byte(`{"kind":"IntType"}`), nil
+	}
+	return json.Marshal(struct {
+		Kind    string `json:"kind"`
+		IntKind string `json:"intKind"`
+	}{"IntType", t.Kind})
 }
 
 func (*StringType) MarshalJSON() ([]byte, error) {
@@ -2768,5 +2806,48 @@ func (s *SelectStmt) UnmarshalJSON(b []byte) error {
 		cases = append(cases, sc)
 	}
 	s.Cases = cases
+	return nil
+}
+
+// MarshalJSON emits a Convert with its operand and both types.
+func (e *Convert) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		X    Expr   `json:"x"`
+		To   Type   `json:"to"`
+		From Type   `json:"from"`
+	}{"Convert", e.X, e.To, e.From})
+}
+
+// UnmarshalJSON decodes a Convert; x and to are required.
+func (e *Convert) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		X    json.RawMessage `json:"x"`
+		To   json.RawMessage `json:"to"`
+		From json.RawMessage `json:"from"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if len(aux.X) == 0 || string(aux.X) == "null" ||
+		len(aux.To) == 0 || string(aux.To) == "null" {
+		return fmt.Errorf("ir: Convert missing x or to")
+	}
+	x, err := unmarshalExpr(aux.X)
+	if err != nil {
+		return err
+	}
+	to, err := unmarshalType(aux.To)
+	if err != nil {
+		return err
+	}
+	e.X, e.To = x, to
+	if len(aux.From) > 0 && string(aux.From) != "null" {
+		from, err := unmarshalType(aux.From)
+		if err != nil {
+			return err
+		}
+		e.From = from
+	}
 	return nil
 }

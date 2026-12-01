@@ -959,3 +959,84 @@ func f(s string, n int) {
 		t.Errorf("no signature: got %#v, want nil", got)
 	}
 }
+
+// TestNumericConvert: `T(x)` to an integer kind, byte or float64 is an
+// *ir.Convert carrying both Go types; a constant conversion folds to a
+// literal; other conversions and calls are left alone.
+func TestNumericConvert(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+type Name string
+
+func g(int) int { return 0 }
+
+func f(x int, s string) {
+	_ = int8(x)
+	_ = uint64(x)
+	_ = byte(x)
+	_ = float64(x)
+	_ = int32(7)
+	_ = Name(s)
+	_ = g(x)
+	var r rune = 'a'
+	_ = r
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []*ast.CallExpr
+	ast.Inspect(af, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			calls = append(calls, c)
+		}
+		return true
+	})
+	want := []string{"int8", "uint64", "ByteType", "Float64Type"}
+	for i, w := range want {
+		cv, ok, err := tr.tryNumericConvert(calls[i])
+		if !ok || err != nil {
+			t.Fatalf("call %d: ok=%v err=%v", i, ok, err)
+		}
+		got := cv.To.NodeKind()
+		if it, isInt := cv.To.(*ir.IntType); isInt {
+			got = it.Kind
+		}
+		if got != w || cv.From.NodeKind() != "IntType" {
+			t.Errorf("call %d: To %s From %s, want %s from int", i, got, cv.From.NodeKind(), w)
+		}
+	}
+	if lit, err := tr.transExpr(calls[4]); err != nil || lit.(*ir.Lit).Value != "7" {
+		t.Errorf("int32(7): %#v, %v", lit, err)
+	}
+	for _, c := range calls[5:] {
+		if _, ok, _ := tr.tryNumericConvert(c); ok {
+			t.Errorf("%T lowered as a numeric conversion", c.Fun)
+		}
+	}
+	if _, ok, _ := (&translator{}).tryNumericConvert(calls[0]); ok {
+		t.Error("converted without types.Info")
+	}
+	if got := tr.goOneToIR(types.Typ[types.Uintptr]); got.(*ir.IntType).Kind != "uintptr" {
+		t.Errorf("uintptr -> %#v", got)
+	}
+	if got := tr.goOneToIR(types.Universe.Lookup("rune").Type()); got.(*ir.IntType).Kind != "int32" {
+		t.Errorf("rune -> %#v", got)
+	}
+}

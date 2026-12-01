@@ -277,3 +277,41 @@ big-endian targets were not built; float-to-integer conversion
 (Go truncates and leaves out-of-range results implementation-defined;
 Ada rounds and range-checks) is not settled here and needs its own
 helper and decision when `float32` lands in the same roadmap item.
+
+## Implementation notes (2026-12-01)
+
+Recorded as the Phase 9 numeric-types sub-items landed; they refine
+how the decision is realised, they do not change it.
+
+- `Gada.Core.Ints` is not `Pure`: a child of a non-Pure parent cannot
+  be, and `Gada.Core` has `Elaborate_Body` (the same limit
+  `Gada.Core.Hash` documents). The unit has no body and no
+  elaboration code, so the Ravenscar/light-runtime property holds.
+- `Int` derives from a visible word-sized base `Word_Int`, so the
+  overriding `/` and `rem` reach the predefined operators through a
+  conversion exactly as the fixed-width kinds do through
+  `Interfaces.Integer_N`.
+- The truncating conversion to a signed kind is emitted as
+  `To_<Kind> (U<Kind>'Mod (X))` and to an unsigned kind as
+  `<Kind>'Mod (X)`: `'Mod` accepts any integer operand, so one
+  `To_<Kind>` per signed kind replaces a function per (source,
+  target) pair. Every conversion takes this form; the
+  value-preserving plain conversion of decision 4 is an optimisation
+  not yet applied.
+- A literal equal to a signed kind's minimum is spelled
+  `(-(N-1) - 1)`: the overridden unary minus is not static, so `-N`
+  would range-check `N` in the kind and raise.
+- Runtime boundaries (decision 6): stdlib calls carry each argument's
+  Go parameter type (`ir.Call.ParamTypes`); a Go `int` argument is
+  converted to `Integer`, an `int` out-result is received in an
+  `Integer` temporary, and a single integer result of any kind is
+  value-converted to its `Gada.Core.Ints` type.
+- `byte`/`uint8` stays Ada `Character` for now (it is `[]byte`'s
+  storage element); its arithmetic runs in `Uint8` and converts at
+  each end. Moving the scalar to `Uint8` is its own roadmap sub-item.
+- A shift count is passed as `Natural (N)`; an unsigned count above
+  `Natural'Last` raises where Go yields 0 or the sign fill.
+- Counting loops avoid `End - 1`: `for i := range n` iterates
+  `1 .. n` and an unsigned `for i := a; i < n; i++` is guarded by
+  `a < n`, since the wrapping `-` would turn an empty loop into a
+  near-endless one.

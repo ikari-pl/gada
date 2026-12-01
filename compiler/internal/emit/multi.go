@@ -697,6 +697,8 @@ func collectForwards(x ir.Expr, out *[]*ir.Call) {
 		collectForwards(x.Y, out)
 	case *ir.UnaryOp:
 		collectForwards(x.X, out)
+	case *ir.Convert:
+		collectForwards(x.X, out)
 	case *ir.Selector:
 		collectForwards(x.X, out)
 	case *ir.IndexExpr:

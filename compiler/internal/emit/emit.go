@@ -532,6 +532,8 @@ func exprAny(x ir.Expr, pred func(ir.Expr) bool) bool {
 		return sub(x.X, x.Y)
 	case *ir.UnaryOp:
 		return sub(x.X)
+	case *ir.Convert:
+		return sub(x.X)
 	case *ir.Selector:
 		return sub(x.X)
 	case *ir.IndexExpr:
@@ -965,6 +967,8 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		e.walkExpr(x.Y)
 	case *ir.UnaryOp:
 		e.walkExpr(x.X)
+	case *ir.Convert:
+		e.walkExpr(x.X)
 	case *ir.Selector:
 		// A `time.<Unit>` constant or Duration-typed reference means
 		// emitted code will need Duration's predefined operators.
@@ -1247,8 +1251,11 @@ func mapPairAdaParts(m *ir.MapType) (string, string, string, string) {
 // in Gada.Core.Hash. String keys await Phase 4's SipHash-1-3 plus
 // Unbounded_String wrapping.
 func mapKeyBaseName(t ir.Type) (string, error) {
-	switch t.(type) {
+	switch t := t.(type) {
 	case *ir.IntType:
+		if t.Kind != "" {
+			return "", fmt.Errorf("emit: map keys of type %s are not supported yet (Gada.Core.Hash has a hash for int only)", t.Kind)
+		}
 		return "Int", nil
 	case *ir.BoolType:
 		return "Boolean", nil
@@ -1265,9 +1272,9 @@ func mapKeyBaseName(t ir.Type) (string, error) {
 // which String is not. Once Unbounded_String wrapping lands the
 // restriction lifts to "any definite Ada type".
 func mapValueBaseName(t ir.Type) (string, error) {
-	switch t.(type) {
+	switch t := t.(type) {
 	case *ir.IntType:
-		return "Int", nil
+		return intsName(t), nil
 	case *ir.BoolType:
 		return "Boolean", nil
 	case *ir.Float64Type:
@@ -1320,9 +1327,9 @@ func mapPkgFor(m *ir.MapType) (string, error) {
 // illegal as an identifier) leak into emitted source. Map / struct
 // / named-type elements lift in their own phase items.
 func elemBaseName(t ir.Type) (string, error) {
-	switch t.(type) {
+	switch t := t.(type) {
 	case *ir.IntType:
-		return "Int", nil
+		return intsName(t), nil
 	case *ir.StringType:
 		return "String", nil
 	case *ir.BoolType:
@@ -1563,10 +1570,10 @@ func (e *emitter) isPortCall(c *ir.Call) bool {
 	return ok
 }
 
-// isGoInt reports whether t is Go `int`.
+// isGoInt reports whether t is Go `int` (not a sized kind).
 func isGoInt(t ir.Type) bool {
-	_, ok := t.(*ir.IntType)
-	return ok
+	it, ok := t.(*ir.IntType)
+	return ok && it.Kind == ""
 }
 
 // emitOutCall prints the out-parameter procedure call itself.
@@ -1655,9 +1662,13 @@ func (e *emitter) emitCallExpr(c *ir.Call) string {
 	if len(args) > 0 {
 		call = fun + " (" + strings.Join(args, ", ") + ")"
 	}
-	if len(c.ResultTypes) == 1 && isGoInt(c.ResultTypes[0]) && e.isPortCall(c) {
-		// A port's Integer result becomes Go int (ADR-0012).
-		call = adaInt + " (" + call + ")"
+	if len(c.ResultTypes) == 1 && e.isPortCall(c) {
+		if it, ok := c.ResultTypes[0].(*ir.IntType); ok {
+			// A port returns Integer for Go int and Interfaces'
+			// types for the sized kinds; a value conversion makes it
+			// the Gada.Core.Ints type (ADR-0012 decision 6).
+			call = intsUnit + "." + intsName(it) + " (" + call + ")"
+		}
 	}
 	return call
 }
@@ -2569,7 +2580,9 @@ func (e *emitter) recordDefine(a *ir.Assign) {
 			}
 		}
 	}
-	if t, ok := inferRHSType(a.RHS[0]); ok {
+	if t := litIntKind(a); t != nil {
+		e.localTypes[id.Name] = t
+	} else if t, ok := inferRHSType(a.RHS[0]); ok {
 		e.localTypes[id.Name] = t
 		e.noteErrorType(t)
 	} else if elem, ok := e.indexElemType(a.RHS[0]); ok {
@@ -2606,9 +2619,29 @@ func declaredType(a *ir.Assign) ir.Type {
 	return nil
 }
 
+// litIntKind is the declared integer kind of a single-name define
+// whose RHS is an integer literal (`x := int64(5)`, `var u uint = 3`):
+// the translator folds typed constants to bare literals, so the
+// literal alone would read as Go int. nil otherwise.
+func litIntKind(a *ir.Assign) ir.Type {
+	if len(a.RHS) != 1 {
+		return nil
+	}
+	if l, ok := a.RHS[0].(*ir.Lit); !ok || l.Kind != ir.LitInt {
+		return nil
+	}
+	if it, ok := declaredType(a).(*ir.IntType); ok {
+		return it
+	}
+	return nil
+}
+
 // defineType is the IR type of a single-name define's target: what
 // the RHS shape implies, else the *types.Info type.
 func (e *emitter) defineType(a *ir.Assign) ir.Type {
+	if t := litIntKind(a); t != nil {
+		return t
+	}
 	if t := e.rhsIRType(a.RHS[0]); t != nil {
 		return t
 	}
@@ -2840,6 +2873,8 @@ func (e *emitter) refsDeferred(x ir.Expr) bool {
 	case *ir.BinOp:
 		return e.refsDeferred(x.X) || e.refsDeferred(x.Y)
 	case *ir.UnaryOp:
+		return e.refsDeferred(x.X)
+	case *ir.Convert:
 		return e.refsDeferred(x.X)
 	case *ir.Selector:
 		return e.refsDeferred(x.X)
@@ -3211,6 +3246,8 @@ func bodyUsesPanicOrRecover(body []ir.Stmt) bool {
 			walkExpr(x.Y)
 		case *ir.UnaryOp:
 			walkExpr(x.X)
+		case *ir.Convert:
+			walkExpr(x.X)
 		case *ir.IndexExpr:
 			walkExpr(x.X)
 			walkExpr(x.Index)
@@ -3531,6 +3568,8 @@ func (e *emitter) rhsIRType(x ir.Expr) ir.Type {
 		}
 	case *ir.SliceLit:
 		return &ir.SliceType{Elem: x.Elem}
+	case *ir.Convert:
+		return x.To
 	case *ir.BuiltinCall:
 		switch x.Name {
 		case "string":
@@ -3763,6 +3802,9 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 		return
 	}
 	typ, err := e.inferDeclType(a.RHS[0])
+	if t := litIntKind(a); t != nil {
+		typ, err = e.typeName(t)
+	}
 	if err != nil {
 		// The RHS shape does not name a type; use *types.Info's.
 		t := declaredType(a)
@@ -4278,6 +4320,8 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 	case *ir.TypeAssert:
 		// `v := x.(T)` binds v to the asserted type T.
 		return e.typeName(x.Type)
+	case *ir.Convert:
+		return e.typeName(x.To)
 	case *ir.ZeroVal:
 		return e.typeName(x.Type)
 	case *ir.Call:
@@ -4699,18 +4743,35 @@ func (e *emitter) emitFor(f *ir.For) {
 			e.println("end;")
 			return
 		}
+		loopT := &ir.IntType{}
+		if it, ok := e.defineType(f.Init.(*ir.Assign)).(*ir.IntType); ok {
+			loopT = it
+		}
+		tName := intsUnit + "." + intsName(loopT)
+		lo, hi := e.emitExpr(start), e.emitBinOperand(end)
+		// `End - 1` wraps for an unsigned End of 0 (Go: no
+		// iterations), so an unsigned loop runs only when Start < End.
+		_, signed := unsignedOf[intsName(loopT)]
+		positiveLit := isDecimalLit(hi) && hi != "0"
+		guard := !signed && !positiveLit
+		if guard {
+			e.println("if " + lo + " < " + hi + " then")
+			e.indent++
+		}
 		lf := e.openLoop(f.Body)
 		defer e.closeLoop()
 		header := lf.head() + "for " + adaIdent(v) +
-			" in " + adaInt + " range " + e.emitExpr(start) +
-			" .. " + e.emitBinOperand(end) +
-			" - 1 loop"
+			" in " + tName + " range " + lo + " .. " + hi + " - 1 loop"
 		e.println(header)
 		e.indent++
 		e.emitStmtListOrNull(f.Body)
 		e.emitContinueLabel(lf)
 		e.indent--
 		e.println(lf.end())
+		if guard {
+			e.indent--
+			e.println("end if;")
+		}
 		return
 	}
 	e.fail(fmt.Errorf("emit: only trivial integer for-loops and bare for {} are supported in Phase 1"))
@@ -5068,6 +5129,8 @@ func (e *emitter) emitExpr(x ir.Expr) string {
 		return e.emitBinOp(x)
 	case *ir.UnaryOp:
 		return e.emitUnaryOp(x)
+	case *ir.Convert:
+		return e.emitConvert(x)
 	case *ir.Selector:
 		return e.emitSelector(x)
 	case *ir.SliceLit:
@@ -6066,6 +6129,9 @@ func (e *emitter) emitLit(l *ir.Lit) string {
 			e.fail(fmt.Errorf("emit: bad integer literal %s", l.Value))
 			return l.Value
 		}
+		if m, ok := minIntLits[v.String()]; ok {
+			return m
+		}
 		return parenNegative(v.String())
 	case ir.LitFloat:
 		// An inlined negative constant (`const Neg = -4`) would read
@@ -6143,8 +6209,8 @@ func (e *emitter) typedOperand(x ir.Expr, t ir.Type) string {
 		if t == nil {
 			t = &ir.IntType{}
 		}
-		if _, isInt := t.(*ir.IntType); isInt {
-			return adaInt + "'(" + s + ")"
+		if it, isInt := t.(*ir.IntType); isInt {
+			return intsUnit + "." + intsName(it) + "'(" + s + ")"
 		}
 	}
 	return s
@@ -6193,10 +6259,36 @@ func rtIndex(x string) string {
 // adaOfBase maps an instantiation base name (the identifier part of
 // Slices_Of_<base>) to the Ada type it stands for.
 func adaOfBase(base string) string {
-	if base == "Int" {
-		return adaInt
+	for _, n := range intsNames {
+		if base == n {
+			return intsUnit + "." + base
+		}
 	}
 	return base
+}
+
+// intsNames maps a Go integer kind (ir.IntType.Kind) to its type in
+// Gada.Core.Ints (ADR-0012 decision 1). byte/uint8 is ir.ByteType.
+var intsNames = map[string]string{
+	"": "Int", "int8": "Int8", "int16": "Int16", "int32": "Int32",
+	"int64": "Int64", "uint": "Uint", "uint16": "Uint16",
+	"uint32": "Uint32", "uint64": "Uint64", "uintptr": "Uintptr",
+}
+
+// intsName is t's simple name in Gada.Core.Ints.
+func intsName(t *ir.IntType) string {
+	if n, ok := intsNames[t.Kind]; ok {
+		return n
+	}
+	return "Int"
+}
+
+// unsignedOf names the same-width modular type of a Gada.Core.Ints
+// type: the type a value's bits are computed in, and the domain of
+// the signed kind's To_<Kind> reading.
+var unsignedOf = map[string]string{
+	"Int": "Uint", "Int8": "Uint8", "Int16": "Uint16", "Int32": "Uint32",
+	"Int64": "Uint64",
 }
 
 // emitByteBinOp lowers arithmetic on Go `byte` values, which are Ada
@@ -6469,7 +6561,7 @@ func isAdaReserved(s string) bool {
 func (e *emitter) typeName(t ir.Type) (string, error) {
 	switch t := t.(type) {
 	case *ir.IntType:
-		return adaInt, nil
+		return intsUnit + "." + intsName(t), nil
 	case *ir.StringType:
 		return "String", nil
 	case *ir.BoolType:

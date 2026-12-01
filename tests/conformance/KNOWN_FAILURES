@@ -33,12 +33,11 @@ lang_case_collision       lang:names            build  `X` and `x` in one scope 
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 std_bufio_NewReader       lang:numeric          build  rune literal 'x' (CHAR) unsupported
-std_crc32_var             lang:numeric          build  uint32 type unsupported
 std_idiom_strconv_basic   lang:numeric          build  rune literal 'x' (CHAR) unsupported
 std_time_Duration         lang:methods          build  method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          build  direct (non-interface) method call resp.Body.Close
 std_idiom_sync_basic      lang:methods          build  direct (non-interface) method call wg.Done
-std_strconv_ParseInt      lang:numeric          build  int64 result type unsupported
+std_strconv_ParseInt      std:strconv           build  strconv.ParseInt missing from Gada.Std.Strconv
 std_idiom_json_struct     lang:composites       build  `string` struct field unsupported
 std_idiom_xml_marshal     lang:composites       build  `string` struct field unsupported
 std_json_Marshal_map      lang:composites       build  map[string]V keys unsupported
@@ -50,6 +49,7 @@ std_idiom_binary_order    lang:methods          build  direct (non-interface) me
 std_csv_ReadAll           lang:methods          build  `*csv.Reader` pointer to a stdlib type
 std_idiom_csv_reader      lang:methods          build  `*csv.Reader` pointer to a stdlib type
 std_idiom_bufio_scanner   lang:methods          build  `*bufio.Scanner` pointer to a stdlib type
+std_idiom_hash_crc_fnv    lang:methods          build  stdlib-typed value `hash.Hash32` not usable
 std_fnv_New32a            lang:methods          build  stdlib-typed value `hash.Hash32` not usable
 std_idiom_sha256_stream   lang:methods          build  stdlib-typed value `hash.Hash` not usable
 std_idiom_bytes_buffer    lang:methods          build  stdlib-typed value `bytes.Buffer` not usable
@@ -61,11 +61,7 @@ std_runtime_GOOS          std:runtime           build  runtime.GOOS missing from
 std_idiom_net_dial        std:fmt               build  fmt.Println of an error value
 lang_multi_ret_err        std:fmt               build  fmt.Println of an error value
 std_idiom_time_basic      std:fmt               build  fmt.Println of bool arguments
-std_adler32_Checksum      std:adler32           build  adler32.Checksum not mapped (call result type unknown)
 std_bytes_ToUpper         std:bytes             build  bytes.ToUpper missing from Gada.Std.Bytes
-std_crc32_IEEE            std:crc32             build  crc32.ChecksumIEEE not mapped (call result type unknown)
-std_idiom_hash_crc_fnv    std:crc32             build  crc32.ChecksumIEEE not mapped (call result type unknown)
-std_crc64_Checksum        std:crc64             build  crc64.Checksum not mapped (call result type unknown)
 std_errors_New            std:errors            build  err.Error() not a primitive of Gada.Std.Errors.Error'Class
 std_fmt_Errorf            std:fmt               build  fmt.Errorf not routed (no Gada.Std.Fmt in emission)
 std_fmt_Sprintf           std:fmt               build  fmt.Sprintf not routed (no Gada.Std.Fmt in emission)

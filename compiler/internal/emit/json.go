@@ -147,6 +147,8 @@ func (e *emitter) walkJSONExpr(x ir.Expr) {
 		e.walkJSONExpr(v.Y)
 	case *ir.UnaryOp:
 		e.walkJSONExpr(v.X)
+	case *ir.Convert:
+		e.walkJSONExpr(v.X)
 	case *ir.Selector:
 		e.walkJSONExpr(v.X)
 	case *ir.IndexExpr:
@@ -245,12 +247,12 @@ func (e *emitter) emitJSONMarshaler(name string, st *ir.StructType) {
 func (e *emitter) jsonFieldDecode(fieldName string, t ir.Type) []string {
 	f := "V." + adaIdent(fieldName)
 	msg := "json: field " + fieldName + " type mismatch"
-	switch t.(type) {
+	switch t := t.(type) {
 	case *ir.IntType:
 		return []string{
 			"when Gada.Std.Json.K_Int =>",
 			"   begin",
-			"      " + f + " := " + adaInt + " (Mem.Val.I);",
+			"      " + f + " := " + intsUnit + "." + intsName(t) + " (Mem.Val.I);",
 			"   exception",
 			"      when Constraint_Error =>",
 			"         Err := Gada.Std.Errors.New_K (\"json: field " + fieldName + " out of range\");",

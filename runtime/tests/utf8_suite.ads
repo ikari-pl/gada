@@ -15,6 +15,7 @@ package UTF8_Suite is
    procedure Test_Valid (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Invalid (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Truncated (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Encode (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Offset_Base
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 

@@ -1040,3 +1040,67 @@ func f(x int, s string) {
 		t.Errorf("rune -> %#v", got)
 	}
 }
+
+// TestCharLiterals: a rune literal is its code point as an integer
+// literal; in a byte context it is wrapped in a byte conversion; and
+// string(r) of an integer is a Convert to string. Without types.Info
+// the literal is still decoded.
+func TestCharLiterals(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+func f(b byte, n int) {
+	_ = 'é'
+	_ = b == '\n'
+	_ = string(rune(n))
+	_ = string(n)
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default(), Error: func(error) {}}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	_, _ = conf.Check("p", fset, []*ast.File{af}, info)
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lits []*ast.BasicLit
+	var calls []*ast.CallExpr
+	ast.Inspect(af, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			lits = append(lits, n)
+		case *ast.CallExpr:
+			calls = append(calls, n)
+		}
+		return true
+	})
+	e, err := tr.transBasicLit(lits[0])
+	if err != nil || e.(*ir.Lit).Value != "233" {
+		t.Errorf("'é' = %#v, %v", e, err)
+	}
+	nl, err := tr.transBasicLit(lits[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cv, ok := nl.(*ir.Convert); !ok || cv.To.NodeKind() != "ByteType" || cv.X.(*ir.Lit).Value != "10" {
+		t.Errorf("byte '\\n' = %#v", nl)
+	}
+	if cv, ok, _ := tr.tryNumericConvert(calls[0]); !ok || cv.To.NodeKind() != "StringType" {
+		t.Errorf("string(rune(n)) = %#v, %v", cv, ok)
+	}
+	if plain, err := (&translator{}).transBasicLit(lits[0]); err != nil || plain.(*ir.Lit).Value != "233" {
+		t.Errorf("no types.Info: %#v, %v", plain, err)
+	}
+	if _, err := (&translator{}).transBasicLit(&ast.BasicLit{Kind: token.CHAR, Value: `'ab'`}); err == nil {
+		t.Error("a malformed rune literal was accepted")
+	}
+}

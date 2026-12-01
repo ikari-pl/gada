@@ -77,7 +77,7 @@ func main() {
 		"while Gada_Offset_1 < Gada_Str_1'Length loop",
 		"Gada.Core.UTF8.Decode_Rune (Gada_Str_1, Gada_Str_1'First + Gada_Offset_1, Gada_Rune_1, Gada_Width_1);",
 		"I : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada_Offset_1);",
-		"R : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada_Rune_1);",
+		"R : Gada.Core.Ints.Int32 := Gada.Core.Ints.Int32 (Gada_Rune_1);",
 		"Gada_Offset_1 := Gada_Offset_1 + Gada_Width_1;",
 		"end loop;")
 }

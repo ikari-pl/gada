@@ -209,12 +209,17 @@ a numbered phase.
         float32 sub-item. `std_crc32_var`, `std_crc32_IEEE`,
         `std_adler32_Checksum` and `std_crc64_Checksum` now pass.
 
-  - [ ] **Rune and character literals**
+  - [x] **Rune and character literals**
         *Files:* `compiler/internal/{translate,emit}`, `runtime/src/gada-core-utf8.*`, case `lang_rune_literals`
         *Verify:* `make conformance CASE=lang_rune_literals`
         *Done when:* `'x'`, `'\n'`, `'é'`, `'é'` are `rune`
         (`Int32`) values that print, compare and do arithmetic as in Go,
         and `string(r)` encodes UTF-8.
+        *Done (2026-12-01):* a rune literal is its code point; in a
+        byte context (go/types says so) it is `Character'Val (N)`;
+        `string(r)` of any integer kind calls the new
+        `Gada.Core.UTF8.Encode_Rune`, and `range` over a string yields
+        `Int32` runes.
 
   - [ ] **`byte`/`uint8` as `Uint8` outside `[]byte` storage**
         *Files:* `compiler/internal/emit`

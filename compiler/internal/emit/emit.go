@@ -968,6 +968,9 @@ func (e *emitter) walkExpr(x ir.Expr) {
 	case *ir.UnaryOp:
 		e.walkExpr(x.X)
 	case *ir.Convert:
+		if _, toStr := x.To.(*ir.StringType); toStr {
+			e.needsCoreUTF8 = true // string(r) → Encode_Rune
+		}
 		e.walkExpr(x.X)
 	case *ir.Selector:
 		// A `time.<Unit>` constant or Duration-typed reference means

@@ -1820,10 +1820,36 @@ func (tr *translator) transBasicLit(b *ast.BasicLit) (ir.Expr, error) {
 		k = ir.LitString
 	case token.FLOAT:
 		k = ir.LitFloat
+	case token.CHAR:
+		return tr.transCharLit(b)
 	default:
 		return nil, fmt.Errorf("translate: unsupported literal kind %s", b.Kind)
 	}
 	return &ir.Lit{Kind: k, Value: b.Value}, nil
+}
+
+// transCharLit lowers a rune literal ('x', '\n', 'é', '\u00e9') to its
+// code point as an integer literal: a rune is an int32 value, and the
+// use site's type gives the literal its Ada type. Where go/types says
+// the literal is a byte (`r.ReadString('\n')`, `b == 'a'`), it is
+// wrapped in a byte conversion, since a byte is an Ada Character.
+func (tr *translator) transCharLit(b *ast.BasicLit) (ir.Expr, error) {
+	r, _, tail, err := strconv.UnquoteChar(b.Value[1:len(b.Value)-1], '\'')
+	if err == nil && tail != "" {
+		err = fmt.Errorf("more than one character")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("translate: bad rune literal %s: %w", b.Value, err)
+	}
+	lit := &ir.Lit{Kind: ir.LitInt, Value: strconv.Itoa(int(r))}
+	if tr.info != nil {
+		if t := tr.typeOf(b); t != nil {
+			if _, isByte := t.(*ir.ByteType); isByte {
+				return &ir.Convert{X: lit, To: t, From: &ir.IntType{Kind: "int32"}}, nil
+			}
+		}
+	}
+	return lit, nil
 }
 
 func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
@@ -1890,6 +1916,14 @@ func (tr *translator) tryNumericConvert(c *ast.CallExpr) (*ir.Convert, bool, err
 	to := tr.goOneToIR(tv.Type)
 	switch to.(type) {
 	case *ir.IntType, *ir.ByteType, *ir.Float64Type:
+	case *ir.StringType:
+		// string(r) of an integer encodes the rune; string([]byte)
+		// stays the "string" builtin.
+		switch tr.typeOf(c.Args[0]).(type) {
+		case *ir.IntType, *ir.ByteType:
+		default:
+			return nil, false, nil
+		}
 	default:
 		return nil, false, nil
 	}

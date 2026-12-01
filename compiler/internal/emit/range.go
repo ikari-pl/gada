@@ -411,7 +411,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 }
 
 // emitRangeString walks a string by UTF-8 rune: k is the byte offset
-// of each rune, v the rune (a Go int until the rune type lands — the
+// of each rune, v the rune (a Gada.Core.Ints.Int32 — the
 // numeric-types item), and a malformed byte yields U+FFFD with width 1
 // (Gada.Core.UTF8.Decode_Rune):
 //
@@ -429,6 +429,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 //	   end loop;
 //	end;
 func (e *emitter) emitRangeString(s *ir.RangeStmt) {
+	runeAda := intsUnit + ".Int32" // Go rune
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
@@ -452,7 +453,7 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 	e.println("Gada.Core.UTF8.Decode_Rune (" + str + ", " + str + "'First + " + off + ", " + r + ", " + w + ");")
 	e.emitIteration(s, []iterVar{
 		{s.KeyName, &ir.IntType{}, adaInt, adaInt + " (" + off + ")"},
-		{s.ValueName, &ir.IntType{}, adaInt, adaInt + " (" + r + ")"},
+		{s.ValueName, &ir.IntType{Kind: "int32"}, runeAda, runeAda + " (" + r + ")"},
 	})
 	e.emitContinueLabel(f)
 	e.println(off + " := " + off + " + " + w + ";")

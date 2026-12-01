@@ -151,3 +151,27 @@ func main() {
 		t.Fatalf("map[int8]: err = %v, want an int8 key error", err)
 	}
 }
+
+// TestEmitRuneLiterals: a rune literal is an integer literal, a byte
+// context makes it a Character, and string(r) encodes UTF-8 through
+// Gada.Core.UTF8.Encode_Rune (signed and unsigned operands).
+func TestEmitRuneLiterals(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import "fmt"
+func main() {
+	r := 'é'
+	var u uint32 = 65
+	bs := []byte("a")
+	if bs[0] == 'a' {
+		fmt.Println(string(r), string(u), string(bs[0]))
+	}
+}`)
+	wantInOrder(t, out,
+		"with Gada.Core.UTF8;",
+		"R : Gada.Core.Ints.Int32 := 233;",
+		"= Character'Val (97)",
+		"Gada.Core.UTF8.Encode_Rune (Gada.Core.Ints.Int64 (R))",
+		"Gada.Core.UTF8.Encode_Rune (Gada.Core.Ints.Uint64 (U))",
+		"Gada.Core.UTF8.Encode_Rune (Gada.Core.Ints.Int64 (Character'Pos (")
+}

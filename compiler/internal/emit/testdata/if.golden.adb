@@ -1,6 +1,8 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
+
 package body P is
 
-   function Choose (X : Integer) return Integer is
+   function Choose (X : Gada.Core.Ints.Int) return Gada.Core.Ints.Int is
    begin
       if X < 0 then
          return -1;

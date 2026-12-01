@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Process;
 with Gada.Reflect.Types;

@@ -179,7 +179,7 @@ a numbered phase.
         they make an untyped `Print (5)` ambiguous, so they cannot
         land before the emitter types its integer literals.
 
-  - [ ] **Go `int` is the word-sized `Gada.Core.Ints.Int` and wraps**
+  - [x] **Go `int` is the word-sized `Gada.Core.Ints.Int` and wraps**
         *Files:* `compiler/internal/{ir,translate,emit}`, `runtime/src/gada-core-bits.*` (retired), case `lang_overflow`
         *Verify:* `make conformance CASE=lang_overflow,lang_shift_width,lang_compound_int,lang_const_fold && make example HELLO=collections`
         *Done when:* Go `int` emits as `Gada.Core.Ints.Int` (64 bits on
@@ -187,6 +187,12 @@ a numbered phase.
         syntax / `Shl` / `Shr` per ADR-0012 decision 4, runtime APIs
         that take `Integer` get a conversion at the call, and
         `docs/imperfections.md` "GADA `int` is 32 bits" is resolved.
+        *Done (2026-12-01):* stdlib calls carry the Go parameter types
+        (`ir.Call.ParamTypes`) so a Go `int` argument converts to the
+        port's `Integer` and an `int` result back; `[]byte` element
+        arithmetic now runs in `Uint8`; `Gada.Core.Bits` is retired.
+        `fmt.Println` gains `Print` per integer kind, and an untyped
+        constant operand is qualified (`Gada.Core.Ints.Int'(5)`).
 
   - [ ] **Sized and unsigned integer kinds, conversions, typed constants**
         *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_sized_ints`, `lang_unsigned`, `lang_int_conversions`

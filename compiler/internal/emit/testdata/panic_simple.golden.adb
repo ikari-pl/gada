@@ -1,9 +1,10 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Panic;
 
 package body P is
 
    package Panic_Of_Integer is new Gada.Core.Panic
-     (Payload_Type => Integer,
+     (Payload_Type => Gada.Core.Ints.Int,
       Default      => 0);
 
    procedure F is

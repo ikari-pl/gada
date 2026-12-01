@@ -202,7 +202,7 @@ func (e *emitter) jsonFieldEncode(fieldName string, t ir.Type) (string, error) {
 	f := "V." + adaIdent(fieldName)
 	switch t.(type) {
 	case *ir.IntType:
-		return "Gada.Std.Json.Encode_Int (" + f + ")", nil
+		return "Gada.Std.Json.Encode_Int (" + rtInt(f) + ")", nil
 	case *ir.BoolType:
 		return "Gada.Std.Json.Encode_Bool (" + f + ")", nil
 	case *ir.Float64Type:
@@ -250,7 +250,7 @@ func (e *emitter) jsonFieldDecode(fieldName string, t ir.Type) []string {
 		return []string{
 			"when Gada.Std.Json.K_Int =>",
 			"   begin",
-			"      " + f + " := Integer (Mem.Val.I);",
+			"      " + f + " := " + adaInt + " (Mem.Val.I);",
 			"   exception",
 			"      when Constraint_Error =>",
 			"         Err := Gada.Std.Errors.New_K (\"json: field " + fieldName + " out of range\");",

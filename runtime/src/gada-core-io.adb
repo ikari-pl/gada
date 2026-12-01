@@ -26,6 +26,68 @@ package body Gada.Core.IO is
         (Ada.Strings.Fixed.Trim (Item'Image, Ada.Strings.Left));
    end Print;
 
+   --  Image without Ada's leading sign blank (see Print (Integer)).
+   procedure Print_Image (Image : String);
+   procedure Print_Image (Image : String) is
+   begin
+      Ada.Text_IO.Put (Ada.Strings.Fixed.Trim (Image, Ada.Strings.Left));
+   end Print_Image;
+
+   procedure Print (Item : Gada.Core.Ints.Int) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Int8) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Int16) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Int32) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Int64) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uint) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uint8) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uint16) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uint32) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uint64) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
+   procedure Print (Item : Gada.Core.Ints.Uintptr) is
+   begin
+      Print_Image (Item'Image);
+   end Print;
+
    procedure New_Line is
    begin
       Ada.Text_IO.New_Line;

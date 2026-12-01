@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 with Gada.Reflect.Interfaces;
@@ -7,7 +8,7 @@ package body P is
    type Any is interface;
 
    type Blank is record
-      N : Integer;
+      N : Gada.Core.Ints.Int;
    end record;
 
 begin

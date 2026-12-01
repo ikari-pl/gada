@@ -311,8 +311,9 @@ func (e *emitter) emitRangeMap(s *ir.RangeStmt, mt *ir.MapType) {
 		e.fail(err)
 		return
 	}
-	kAda, _ := mapKeyBaseName(mt.Key)
-	vAda, _ := mapValueBaseName(mt.Value)
+	kBase, _ := mapKeyBaseName(mt.Key)
+	vBase, _ := mapValueBaseName(mt.Value)
+	kAda, vAda := adaOfBase(kBase), adaOfBase(vBase)
 	m := e.emitExpr(s.X)
 	e.rangeCounter++
 	cur := fmt.Sprintf("Gada_Cursor_%d", e.rangeCounter)
@@ -372,6 +373,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 	idx := fmt.Sprintf("Gada_Index_%d", n)
 	length := pkg + ".Len (" + rv + ")"
 	elem := pkg + ".Element (" + rv + ", " + idx + " + 1)"
+	key := adaInt + " (" + idx + ")"
 	var vAda string
 	switch st.Elem.(type) {
 	case *ir.StringType:
@@ -398,7 +400,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 	e.println(f.head() + "for " + idx + " in 0 .. " + length + " - 1 loop")
 	e.indent++
 	e.emitIteration(s, []iterVar{
-		{s.KeyName, &ir.IntType{}, "Integer", idx},
+		{s.KeyName, &ir.IntType{}, adaInt, key},
 		{s.ValueName, st.Elem, vAda, elem},
 	})
 	e.emitContinueLabel(f)
@@ -409,7 +411,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 }
 
 // emitRangeString walks a string by UTF-8 rune: k is the byte offset
-// of each rune, v the rune (an Integer until the rune type lands — the
+// of each rune, v the rune (a Go int until the rune type lands — the
 // numeric-types item), and a malformed byte yields U+FFFD with width 1
 // (Gada.Core.UTF8.Decode_Rune):
 //
@@ -449,8 +451,8 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 	e.indent++
 	e.println("Gada.Core.UTF8.Decode_Rune (" + str + ", " + str + "'First + " + off + ", " + r + ", " + w + ");")
 	e.emitIteration(s, []iterVar{
-		{s.KeyName, &ir.IntType{}, "Integer", off},
-		{s.ValueName, &ir.IntType{}, "Integer", r},
+		{s.KeyName, &ir.IntType{}, adaInt, adaInt + " (" + off + ")"},
+		{s.ValueName, &ir.IntType{}, adaInt, adaInt + " (" + r + ")"},
 	})
 	e.emitContinueLabel(f)
 	e.println(off + " := " + off + " + " + w + ";")
@@ -464,7 +466,7 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 // and i runs 0 .. n-1 (no iterations when n <= 0).
 //
 //	declare
-//	   Count_N : constant Integer := <x>;
+//	   Count_N : constant Gada.Core.Ints.Int := <x>;
 //	begin
 //	   for Index_N in 0 .. Count_N - 1 loop
 //	      <iteration: i := Index_N>
@@ -484,13 +486,13 @@ func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
 	defer e.closeLoop()
 	e.println("declare")
 	e.indent++
-	e.println(cnt + " : constant Integer := " + x + ";")
+	e.println(cnt + " : constant " + adaInt + " := " + x + ";")
 	e.indent--
 	e.println("begin")
 	e.indent++
 	e.println(f.head() + "for " + idx + " in 0 .. " + cnt + " - 1 loop")
 	e.indent++
-	e.emitIteration(s, []iterVar{{s.KeyName, &ir.IntType{}, "Integer", idx}})
+	e.emitIteration(s, []iterVar{{s.KeyName, &ir.IntType{}, adaInt, idx}})
 	e.emitContinueLabel(f)
 	e.indent--
 	e.println(f.end())

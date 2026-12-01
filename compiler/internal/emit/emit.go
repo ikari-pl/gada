@@ -21,7 +21,7 @@
 //     is ... end P;`, with each top-level Go func emitted as a
 //     sibling subprogram.
 //
-// Type mapping: int→Integer, string→String, bool→Boolean,
+// Type mapping: int→Gada.Core.Ints.Int (ADR-0012), string→String, bool→Boolean,
 // float64→Long_Float.
 //
 // `:=` assignments at the head of a function body are hoisted into
@@ -144,7 +144,6 @@ type emitter struct {
 
 	needsCoreIO         bool
 	needsCoreDefer      bool // any DeferStmt seen → emit `with Gada.Core.Defer;`
-	needsCoreBits       bool // any integer bitwise/shift op seen → emit `with Gada.Core.Bits;`
 	needsCoreUTF8       bool // a range over a string → emit `with Gada.Core.UTF8;`
 	needsCorePanic      bool // any panic/recover BuiltinCall seen → emit `with Gada.Core.Panic;` and `package Panic_Of_Integer is new ...`
 	needsAsyncScheduler bool // any GoStmt seen → emit `with Gada.Async.Scheduler;` and the per-subprogram closure-and-Unused_G scaffolding
@@ -962,15 +961,9 @@ func (e *emitter) walkExpr(x ir.Expr) {
 			e.walkExpr(a)
 		}
 	case *ir.BinOp:
-		if bitsFunc(x.Op) != "" {
-			e.needsCoreBits = true
-		}
 		e.walkExpr(x.X)
 		e.walkExpr(x.Y)
 	case *ir.UnaryOp:
-		if x.Op == "^" {
-			e.needsCoreBits = true
-		}
 		e.walkExpr(x.X)
 	case *ir.Selector:
 		// A `time.<Unit>` constant or Duration-typed reference means
@@ -994,6 +987,12 @@ func (e *emitter) walkExpr(x ir.Expr) {
 func (e *emitter) collectWiths() []string {
 	var withs []string
 	add := func(s string) { withs = append(withs, s) }
+	// Every Go integer is a Gada.Core.Ints type (ADR-0012); the use
+	// clause makes their wrapping operators directly visible, so
+	// emitted arithmetic is plain `A + B`. Emitted code names the types
+	// fully qualified (adaInt), so a user type called Int cannot
+	// capture them.
+	add("with " + intsUnit + "; use " + intsUnit + ";")
 	if e.needsCoreIO {
 		add("with Gada.Core.IO; use Gada.Core.IO;")
 	}
@@ -1012,9 +1011,6 @@ func (e *emitter) collectWiths() []string {
 	}
 	if e.needsCoreDefer {
 		add("with Gada.Core.Defer;")
-	}
-	if e.needsCoreBits {
-		add("with Gada.Core.Bits;")
 	}
 	if e.needsCoreUTF8 {
 		add("with Gada.Core.UTF8;")
@@ -1143,7 +1139,7 @@ func (e *emitter) run() error {
 func (e *emitter) emitSliceInstantiations() {
 	for _, k := range e.sliceElemOrder {
 		e.println("package Slices_Of_" + k +
-			" is new Gada.Core.Slices (Element_Type => " + k + ");")
+			" is new Gada.Core.Slices (Element_Type => " + adaOfBase(k) + ");")
 	}
 }
 
@@ -1158,7 +1154,7 @@ func (e *emitter) emitSliceInstantiations() {
 func (e *emitter) emitChannelInstantiations() {
 	for _, k := range e.chanElemOrder {
 		e.println("package Channels_Of_" + k +
-			" is new Gada.Async.Channels.Bounded (Element_Type => " + k + ");")
+			" is new Gada.Async.Channels.Bounded (Element_Type => " + adaOfBase(k) + ");")
 	}
 }
 
@@ -1176,7 +1172,7 @@ func (e *emitter) emitSelectorInstantiations() {
 	for _, k := range e.selectorElemOrder {
 		elem := e.selectorElems[k]
 		e.println("package Selectors_Of_" + k + " is new Gada.Async.Selector")
-		e.println("  (Element_Type    => " + k + ",")
+		e.println("  (Element_Type    => " + adaOfBase(k) + ",")
 		e.println("   Default_Element => " + zeroLiteralOf(elem) + ",")
 		e.println("   Bnd             => Channels_Of_" + k + ");")
 	}
@@ -1213,7 +1209,7 @@ func (e *emitter) emitMapInstantiations() {
 // => Gada.Reflect.Any, Default => Gada.Reflect.Nil);`.
 func (e *emitter) emitPanicInstantiation() {
 	e.println("package Panic_Of_Integer is new Gada.Core.Panic")
-	e.println("  (Payload_Type => Integer,")
+	e.println("  (Payload_Type => " + adaInt + ",")
 	e.println("   Default      => 0);")
 }
 
@@ -1240,10 +1236,10 @@ func mapPairKey(m *ir.MapType) (string, error) {
 // the pair via recordMapPair, so this only covers the
 // Phase-2-supported types.
 func mapPairAdaParts(m *ir.MapType) (string, string, string, string) {
-	kName, _ := mapKeyBaseName(m.Key)
-	vName, _ := mapValueBaseName(m.Value)
-	return kName, vName,
-		"Gada.Core.Hash.Hash_" + kName,
+	kBase, _ := mapKeyBaseName(m.Key)
+	vBase, _ := mapValueBaseName(m.Value)
+	return adaOfBase(kBase), adaOfBase(vBase),
+		"Gada.Core.Hash.Hash_" + kBase,
 		mapDefaultLiteral(m.Value)
 }
 
@@ -1253,7 +1249,7 @@ func mapPairAdaParts(m *ir.MapType) (string, string, string, string) {
 func mapKeyBaseName(t ir.Type) (string, error) {
 	switch t.(type) {
 	case *ir.IntType:
-		return "Integer", nil
+		return "Int", nil
 	case *ir.BoolType:
 		return "Boolean", nil
 	case *ir.Float64Type:
@@ -1271,7 +1267,7 @@ func mapKeyBaseName(t ir.Type) (string, error) {
 func mapValueBaseName(t ir.Type) (string, error) {
 	switch t.(type) {
 	case *ir.IntType:
-		return "Integer", nil
+		return "Int", nil
 	case *ir.BoolType:
 		return "Boolean", nil
 	case *ir.Float64Type:
@@ -1326,7 +1322,7 @@ func mapPkgFor(m *ir.MapType) (string, error) {
 func elemBaseName(t ir.Type) (string, error) {
 	switch t.(type) {
 	case *ir.IntType:
-		return "Integer", nil
+		return "Int", nil
 	case *ir.StringType:
 		return "String", nil
 	case *ir.BoolType:
@@ -1516,6 +1512,65 @@ func (e *emitter) cryptoMethodCall(c *ir.Call) (string, bool) {
 // crypto values through the prefix form
 // `Gada.Std.Crypto.Cipher.Open (Gcm, args…, L1, L2);`.
 func (e *emitter) emitOutCallStmt(c *ir.Call, lhs []string) {
+	// A Go `int` result comes back in the port's Ada Integer out
+	// parameter (ADR-0012 decision 6): receive it in a temporary and
+	// convert, since Gada.Core.Ints.Int is a distinct type.
+	var tmps, assigns []string
+	lhs = append([]string(nil), lhs...)
+	isPort := e.isPortCall(c) // a user subprogram's out params are Go-typed
+	for i := range lhs {
+		if isPort && i < len(c.ResultTypes) && isGoInt(c.ResultTypes[i]) {
+			tmp := fmt.Sprintf("Gada_Rt_Int_%d", i+1)
+			tmps = append(tmps, tmp+" : Integer;")
+			assigns = append(assigns, lhs[i]+" := "+adaInt+" ("+tmp+");")
+			lhs[i] = tmp
+		}
+	}
+	if len(tmps) == 0 {
+		e.emitOutCall(c, lhs)
+		return
+	}
+	e.println("declare")
+	e.indent++
+	for _, t := range tmps {
+		e.println(t)
+	}
+	e.indent--
+	e.println("begin")
+	e.indent++
+	e.emitOutCall(c, lhs)
+	for _, a := range assigns {
+		e.println(a)
+	}
+	e.indent--
+	e.println("end;")
+}
+
+// isPortCall reports whether c calls a stdlib port (a package
+// function or a method on a port value), whose Ada profile uses the
+// runtime's Integer rather than Go-typed parameters.
+func (e *emitter) isPortCall(c *ir.Call) bool {
+	sel, ok := c.Fun.(*ir.Selector)
+	if !ok {
+		return false
+	}
+	if id, ok := sel.X.(*ir.Ident); ok {
+		if _, ok := e.stdlibImports[id.Name]; ok {
+			return true
+		}
+	}
+	_, _, ok = e.cryptoReceiver(sel)
+	return ok
+}
+
+// isGoInt reports whether t is Go `int`.
+func isGoInt(t ir.Type) bool {
+	_, ok := t.(*ir.IntType)
+	return ok
+}
+
+// emitOutCall prints the out-parameter procedure call itself.
+func (e *emitter) emitOutCall(c *ir.Call, lhs []string) {
 	args := make([]string, 0, len(c.Args)+1+len(lhs))
 	if sel, ok := c.Fun.(*ir.Selector); ok {
 		if recv, pkg, ok2 := e.cryptoReceiver(sel); ok2 {
@@ -1575,9 +1630,17 @@ func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
 	}
 	args := make([]string, 0, len(c.Args))
 	for i, a := range c.Args {
-		if i != drop {
-			args = append(args, e.emitExpr(a))
+		if i == drop {
+			continue
 		}
+		arg := e.emitExpr(a)
+		if i < len(c.ParamTypes) && isGoInt(c.ParamTypes[i]) {
+			// The ports take Ada Integer for Go int (ADR-0012
+			// decision 6); a value outside it raises, Go's
+			// out-of-range panic.
+			arg = rtInt(arg)
+		}
+		args = append(args, arg)
 	}
 	return args
 }
@@ -1588,10 +1651,15 @@ func (e *emitter) stdlibCallArgs(c *ir.Call) []string {
 func (e *emitter) emitCallExpr(c *ir.Call) string {
 	fun := e.emitExpr(c.Fun)
 	args := e.stdlibCallArgs(c)
-	if len(args) == 0 {
-		return fun
+	call := fun
+	if len(args) > 0 {
+		call = fun + " (" + strings.Join(args, ", ") + ")"
 	}
-	return fun + " (" + strings.Join(args, ", ") + ")"
+	if len(c.ResultTypes) == 1 && isGoInt(c.ResultTypes[0]) && e.isPortCall(c) {
+		// A port's Integer result becomes Go int (ADR-0012).
+		call = adaInt + " (" + call + ")"
+	}
+	return call
 }
 
 // httpAccessTypeNames are the http types that are access-to-protected
@@ -1660,6 +1728,16 @@ func (e *emitter) println(s string) {
 
 // maxLineCol is the -gnatyy 80-column style limit the runtime gpr
 // enforces on emitted Ada.
+// intsUnit is the runtime unit declaring Go's integer types and their
+// wrapping operators (docs/adr/0012-integer-overflow-semantics.md). It
+// is the one place the ADR's -mode=spark switch (decision 7: checked
+// signed operators, overflow a proof obligation) would change; the
+// compiler has no -mode=spark yet.
+const intsUnit = "Gada.Core.Ints"
+
+// adaInt is Go `int`: word-sized, wrapping (ADR-0012 decision 6).
+const adaInt = intsUnit + ".Int"
+
 const maxLineCol = 80
 
 // wrapBreakPoint returns the index of the last space at or before
@@ -4165,7 +4243,7 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 	case *ir.Lit:
 		switch x.Kind {
 		case ir.LitInt:
-			return "Integer", nil
+			return adaInt, nil
 		case ir.LitString:
 			return "String", nil
 		case ir.LitBool:
@@ -4223,7 +4301,7 @@ func (e *emitter) inferDeclType(x ir.Expr) (string, error) {
 			// []byte(s) conversion (Phase 7).
 			return "Gada.Std.Bytes.Byte_Slice", nil
 		case "len", "cap":
-			return "Integer", nil
+			return adaInt, nil
 		case "append":
 			if st, ok := e.localTypes[argIdent(x.Args[0])]; ok {
 				if sl, ok := st.(*ir.SliceType); ok {
@@ -4426,15 +4504,15 @@ func (e *emitter) emitAssign(a *ir.Assign) {
 			if elem, ok := e.sliceElemForExpr(ix.X); ok {
 				switch elem.(type) {
 				case *ir.StringType:
-					e.println(pkg + ".Replace_Element (" + s + ", " + i + " + 1, " +
+					e.println(pkg + ".Replace_Element (" + s + ", " + rtIndex(i) + ", " +
 						"Ada.Strings.Unbounded.To_Unbounded_String (" + v + "));")
 					return
 				case *ir.ByteType:
-					e.println(pkg + ".Replace_Element (" + s + ", " + i + " + 1, " + v + ");")
+					e.println(pkg + ".Replace_Element (" + s + ", " + rtIndex(i) + ", " + v + ");")
 					return
 				}
 			}
-			e.println(pkg + ".Set_Element (" + s + ", " + i + " + 1, " + v + ");")
+			e.println(pkg + ".Set_Element (" + s + ", " + rtIndex(i) + ", " + v + ");")
 			return
 		}
 	}
@@ -4624,7 +4702,7 @@ func (e *emitter) emitFor(f *ir.For) {
 		lf := e.openLoop(f.Body)
 		defer e.closeLoop()
 		header := lf.head() + "for " + adaIdent(v) +
-			" in " + e.emitExpr(start) +
+			" in " + adaInt + " range " + e.emitExpr(start) +
 			" .. " + e.emitBinOperand(end) +
 			" - 1 loop"
 		e.println(header)
@@ -4922,7 +5000,9 @@ func (e *emitter) emitFmtPrintln(c *ir.Call) {
 		if i > 0 {
 			e.println(`Print (" ");`)
 		}
-		e.println("Print (" + e.emitExpr(a) + ");")
+		// Print is overloaded per integer kind: an untyped integer
+		// constant is Go's default int, qualified so it resolves.
+		e.println("Print (" + e.typedOperand(a, nil) + ");")
 	}
 	e.println("New_Line;")
 }
@@ -5089,7 +5169,7 @@ func (e *emitter) emitMakeSlice(x *ir.MakeSlice) string {
 	if x.Len == nil {
 		return "Gada.Std.Bytes.Byte_Vectors.Empty_Vector"
 	}
-	return "Gada.Std.Bytes.New_Bytes (" + e.emitExpr(x.Len) + ")"
+	return "Gada.Std.Bytes.New_Bytes (" + rtInt(e.emitExpr(x.Len)) + ")"
 }
 
 func (e *emitter) emitMakeChan(m *ir.MakeChan) string {
@@ -5101,7 +5181,7 @@ func (e *emitter) emitMakeChan(m *ir.MakeChan) string {
 	if m.Capacity == nil {
 		return pkg + ".Make (1)"
 	}
-	return pkg + ".Make (" + e.emitExpr(m.Capacity) + ")"
+	return pkg + ".Make (" + rtInt(e.emitExpr(m.Capacity)) + ")"
 }
 
 // emitIndexExpr dispatches `s[i]` (slice) to
@@ -5115,7 +5195,7 @@ func (e *emitter) emitIndexExpr(ix *ir.IndexExpr) string {
 	if pkg, ok := e.slicePkgForExpr(ix.X); ok {
 		x := e.emitExpr(ix.X)
 		idx := e.emitExpr(ix.Index)
-		expr := pkg + ".Element (" + x + ", " + idx + " + 1)"
+		expr := pkg + ".Element (" + x + ", " + rtIndex(idx) + ")"
 		// []string elements are Unbounded_String on the Ada side;
 		// Go code sees them as plain String.
 		if elem, ok := e.sliceElemForExpr(ix.X); ok {
@@ -5352,12 +5432,12 @@ func (e *emitter) emitSliceExpr(s *ir.SliceExpr) string {
 	}
 	var lo, hi string
 	if s.Low != nil {
-		lo = e.emitExpr(s.Low) + " + 1"
+		lo = rtIndex(e.emitExpr(s.Low))
 	} else {
 		lo = "1"
 	}
 	if s.High != nil {
-		hi = e.emitExpr(s.High) + " + 1"
+		hi = rtIndex(e.emitExpr(s.High))
 	} else {
 		hi = pkg + ".Len (" + x + ") + 1"
 	}
@@ -5382,7 +5462,7 @@ func (e *emitter) emitBuiltinCall(b *ir.BuiltinCall) string {
 				if id, ok := sel.X.(*ir.Ident); ok && id.Name == "os" &&
 					sel.Sel == "Args" {
 					if _, ok := e.stdlibImports["os"]; ok {
-						return "Integer (Gada.Std.Strings.String_Vectors." +
+						return adaInt + " (Gada.Std.Strings.String_Vectors." +
 							"Length (Gada.Std.OS.Args))"
 					}
 				}
@@ -5463,7 +5543,7 @@ func (e *emitter) emitMapBuiltin(b *ir.BuiltinCall) string {
 	case "len":
 		// emitBuiltinCall guarantees arity==1 before routing here, so
 		// no second arity check is needed.
-		return pkg + ".Length (" + e.emitExpr(b.Args[0]) + ")"
+		return adaInt + " (" + pkg + ".Length (" + e.emitExpr(b.Args[0]) + "))"
 	case "delete":
 		if len(b.Args) != 2 {
 			e.fail(fmt.Errorf("emit: delete takes exactly 2 args, got %d", len(b.Args)))
@@ -5507,9 +5587,9 @@ func (e *emitter) emitSliceBuiltin(b *ir.BuiltinCall) string {
 			return ""
 		}
 		if isVector {
-			return "Integer (" + pkg + ".Length (" + e.emitExpr(b.Args[0]) + "))"
+			return adaInt + " (" + pkg + ".Length (" + e.emitExpr(b.Args[0]) + "))"
 		}
-		return pkg + ".Len (" + e.emitExpr(b.Args[0]) + ")"
+		return adaInt + " (" + pkg + ".Len (" + e.emitExpr(b.Args[0]) + "))"
 	case "cap":
 		if isVector {
 			e.fail(fmt.Errorf("emit: cap on a []string/[]byte vector is not supported (vectors have no capacity concept)"))
@@ -5519,7 +5599,7 @@ func (e *emitter) emitSliceBuiltin(b *ir.BuiltinCall) string {
 			e.fail(fmt.Errorf("emit: cap takes exactly 1 arg, got %d", len(b.Args)))
 			return ""
 		}
-		return pkg + ".Cap (" + e.emitExpr(b.Args[0]) + ")"
+		return adaInt + " (" + pkg + ".Cap (" + e.emitExpr(b.Args[0]) + "))"
 	case "append":
 		if isVector {
 			e.fail(fmt.Errorf("emit: append on a []string/[]byte vector is not supported in expression position (Vectors.Append is a procedure); assign via a helper that returns the vector"))
@@ -6029,11 +6109,18 @@ func (e *emitter) emitBinOp(b *ir.BinOp) string {
 	if _, isByte := b.Type.(*ir.ByteType); isByte {
 		return e.emitByteBinOp(b)
 	}
-	if fn := bitsFunc(b.Op); fn != "" {
-		// Ada's signed integers have no bitwise operators; Go's
-		// int-typed &, |, ^, &^, <<, >> lower to Gada.Core.Bits.
-		e.needsCoreBits = true
-		return "Gada.Core.Bits." + fn + " (" + e.emitExpr(b.X) + ", " + e.emitExpr(b.Y) + ")"
+	switch b.Op {
+	case "<<", ">>":
+		// ADR-0012 decision 4: one Shl/Shr overload per integer type,
+		// the count a Natural (a negative count raises: Go panics).
+		fn := "Shl"
+		if b.Op == ">>" {
+			fn = "Shr"
+		}
+		return intsUnit + "." + fn + " (" + e.typedOperand(b.X, b.Type) +
+			", " + shiftCount(e.emitExpr(b.Y)) + ")"
+	case "&^":
+		return e.emitBinOperand(b.X) + " and not " + e.emitBinOperand(b.Y)
 	}
 	op := translateBinOp(b.Op)
 	if _, isStr := b.Type.(*ir.StringType); isStr && b.Op == "+" {
@@ -6047,37 +6134,103 @@ func (e *emitter) emitBinOp(b *ir.BinOp) string {
 	return e.emitBinOperand(b.X) + " " + op + " " + e.emitBinOperand(b.Y)
 }
 
-// emitBinOperand emits a sub-expression of a BinOp, parenthesising
-// it if it is itself a BinOp. This re-imposes the parentheses the
-// translator stripped via *ast.ParenExpr; it is conservative but
-// always-correct for Phase 1 precedence.
+// typedOperand emits x, qualifying a bare integer literal with the Ada
+// type of t (when t is an integer type) so a call that is overloaded
+// per integer kind — Shl, Shr, Print — resolves.
+func (e *emitter) typedOperand(x ir.Expr, t ir.Type) string {
+	s := e.emitExpr(x)
+	if l, ok := x.(*ir.Lit); ok && l.Kind == ir.LitInt {
+		if t == nil {
+			t = &ir.IntType{}
+		}
+		if _, isInt := t.(*ir.IntType); isInt {
+			return adaInt + "'(" + s + ")"
+		}
+	}
+	return s
+}
+
+// shiftCount converts an emitted Go shift count to the Natural that
+// Shl/Shr take; a literal count is already a valid Natural.
+func shiftCount(n string) string {
+	if isDecimalLit(n) {
+		return n
+	}
+	return "Natural (" + n + ")"
+}
+
+// isDecimalLit reports whether s is an unsigned decimal literal as
+// emitLit spells one.
+func isDecimalLit(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// rtInt converts an emitted Go int to the runtime's Integer (lengths,
+// counts, capacities): ADR-0012 decision 6 keeps the runtime APIs on
+// Integer/Natural/Positive and converts at the call, where the range
+// check is Go's out-of-range panic. A literal needs no conversion.
+func rtInt(x string) string {
+	if isDecimalLit(x) {
+		return x
+	}
+	return "Integer (" + x + ")"
+}
+
+// rtIndex turns an emitted 0-based Go int index into the runtime's
+// 1-based Integer index.
+func rtIndex(x string) string {
+	return rtInt(x) + " + 1"
+}
+
+// adaOfBase maps an instantiation base name (the identifier part of
+// Slices_Of_<base>) to the Ada type it stands for.
+func adaOfBase(base string) string {
+	if base == "Int" {
+		return adaInt
+	}
+	return base
+}
+
 // emitByteBinOp lowers arithmetic on Go `byte` values, which are Ada
-// Characters: the operands go through Character'Pos, the operation runs
-// in Integer, and the result wraps modulo 256 back into a Character, as
-// Go's uint8 arithmetic wraps (`bs[i]++` on 255 gives 0). An untyped
-// constant operand is already an integer literal. Byte shifts are the
-// numeric-types item's (their count operand is not a byte).
+// Characters: the operands go through Character'Pos into the modular
+// Gada.Core.Ints.Uint8, whose predefined operators already wrap and
+// divide as Go's uint8 does (`bs[i]++` on 255 gives 0), and the result
+// goes back through Character'Val. An untyped constant operand is
+// already an integer literal. Byte shifts are the numeric-types item's
+// (their count operand is not a byte).
 func (e *emitter) emitByteBinOp(b *ir.BinOp) string {
+	u8 := intsUnit + ".Uint8"
 	pos := func(x ir.Expr) string {
 		if l, ok := x.(*ir.Lit); ok && l.Kind == ir.LitInt {
 			return e.emitExpr(l)
 		}
-		return "Character'Pos (" + e.emitExpr(x) + ")"
+		return u8 + " (Character'Pos (" + e.emitExpr(x) + "))"
 	}
-	var expr string
+	var op string
 	switch b.Op {
-	case "+", "-", "*", "/", "%":
-		expr = pos(b.X) + " " + translateBinOp(b.Op) + " " + pos(b.Y)
-	case "&", "|", "^", "&^":
-		e.needsCoreBits = true
-		expr = "Gada.Core.Bits." + bitsFunc(b.Op) + " (" + pos(b.X) + ", " + pos(b.Y) + ")"
+	case "+", "-", "*", "/", "%", "&", "|", "^":
+		op = translateBinOp(b.Op)
+	case "&^":
+		op = "and not"
 	default:
 		e.fail(fmt.Errorf("emit: byte operator %q is not supported yet (the numeric-types item, roadmap/09-language-completeness.md)", b.Op))
 		return ""
 	}
-	return "Character'Val ((" + expr + ") mod 256)"
+	return "Character'Val (" + u8 + "'Pos (" + pos(b.X) + " " + op + " " + pos(b.Y) + "))"
 }
 
+// emitBinOperand emits a sub-expression of a BinOp, parenthesising
+// it if it is itself a BinOp. This re-imposes the parentheses the
+// translator stripped via *ast.ParenExpr; it is conservative but
+// always-correct for Phase 1 precedence.
 func (e *emitter) emitBinOperand(x ir.Expr) string {
 	s := e.emitExpr(x)
 	if _, ok := x.(*ir.BinOp); ok {
@@ -6102,26 +6255,15 @@ func translateBinOp(goOp string) string {
 		// Go's % truncates toward zero (the result takes the sign of
 		// the dividend): that is Ada's `rem`, not `mod`.
 		return "rem"
-	}
-	return ""
-}
-
-// bitsFunc names the Gada.Core.Bits function implementing Go's integer
-// bitwise/shift operator op, or "" when op is not one of them.
-func bitsFunc(op string) string {
-	switch op {
 	case "&":
-		return "Bit_And"
+		// Bitwise operators on Go integers: predefined on the modular
+		// kinds, overridden to act on the bits for the signed ones
+		// (Gada.Core.Ints, ADR-0012 decision 4).
+		return "and"
 	case "|":
-		return "Bit_Or"
+		return "or"
 	case "^":
-		return "Bit_Xor"
-	case "&^":
-		return "Bit_And_Not"
-	case "<<":
-		return "Shift_Left"
-	case ">>":
-		return "Shift_Right"
+		return "xor"
 	}
 	return ""
 }
@@ -6139,8 +6281,7 @@ func (e *emitter) emitUnaryOp(u *ir.UnaryOp) string {
 	case "!":
 		return "not " + s
 	case "^":
-		e.needsCoreBits = true
-		return "Gada.Core.Bits.Bit_Not (" + e.emitExpr(u.X) + ")"
+		return "not " + s
 	}
 	e.fail(fmt.Errorf("emit: unsupported unary op %q", u.Op))
 	return s
@@ -6328,7 +6469,7 @@ func isAdaReserved(s string) bool {
 func (e *emitter) typeName(t ir.Type) (string, error) {
 	switch t := t.(type) {
 	case *ir.IntType:
-		return "Integer", nil
+		return adaInt, nil
 	case *ir.StringType:
 		return "String", nil
 	case *ir.BoolType:

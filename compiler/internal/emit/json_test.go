@@ -79,12 +79,12 @@ func TestJsonStructMarshalUnmarshal(t *testing.T) {
 		"procedure Json_Unmarshal_Point",
 		"Json_Marshal_Point (P, B, Err);",
 		"Json_Unmarshal_Point (B, Q, Err);",
-		"Gada.Std.Json.Encode_Int (V.X)",
+		"Gada.Std.Json.Encode_Int (Integer (V.X))",
 		"Gada.Std.Json.Encode_Bool (V.On)",
 		"Gada.Std.Json.Encode_Float (V.R)",
 		"Gada.Std.Json.Parse_Object",
 		`To_String (Mem.Key) = "X"`,
-		"V.X := Integer (Mem.Val.I);",
+		"V.X := Gada.Core.Ints.Int (Mem.Val.I);",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

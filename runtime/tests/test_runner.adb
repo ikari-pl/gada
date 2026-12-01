@@ -37,7 +37,6 @@ with Panic_Suite;
 with Process_Suite;
 with Maps_Suite;
 with Hash_Suite;
-with Bits_Suite;
 with Ints_Suite;
 with UTF8_Suite;
 with Stress_Gc_Suite;
@@ -99,7 +98,6 @@ procedure Test_Runner is
       or else Pkg = "core.process"
       or else Pkg = "core.maps"
       or else Pkg = "core.hash"
-      or else Pkg = "core.bits"
       or else Pkg = "core.ints"
       or else Pkg = "core.utf8"
       or else Pkg = "async.context"
@@ -180,9 +178,6 @@ procedure Test_Runner is
       end if;
       if Should_Register ("core.hash") then
          Add_Test (Result, new Hash_Suite.Hash_Test);
-      end if;
-      if Should_Register ("core.bits") then
-         Add_Test (Result, new Bits_Suite.Bits_Test);
       end if;
       if Should_Register ("core.ints") then
          Add_Test (Result, new Ints_Suite.Ints_Test);
@@ -313,8 +308,8 @@ begin
         (Ada.Text_IO.Standard_Error,
          "test_runner: unknown PKG filter '" & Selected_Pkg
          & "'. Known suites: core.io, core.memory, core.slices,"
-         & " core.defer, core.panic, core.maps, core.hash, core.bits,"
-         & " core.ints, core.utf8,"
+         & " core.defer, core.panic, core.maps, core.hash, core.ints,"
+         & " core.utf8,"
          & " async.context, async.scheduler, async.channels.bounded,"
          & " async.channels.unbounded, async.select, async.race,"
          & " reflect.type, reflect, reflect.values, reflect.interfaces,"

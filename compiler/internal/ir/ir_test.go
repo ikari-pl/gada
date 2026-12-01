@@ -1552,3 +1552,33 @@ func TestRoundTripRedeclaredDefine(t *testing.T) {
 	}
 	roundTrip(t, pkg)
 }
+
+// TestCallParamTypesRoundTrip: the per-argument parameter types a
+// stdlib call carries survive JSON, nil entries included, and a bad
+// entry is rejected.
+func TestCallParamTypesRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &Call{
+		Fun:        &Selector{X: &Ident{Name: "strings"}, Sel: "Repeat"},
+		Args:       []Expr{&Ident{Name: "s"}, &Ident{Name: "n"}},
+		ParamTypes: []Type{nil, &IntType{}},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.(*Call)
+	if len(c.ParamTypes) != 2 || c.ParamTypes[0] != nil {
+		t.Fatalf("got %#v", c.ParamTypes)
+	}
+	if _, ok := c.ParamTypes[1].(*IntType); !ok {
+		t.Fatalf("got %#v", c.ParamTypes[1])
+	}
+	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"Call","fun":{"kind":"Ident","name":"f"},"paramTypes":[{"kind":"Nope"}]}`)); err == nil {
+		t.Fatal("bad param type accepted")
+	}
+}

@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Panic;
 with Ada.Strings.Unbounded;
 with Gada.Std.Errors; use type Gada.Std.Errors.Error_Access;
@@ -8,7 +9,7 @@ with Gada.Std.Strings;
 package body P is
 
    package Panic_Of_Integer is new Gada.Core.Panic
-     (Payload_Type => Integer,
+     (Payload_Type => Gada.Core.Ints.Int,
       Default      => 0);
 
    procedure F (Path : String) is
@@ -18,7 +19,7 @@ package body P is
             Ada.Strings.Unbounded.To_Unbounded_String ("");
       Words : Gada.Std.Strings.String_Slice :=
             Gada.Std.Strings.String_Vectors.Empty;
-      N : Integer;
+      N : Gada.Core.Ints.Int;
       W : Ada.Strings.Unbounded.Unbounded_String :=
             Ada.Strings.Unbounded.To_Unbounded_String ("");
       W2 : Ada.Strings.Unbounded.Unbounded_String :=
@@ -28,7 +29,7 @@ package body P is
       Text := Ada.Strings.Unbounded.To_Unbounded_String
             (Gada.Std.Bytes.To_String (Data));
       Words := Gada.Std.Strings.Fields (Ada.Strings.Unbounded.To_String (Text));
-      N := Integer (Gada.Std.Strings.String_Vectors.Length (Words));
+      N := Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Words));
       W := Ada.Strings.Unbounded.To_Unbounded_String
             (Ada.Strings.Unbounded.To_String
             (Gada.Std.Strings.String_Vectors.Element (Words, 0 + 1)));

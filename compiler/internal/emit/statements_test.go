@@ -90,16 +90,19 @@ func main() {
 		"N := N + 1;",
 		"N := N - 1;",
 		"P.X := P.X + 2;",
-		"Slices_Of_Integer.Set_Element (A, 1 + 1, Slices_Of_Integer.Element (A, 1 + 1) * 3);",
+		"Slices_Of_Int.Set_Element (A, 1 + 1, Slices_Of_Int.Element (A, 1 + 1) * 3);",
 		"N := N rem 4;",
 		"N := N / 2;",
 		"N := N - 1;")
-	if strings.Contains(out, "Gada.Core.Bits") {
-		t.Errorf("no bitwise op: Gada.Core.Bits must not be withed:\n%s", out)
+	if strings.Contains(out, "Gada.Core.Ints.Sh") {
+		t.Errorf("no shift: Shl/Shr must not be called:\n%s", out)
 	}
 }
 
-func TestEmitBitwiseOpsUseCoreBits(t *testing.T) {
+// Go's bitwise operators on int are Ada operator syntax that resolves
+// to Gada.Core.Ints' bit-level overrides; shifts call Shl/Shr
+// (ADR-0012 decision 4).
+func TestEmitBitwiseOpsUseIntsOperators(t *testing.T) {
 	t.Parallel()
 	out := mustGoToAda(t, `package main
 func main() {
@@ -113,14 +116,14 @@ func main() {
 	b = ^b
 }`)
 	wantInOrder(t, out,
-		"with Gada.Core.Bits;",
-		"B := Gada.Core.Bits.Bit_And (B, 3);",
-		"B := Gada.Core.Bits.Bit_Or (B, 4);",
-		"B := Gada.Core.Bits.Bit_Xor (B, 5);",
-		"B := Gada.Core.Bits.Bit_And_Not (B, 6);",
-		"B := Gada.Core.Bits.Shift_Left (B, 7);",
-		"B := Gada.Core.Bits.Shift_Right (B, 8);",
-		"B := Gada.Core.Bits.Bit_Not (B);")
+		"with Gada.Core.Ints; use Gada.Core.Ints;",
+		"B := B and 3;",
+		"B := B or 4;",
+		"B := B xor 5;",
+		"B := B and not 6;",
+		"B := Gada.Core.Ints.Shl (B, 7);",
+		"B := Gada.Core.Ints.Shr (B, 8);",
+		"B := not B;")
 }
 
 func TestEmitStringConcatIsAmpersand(t *testing.T) {
@@ -148,7 +151,7 @@ func main() {
 	x = 017
 	_ = x
 }`)
-	wantInOrder(t, out, "X : Integer := 255;", "X := 15;", "X := 5;", "X := 1000;", "X := 15;")
+	wantInOrder(t, out, "X : Gada.Core.Ints.Int := 255;", "X := 15;", "X := 5;", "X := 1000;", "X := 15;")
 	e := newEmitter("main", &ir.File{})
 	if got := e.emitLit(&ir.Lit{Kind: ir.LitInt, Value: "0xZZ"}); got != "0xZZ" || e.err == nil {
 		t.Errorf("bad int literal: got %q, err %v", got, e.err)
@@ -176,19 +179,19 @@ func main() {
 		"begin",
 		`Print ("a");`,
 		"declare",
-		"X : Integer := 1;",
+		"X : Gada.Core.Ints.Int := 1;",
 		"begin",
 		"Print (X);",
 		"if X > 0 then",
 		"declare",
-		"Y : Integer := X + 1;",
+		"Y : Gada.Core.Ints.Int := X + 1;",
 		"begin",
 		"Print (Y);",
 		"end;",
 		"end if;",
-		"for I in 0 .. 2 - 1 loop",
+		"for I in Gada.Core.Ints.Int range 0 .. 2 - 1 loop",
 		"declare",
-		"Z : Integer := I * 2;",
+		"Z : Gada.Core.Ints.Int := I * 2;",
 		"begin",
 		"null;",
 		"end;",
@@ -206,7 +209,7 @@ func main() {
 	var v int
 	_ = v
 }`)
-	wantInOrder(t, out, "declare", "V : Integer := 0;", "begin", "null;", "end;")
+	wantInOrder(t, out, "declare", "V : Gada.Core.Ints.Int := 0;", "begin", "null;", "end;")
 }
 
 func TestEmitIfInit(t *testing.T) {
@@ -229,13 +232,13 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"declare",
-		"H : Integer := Half (X);",
+		"H : Gada.Core.Ints.Int := Half (X);",
 		"begin",
 		"if H > 0 then",
 		"Print (H);",
 		"else",
 		"declare",
-		"Q : Integer := H + 10;",
+		"Q : Gada.Core.Ints.Int := H + 10;",
 		"begin",
 		"if Q > 5 then",
 		"elsif H < (-5) then",
@@ -279,10 +282,11 @@ func main() {
 	wantInOrder(t, out,
 		"if True then",
 		"declare",
-		"N : Integer",
+		"N : Gada.Core.Ints.Int",
 		"Err : Gada.Std.Errors.Error_Access",
 		"begin",
-		`Gada.Std.Strconv.Atoi ("42", N, Err);`,
+		`Gada.Std.Strconv.Atoi ("42", Gada_Rt_Int_1, Err);`,
+		"N := Gada.Core.Ints.Int (Gada_Rt_Int_1);",
 		"Print (N);",
 		"end;",
 		"end if;")
@@ -300,13 +304,13 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"declare",
-		"Gada_Discard_1 : constant Integer := F;",
+		"Gada_Discard_1 : constant Gada.Core.Ints.Int := F;",
 		"pragma Unreferenced (Gada_Discard_1);",
 		"begin",
 		"null;",
 		"end;",
 		"null;",
-		"Gada_Discard_2 : constant Integer := X + F;")
+		"Gada_Discard_2 : constant Gada.Core.Ints.Int := X + F;")
 }
 
 func TestEmitBlankAssignUnknownType(t *testing.T) {
@@ -357,7 +361,7 @@ func TestEmitDefineFallsBackOnDeclaredType(t *testing.T) {
 		RHS:    []ir.Expr{&ir.BinOp{Op: "+", X: &ir.Lit{Kind: ir.LitInt, Value: "1"}, Y: &ir.Lit{Kind: ir.LitInt, Value: "2"}}},
 		Types:  []ir.Type{&ir.IntType{}},
 	})
-	if err != nil || !strings.Contains(out, "X : Integer := 1 + 2;") {
+	if err != nil || !strings.Contains(out, "X : Gada.Core.Ints.Int := 1 + 2;") {
 		t.Fatalf("declared-type define: err %v\n%s", err, out)
 	}
 }
@@ -457,14 +461,14 @@ func main() {
 	fmt.Println(counter, start, len(squares))
 }`)
 	wantInOrder(t, out,
-		"package Slices_Of_Integer is new",
-		"Counter : Integer := 0;",
+		"package Slices_Of_Int is new",
+		"Counter : Gada.Core.Ints.Int := 0;",
 		`Name : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("gada");`,
 		"Label : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;",
-		"Squares : Slices_Of_Integer.Slice := Slices_Of_Integer.From_Array ([1, 4]);",
-		"Start : Integer := 0;",
-		"After : Integer := 0;",
-		"function Seed return Integer is",
+		"Squares : Slices_Of_Int.Slice := Slices_Of_Int.From_Array ([1, 4]);",
+		"Start : Gada.Core.Ints.Int := 0;",
+		"After : Gada.Core.Ints.Int := 0;",
+		"function Seed return Gada.Core.Ints.Int is",
 		"procedure Bump (Name : String) is",
 		"Counter := Counter + 3;",
 		"begin",
@@ -497,7 +501,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	wantInOrder(t, files["main_types.ads"], "package Main_Types is", "Total : Integer := 0;", "First : Integer := 0;", "end Main_Types;")
+	wantInOrder(t, files["main_types.ads"], "package Main_Types is", "Total : Gada.Core.Ints.Int := 0;", "First : Gada.Core.Ints.Int := 0;", "end Main_Types;")
 	wantInOrder(t, files["main.adb"], "begin", "First := ", "Total := Total +")
 }
 
@@ -514,9 +518,9 @@ func Hit() { hits += base }`)
 	}
 	wantInOrder(t, files["main.adb"],
 		"package body Lib is",
-		"Hits : Integer := 0;",
-		"Base : Integer := 0;",
-		"function F return Integer is",
+		"Hits : Gada.Core.Ints.Int := 0;",
+		"Base : Gada.Core.Ints.Int := 0;",
+		"function F return Gada.Core.Ints.Int is",
 		"procedure Hit is",
 		"begin",
 		"Base := F;",
@@ -560,7 +564,7 @@ func main() {
 	_ = x
 	_ = f
 }`)
-	wantInOrder(t, out, "X : Integer := Ten - (-4);", "F : Long_Float := Two * (-1.5);")
+	wantInOrder(t, out, "X : Gada.Core.Ints.Int := Ten - (-4);", "F : Long_Float := Two * (-1.5);")
 }
 
 func TestExprAnyFindsCalls(t *testing.T) {
@@ -606,7 +610,7 @@ func main() {
 	done <- 1
 	close(done)
 }`)
-	wantInOrder(t, out, "Done : Channels_Of_Integer.Channel", "Channels_Of_Integer.Send (Done, 1);", "Channels_Of_Integer.Close (Done);")
+	wantInOrder(t, out, "Done : Channels_Of_Int.Channel", "Channels_Of_Int.Send (Done, 1);", "Channels_Of_Int.Close (Done);")
 }
 
 // TestEmitDefinePrefersPinnedStdlibType is the regression test for a
@@ -648,13 +652,13 @@ func main() {
 	_, _, _, _, _, _, _ = n, f, g, s, b, k, l
 }`)
 	wantInOrder(t, out,
-		"N : Integer := 4;",
+		"N : Gada.Core.Ints.Int := 4;",
 		"F : Long_Float := 3.5;",
 		"G : Long_Float := 8.0;",
 		`To_Unbounded_String ("ab")`,
 		"B : Boolean := True;",
-		"K : Integer := (-5);",
-		"L : Integer := 6;")
+		"K : Gada.Core.Ints.Int := (-5);",
+		"L : Gada.Core.Ints.Int := 6;")
 }
 
 // TestEmitFloatAndByteCompoundAssign: an untyped integer constant in a
@@ -678,9 +682,9 @@ func main() {
 	wantInOrder(t, out,
 		"F := F + 2.0;",
 		"if F = 1.0 then",
-		"Gada.Std.Bytes.Byte_Vectors.Replace_Element (Bs, 0 + 1, Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) + 1) mod 256));",
-		"Character'Val ((Gada.Core.Bits.Bit_Or (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1)), 32)) mod 256)",
-		"Character'Val ((Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1)) - Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1))) mod 256)")
+		"Gada.Std.Bytes.Byte_Vectors.Replace_Element (Bs, 0 + 1, Character'Val (Gada.Core.Ints.Uint8'Pos (Gada.Core.Ints.Uint8 (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1))) + 1)));",
+		"Character'Val (Gada.Core.Ints.Uint8'Pos (Gada.Core.Ints.Uint8 (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1))) or 32))",
+		"Character'Val (Gada.Core.Ints.Uint8'Pos (Gada.Core.Ints.Uint8 (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 0 + 1))) - Gada.Core.Ints.Uint8 (Character'Pos (Gada.Std.Bytes.Byte_Vectors.Element (Bs, 1 + 1)))))")
 }
 
 func TestEmitByteShiftRejected(t *testing.T) {
@@ -713,12 +717,12 @@ func k(flag int) {
 func main() { k(1) }`)
 	wantInOrder(t, out,
 		"Gada_Defer_Armed_1 : Boolean := False;",
-		"Gada_Defer_Arg_1 : Integer;",
+		"Gada_Defer_Arg_1 : Gada.Core.Ints.Int;",
 		"procedure Gada_Defer_Closure_1 is",
 		"if Gada_Defer_Armed_1 then",
 		"Print (Gada_Defer_Arg_1);",
 		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
-		"X : Integer := 1;",
+		"X : Gada.Core.Ints.Int := 1;",
 		"if Flag > 0 then",
 		"Gada_Defer_Arg_1 := X;",
 		"Gada_Defer_Armed_1 := True;",

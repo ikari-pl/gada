@@ -203,12 +203,6 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* either CI fails a PR whose *any* commit drops below threshold, or exclusions anchor to symbols instead of line numbers so they survive shifts.
 *Tracker:* `tools/coverage_gate.sh`; PR #45.
 
-### GADA `int` is 32 bits; Go's `int` is 64 bits
-*Where:* `compiler/internal/emit` (`typeName` maps Go `int` to Ada `Integer`, 32 bits in GNAT) and `runtime/src/gada-core-bits.*`. Every value outside −2³¹ … 2³¹−1 that a Go program computes in an `int` (a product, a sum, `1 << 31`, a hash) raises `Constraint_Error` in GADA (an unrecovered panic: `panic: runtime error: …` on stderr, exit status 2) where Go succeeds; nothing wraps silently. `Gada.Core.Bits.Shift_Left` computes Go's 64-bit result and raises only when that result does not fit `Integer`, so `0 << 40`, `x >> 40` and shifts whose 64-bit result wraps to a representable value match Go. Constant expressions are folded by the compiler from `go/types`' exact values, so an over-wide intermediate whose folded value fits (`Big >> 38` with `Big = 1 << 40`) works; one whose value does not fit is a compile-time error.
-*Why not fixed yet:* the width of `int` and the overflow semantics of every integer kind (Go wraps; Ada checks) are settled by ADR-0012 (accepted 2026-11-30: word-sized `int`, Go wrap-around; in `-mode=spark` signed overflow becomes a proof obligation); the Phase 9 numeric-types item implements it.
-*What "fixed" looks like:* `int` maps to a 64-bit type with Go's wrap-around semantics, and the conformance case `lang_overflow` matches `go run`.
-*Tracker:* `roadmap/09-language-completeness.md` "ADR + numeric types" item.
-
 ### Writing to a nil map succeeds silently
 *Where:* `runtime/src/gada-core-maps.*` and the map-assignment lowering in `compiler/internal/emit`. A Go map declared without `make` (`var m map[int]int`) is nil: reads return the zero value, and `m[k] = v` panics with "assignment to entry in nil map" (exit status 2). GADA's map value is an empty container rather than a nil one, so the write succeeds and the program carries on (found by the round-3 verification, 2026-12-01; present on `main` too).
 *Why not fixed yet:* needs a distinguishable nil state for map values, which the composites item reworks anyway.
@@ -228,6 +222,13 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* `roadmap/09-language-completeness.md` "Strings and composites as data" item.
 
 ## Resolved
+
+### GADA `int` is 32 bits; Go's `int` is 64 bits
+*Where:* `compiler/internal/emit` (`typeName` maps Go `int` to Ada `Integer`, 32 bits in GNAT) and `runtime/src/gada-core-bits.*`. Every value outside −2³¹ … 2³¹−1 that a Go program computes in an `int` (a product, a sum, `1 << 31`, a hash) raises `Constraint_Error` in GADA (an unrecovered panic: `panic: runtime error: …` on stderr, exit status 2) where Go succeeds; nothing wraps silently. `Gada.Core.Bits.Shift_Left` computes Go's 64-bit result and raises only when that result does not fit `Integer`, so `0 << 40`, `x >> 40` and shifts whose 64-bit result wraps to a representable value match Go. Constant expressions are folded by the compiler from `go/types`' exact values, so an over-wide intermediate whose folded value fits (`Big >> 38` with `Big = 1 << 40`) works; one whose value does not fit is a compile-time error.
+*Why not fixed yet:* the width of `int` and the overflow semantics of every integer kind (Go wraps; Ada checks) are settled by ADR-0012 (accepted 2026-11-30: word-sized `int`, Go wrap-around; in `-mode=spark` signed overflow becomes a proof obligation); the Phase 9 numeric-types item implements it.
+*What "fixed" looks like:* `int` maps to a 64-bit type with Go's wrap-around semantics, and the conformance case `lang_overflow` matches `go run`.
+*Tracker:* `roadmap/09-language-completeness.md` "ADR + numeric types" item.
+*Resolved:* 2026-12-01 (roadmap/09-language-completeness.md, numeric-types sub-item "Go `int` is the word-sized `Gada.Core.Ints.Int` and wraps"). Go `int` now emits as `Gada.Core.Ints.Int` (`System.Word_Size` bits: 64 on amd64/arm64) whose overridden operators wrap as Go's do; `%` is `rem`, bitwise operators are operator syntax, shifts are `Gada.Core.Ints.Shl`/`Shr`, and `Gada.Core.Bits` is retired. Runtime APIs keep `Integer` and the emitter converts at the call (ADR-0012 decision 6), so an index or a length outside `Integer` raises — Go's out-of-range panic. Regression tests: `Ints_Suite` (runtime/tests), `TestEmitIntIsGadaCoreInts` (compiler/internal/emit/ints_test.go) and the conformance case `lang_overflow`.
 
 ### `_ = expr` as a statement emits an illegal Ada `_` identifier
 *Where:* `compiler/internal/emit/emit.go` — assignment-statement lowering. Blank identifiers are handled in out-call positions only (a fresh `Discard_N` local, PR #45 commit fb3cb38); a plain `_ = expr` statement still lowers the LHS through `adaIdent("_")`, which is not a legal Ada name, so the emitted program does not compile.

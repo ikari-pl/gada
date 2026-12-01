@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Async.Channels.Bounded;
 with Gada.Async.Scheduler;
 with Ada.Unchecked_Conversion;
@@ -6,27 +7,27 @@ with System;
 
 package body P is
 
-   package Channels_Of_Integer is new Gada.Async.Channels.Bounded (Element_Type
-         => Integer);
+   package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type =>
+         Gada.Core.Ints.Int);
 
-   procedure Relay (Ping : Channels_Of_Integer.Channel; Pong :
-         Channels_Of_Integer.Channel) is
-      V : Integer;
+   procedure Relay (Ping : Channels_Of_Int.Channel; Pong :
+         Channels_Of_Int.Channel) is
+      V : Gada.Core.Ints.Int;
    begin
       declare
          Gada_Discard_OK : Boolean;
       begin
-         Channels_Of_Integer.Receive (Ping, V, Gada_Discard_OK);
+         Channels_Of_Int.Receive (Ping, V, Gada_Discard_OK);
       end;
-      Channels_Of_Integer.Send (Pong, V);
+      Channels_Of_Int.Send (Pong, V);
    end Relay;
 
    procedure Start is
-      A : Channels_Of_Integer.Channel := Channels_Of_Integer.Make (1);
-      B : Channels_Of_Integer.Channel := Channels_Of_Integer.Make (1);
+      A : Channels_Of_Int.Channel := Channels_Of_Int.Make (1);
+      B : Channels_Of_Int.Channel := Channels_Of_Int.Make (1);
       type Gada_Go_Closure_1 is record
-         Ping : Channels_Of_Integer.Channel;
-         Pong : Channels_Of_Integer.Channel;
+         Ping : Channels_Of_Int.Channel;
+         Pong : Channels_Of_Int.Channel;
       end record;
       type Gada_Go_Closure_1_Access is access Gada_Go_Closure_1;
       function Gada_Go_Closure_1_From_Address is new Ada.Unchecked_Conversion
@@ -35,8 +36,8 @@ package body P is
             (Gada_Go_Closure_1_Access, System.Address);
       procedure Gada_Go_Closure_1_Free is new Ada.Unchecked_Deallocation
             (Gada_Go_Closure_1, Gada_Go_Closure_1_Access);
-      function Gada_Allocate_Closure_1 (Ping : Channels_Of_Integer.Channel; Pong
-            : Channels_Of_Integer.Channel) return System.Address is
+      function Gada_Allocate_Closure_1 (Ping : Channels_Of_Int.Channel; Pong :
+            Channels_Of_Int.Channel) return System.Address is
       begin
          return Gada_Closure_Addr_1 (new Gada_Go_Closure_1'(Ping => Ping, Pong
                => Pong));
@@ -45,10 +46,8 @@ package body P is
          Gada_Go_Closure_1_Obj : Gada_Go_Closure_1_Access :=
                Gada_Go_Closure_1_From_Address (Gada.Async.Scheduler.Closure
                (Gada.Async.Scheduler.Current));
-         Ping : constant Channels_Of_Integer.Channel :=
-               Gada_Go_Closure_1_Obj.Ping;
-         Pong : constant Channels_Of_Integer.Channel :=
-               Gada_Go_Closure_1_Obj.Pong;
+         Ping : constant Channels_Of_Int.Channel := Gada_Go_Closure_1_Obj.Ping;
+         Pong : constant Channels_Of_Int.Channel := Gada_Go_Closure_1_Obj.Pong;
       begin
          Gada_Go_Closure_1_Free (Gada_Go_Closure_1_Obj);
          Relay (Ping, Pong);

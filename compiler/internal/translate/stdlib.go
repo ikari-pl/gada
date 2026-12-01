@@ -147,6 +147,7 @@ func (tr *translator) stdlibCall(c *ast.CallExpr) (*ir.Call, bool, error) {
 	}
 	if tr.info != nil {
 		call.ResultTypes = tr.goTypesToIR(tr.info.TypeOf(c))
+		call.ParamTypes = tr.stdlibParamTypes(c.Fun, len(args))
 	}
 	if hmacAlgo != "" {
 		call.ResultTypes = []ir.Type{&ir.NamedType{Name: "Hmac"}}
@@ -267,4 +268,32 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		return &ir.NamedType{Name: t.Obj().Name()}
 	}
 	return nil
+}
+
+// stdlibParamTypes resolves the Go type of the parameter each of n
+// arguments binds to, from the callee's signature (a variadic tail
+// repeats its element type). Arguments the translator rewrote keep
+// their position, so index i is argument i. nil when fun has no
+// signature in *types.Info.
+func (tr *translator) stdlibParamTypes(fun ast.Expr, n int) []ir.Type {
+	sig, ok := tr.info.TypeOf(fun).(*types.Signature)
+	if !ok {
+		return nil
+	}
+	params := sig.Params()
+	out := make([]ir.Type, n)
+	for i := 0; i < n && params.Len() > 0; i++ {
+		j := i
+		if j >= params.Len() {
+			j = params.Len() - 1
+		}
+		t := params.At(j).Type()
+		if sig.Variadic() && j == params.Len()-1 {
+			if sl, ok := t.(*types.Slice); ok {
+				t = sl.Elem()
+			}
+		}
+		out[i] = tr.goOneToIR(t)
+	}
+	return out
 }

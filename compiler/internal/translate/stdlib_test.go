@@ -893,3 +893,69 @@ func f(msg []byte) {
 		t.Fatalf("Sum256 result elem = %#v, want ByteType", c.ResultTypes[0])
 	}
 }
+
+// TestStdlibParamTypes: a stdlib call records the Go type of the
+// parameter each argument binds to, so the emitter can convert a Go
+// int to the port's Ada Integer (ADR-0012 decision 6). A variadic tail
+// repeats its element type; a callee without a signature yields nil.
+func TestStdlibParamTypes(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+import "strings"
+
+func f(s string, n int) {
+	_ = strings.Repeat(s, n)
+	_ = strings.NewReplacer("a", "b", "c", "d")
+}
+`
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, "x.go", src, parser.AllErrors)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if _, err = conf.Check("p", fset, []*ast.File{af}, info); err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	tr, err := newTranslator(af, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []*ast.CallExpr
+	ast.Inspect(af, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			calls = append(calls, c)
+		}
+		return true
+	})
+	repeat, ok, err := tr.stdlibCall(calls[0])
+	if !ok || err != nil {
+		t.Fatalf("Repeat: ok=%v err=%v", ok, err)
+	}
+	if len(repeat.ParamTypes) != 2 ||
+		repeat.ParamTypes[0].NodeKind() != "StringType" ||
+		repeat.ParamTypes[1].NodeKind() != "IntType" {
+		t.Fatalf("Repeat ParamTypes = %#v", repeat.ParamTypes)
+	}
+	repl, ok, err := tr.stdlibCall(calls[1])
+	if !ok || err != nil {
+		t.Fatalf("NewReplacer: ok=%v err=%v", ok, err)
+	}
+	if len(repl.ParamTypes) != 4 {
+		t.Fatalf("NewReplacer ParamTypes = %#v", repl.ParamTypes)
+	}
+	for i, pt := range repl.ParamTypes {
+		if pt == nil || pt.NodeKind() != "StringType" {
+			t.Errorf("NewReplacer ParamTypes[%d] = %#v, want StringType", i, pt)
+		}
+	}
+	if got := tr.stdlibParamTypes(&ast.Ident{Name: "nowhere"}, 1); got != nil {
+		t.Errorf("no signature: got %#v, want nil", got)
+	}
+}

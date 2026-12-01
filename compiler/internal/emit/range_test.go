@@ -25,13 +25,13 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Gada_Range_1 : constant Slices_Of_Integer.Slice := S;",
-		"for Gada_Index_1 in 0 .. Slices_Of_Integer.Len (Gada_Range_1) - 1 loop",
-		"I : Integer := Gada_Index_1;",
-		"V : Integer := Slices_Of_Integer.Element (Gada_Range_1, Gada_Index_1 + 1);",
+		"Gada_Range_1 : constant Slices_Of_Int.Slice := S;",
+		"for Gada_Index_1 in 0 .. Slices_Of_Int.Len (Gada_Range_1) - 1 loop",
+		"I : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada_Index_1);",
+		"V : Gada.Core.Ints.Int := Slices_Of_Int.Element (Gada_Range_1, Gada_Index_1 + 1);",
 		"end loop;",
 		// `for range s` declares no iteration variables.
-		"for Gada_Index_2 in 0 .. Slices_Of_Integer.Len (Gada_Range_2) - 1 loop", "null;", "end loop;")
+		"for Gada_Index_2 in 0 .. Slices_Of_Int.Len (Gada_Range_2) - 1 loop", "null;", "end loop;")
 }
 
 func TestRangeVectorSlices(t *testing.T) {
@@ -76,8 +76,8 @@ func main() {
 		"Gada_Offset_1 : Natural := 0;",
 		"while Gada_Offset_1 < Gada_Str_1'Length loop",
 		"Gada.Core.UTF8.Decode_Rune (Gada_Str_1, Gada_Str_1'First + Gada_Offset_1, Gada_Rune_1, Gada_Width_1);",
-		"I : Integer := Gada_Offset_1;",
-		"R : Integer := Gada_Rune_1;",
+		"I : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada_Offset_1);",
+		"R : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada_Rune_1);",
 		"Gada_Offset_1 := Gada_Offset_1 + Gada_Width_1;",
 		"end loop;")
 }
@@ -97,15 +97,15 @@ func main() {
 	}
 }`)
 	wantInOrder(t, out,
-		"Gada_Count_1 : constant Integer := 3;",
+		"Gada_Count_1 : constant Gada.Core.Ints.Int := 3;",
 		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
-		"I : Integer := Gada_Index_1;",
-		"Gada_Chan_2 : constant Channels_Of_Integer.Channel := C;",
-		"Gada_Value_2 : Integer;",
+		"I : Gada.Core.Ints.Int := Gada_Index_1;",
+		"Gada_Chan_2 : constant Channels_Of_Int.Channel := C;",
+		"Gada_Value_2 : Gada.Core.Ints.Int;",
 		"Gada_OK_2 : Boolean;",
-		"Channels_Of_Integer.Receive (Gada_Chan_2, Gada_Value_2, Gada_OK_2);",
+		"Channels_Of_Int.Receive (Gada_Chan_2, Gada_Value_2, Gada_OK_2);",
 		"exit when not Gada_OK_2;",
-		"V : Integer := Gada_Value_2;")
+		"V : Gada.Core.Ints.Int := Gada_Value_2;")
 }
 
 // TestRangeAssignForms: the `=` form assigns existing variables (and
@@ -129,7 +129,7 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop", "K := Gada_Index_1;",
-		"K := Gada_Index_2;", "W := Gada.Std.Strings.String_Vectors.Element (Gada_Range_2, Gada_Index_2 + 1);")
+		"K := Gada.Core.Ints.Int (Gada_Index_2);", "W := Gada.Std.Strings.String_Vectors.Element (Gada_Range_2, Gada_Index_2 + 1);")
 	// A non-unbounded String target (a parameter) gets To_String.
 	pkg := wrapPkg(&ir.Function{
 		Name:   "f",
@@ -190,7 +190,7 @@ func main() {
 		"Gada_Loop_1 : for Gada_Index_1 in 0 .. Gada_Count_1 - 1 loop",
 		"goto Gada_Continue_1;", "exit Gada_Loop_1;", "<<Gada_Continue_1>>", "end loop Gada_Loop_1;",
 		"Gada_Loop_2 : loop", "exit Gada_Loop_2;", "end loop Gada_Loop_2;",
-		"for I in 0 .. 3 - 1 loop", "goto Gada_Continue_3;", "<<Gada_Continue_3>>", "end loop;",
+		"for I in Gada.Core.Ints.Int range 0 .. 3 - 1 loop", "goto Gada_Continue_3;", "<<Gada_Continue_3>>", "end loop;",
 		"goto Gada_Continue_4;", "<<Gada_Continue_4>>", "Gada_Offset_2 := Gada_Offset_2 + Gada_Width_2;")
 }
 

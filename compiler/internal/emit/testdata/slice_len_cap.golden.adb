@@ -1,17 +1,19 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Slices;
 
 package body P is
 
-   package Slices_Of_Integer is new Gada.Core.Slices (Element_Type => Integer);
+   package Slices_Of_Int is new Gada.Core.Slices (Element_Type =>
+         Gada.Core.Ints.Int);
 
-   function Size (S : Slices_Of_Integer.Slice) return Integer is
+   function Size (S : Slices_Of_Int.Slice) return Gada.Core.Ints.Int is
    begin
-      return Slices_Of_Integer.Len (S);
+      return Gada.Core.Ints.Int (Slices_Of_Int.Len (S));
    end Size;
 
-   function Room (S : Slices_Of_Integer.Slice) return Integer is
+   function Room (S : Slices_Of_Int.Slice) return Gada.Core.Ints.Int is
    begin
-      return Slices_Of_Integer.Cap (S);
+      return Gada.Core.Ints.Int (Slices_Of_Int.Cap (S));
    end Room;
 
 end P;

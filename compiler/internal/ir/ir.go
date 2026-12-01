@@ -192,10 +192,15 @@ func (*Return) NodeKind() string { return "Return" }
 // (resolved from *types.Info at translate time) so the emitter can
 // declare `:=` targets — one entry for single-value calls, two for the
 // `(T, error)` out-call shape (`data, err := os.ReadFile(p)`).
+// ParamTypes, when set, holds the Go type of the parameter each Arg
+// binds to (nil where the IR does not model it); the emitter uses it to
+// convert at a runtime boundary, e.g. a Go `int` argument to a stdlib
+// port that takes Ada Integer (ADR-0012 decision 6).
 type Call struct {
 	Fun         Expr
 	Args        []Expr
 	ResultTypes []Type
+	ParamTypes  []Type
 }
 
 func (*Call) irStmt()          {}
@@ -1521,7 +1526,8 @@ func (s *Call) MarshalJSON() ([]byte, error) {
 		Fun         Expr   `json:"fun"`
 		Args        []Expr `json:"args"`
 		ResultTypes []Type `json:"resultTypes,omitempty"`
-	}{"Call", s.Fun, s.Args, s.ResultTypes})
+		ParamTypes  []Type `json:"paramTypes,omitempty"`
+	}{"Call", s.Fun, s.Args, s.ResultTypes, s.ParamTypes})
 }
 
 func (s *Call) UnmarshalJSON(b []byte) error {
@@ -1529,6 +1535,7 @@ func (s *Call) UnmarshalJSON(b []byte) error {
 		Fun         json.RawMessage   `json:"fun"`
 		Args        []json.RawMessage `json:"args"`
 		ResultTypes []json.RawMessage `json:"resultTypes"`
+		ParamTypes  []json.RawMessage `json:"paramTypes"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
@@ -1549,6 +1556,17 @@ func (s *Call) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		s.ResultTypes = append(s.ResultTypes, t)
+	}
+	for _, pt := range aux.ParamTypes {
+		if string(pt) == "null" {
+			s.ParamTypes = append(s.ParamTypes, nil)
+			continue
+		}
+		t, err := unmarshalType(pt)
+		if err != nil {
+			return err
+		}
+		s.ParamTypes = append(s.ParamTypes, t)
 	}
 	return nil
 }

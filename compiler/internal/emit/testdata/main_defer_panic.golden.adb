@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Defer;
 with Gada.Core.Panic;
@@ -6,7 +7,7 @@ with Gada.Core.Process;
 procedure Main is
 
    package Panic_Of_Integer is new Gada.Core.Panic
-     (Payload_Type => Integer,
+     (Payload_Type => Gada.Core.Ints.Int,
       Default      => 0);
 
    procedure Rescue is

@@ -129,6 +129,14 @@ package body Any_Values_Suite is
               "runtime error text");
       Assert (As_Error (R).all in Runtime_Error'Class,
               "its dynamic type is runtime.Error");
+      --  panic(v): a nil v becomes Go's PanicNilError, a runtime
+      --  error; any other v is itself.
+      Assert (Image (Panic_Value (To_Any (Gada.Std.Errors.No_Error)))
+              = "runtime error: panic called with nil argument",
+              "panic of a nil error");
+      Assert (As_Error (Panic_Value (Nil_Value)).all in Runtime_Error'Class,
+              "panic(nil) is a runtime.Error");
+      Assert (Panic_Value (To_Any (E)) = To_Any (E), "non-nil kept");
    end Test_Errors;
 
    --  Run Check, which must raise Constraint_Error with message Want.

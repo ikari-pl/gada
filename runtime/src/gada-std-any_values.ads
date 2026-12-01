@@ -76,6 +76,11 @@ package Gada.Std.Any_Values is
    --  error of dynamic type Runtime_Error.
    function From_Runtime_Error (Text : String) return Any_Value;
 
+   --  The value panic(V) raises: V itself, or for a nil V Go's
+   --  *runtime.PanicNilError (Go 1.21+), a runtime error, so that
+   --  recover() never returns nil for a panic that happened.
+   function Panic_Value (V : Any_Value) return Any_Value;
+
    ---------------------------------------------------------------
    --  Comparison and printing.
    ---------------------------------------------------------------

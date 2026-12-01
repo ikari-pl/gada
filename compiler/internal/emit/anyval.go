@@ -166,6 +166,10 @@ func (e *emitter) emitPanicStmt(b *ir.BuiltinCall) {
 	switch {
 	case isNilLit(b.Args[0]):
 		v = anyPkg + `.From_Runtime_Error ("runtime error: panic called with nil argument")`
+	case e.mayBeNilInterface(b.Args[0]):
+		// A nil error or `any` variable is panic(nil) too, decided at
+		// run time.
+		v = anyPkg + ".Panic_Value (" + e.emitAnyOperand(b.Args[0]) + ")"
 	default:
 		v = e.emitAnyOperand(b.Args[0])
 	}
@@ -173,6 +177,26 @@ func (e *emitter) emitPanicStmt(b *ir.BuiltinCall) {
 		return
 	}
 	e.println(panicPkg + ".Do_Panic (" + v + ");")
+}
+
+// mayBeNilInterface reports whether the panic operand x is an interface
+// value (an `any` or an error) that can be nil at run time.
+func (e *emitter) mayBeNilInterface(x ir.Expr) bool {
+	if c, ok := x.(*ir.Convert); ok {
+		switch c.From.(type) {
+		case *ir.ErrorType, *ir.AnyType:
+			return true
+		}
+		return false
+	}
+	if e.isAnyExpr(x) {
+		return true
+	}
+	if id, ok := x.(*ir.Ident); ok {
+		_, isErr := e.localTypes[id.Name].(*ir.ErrorType)
+		return isErr
+	}
+	return false
 }
 
 // emitRecoverExpr is recover(): the in-flight panic's value when the

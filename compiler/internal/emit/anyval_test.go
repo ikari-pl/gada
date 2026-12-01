@@ -70,13 +70,14 @@ func main() {
 		"if Gada.Std.Any_Values.Is_Nil (R) then",
 		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int'(3)));",
 		`Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any ("x"));`,
-		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Std.Errors.New_K",
+		// An error (or `any`) operand may be nil: panic(nil) at run time.
+		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.Panic_Value (Gada.Std.Any_Values.To_Any (Gada.Std.Errors.New_K",
 		`Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.From_Runtime_Error ("runtime error: panic called with nil argument"));`,
 		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (2.5));",
 		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (True));",
 		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int64'(7)));",
-		// h re-panics an `any` as is.
-		"Panic_Of_Any.Do_Panic (R);",
+		// h re-panics an `any` as is, unless it is nil.
+		"Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.Panic_Value (R));",
 		// main calls recover() directly: it takes the token too (never
 		// armed, so Go's nil).
 		"Gada_Recover_Token : constant Natural := Panic_Of_Any.Take_Recover_Token;",

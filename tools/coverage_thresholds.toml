@@ -128,8 +128,22 @@ reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [452, 453]
+lines = [487, 488]
 reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
+
+# Park_Sender's room-race arm (Stored = True): a receiver on another OS
+# thread drained the buffer (or parked on it) between the caller's
+# failed Try_Buffered_Send and Park_Sender, so Park_Sender stores the
+# value instead of parking beside free space (the lang_range_chan lost
+# wakeup). Same source-line gap as the close-race arm above, so no
+# deterministic test can force it; Channels_Suite.Test_Park_Sender_
+# Race_Does_Not_Strand_Sender crosses the window thousands of times and
+# usually covers it, but not on every run. Two lines.
+# Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
+[[exclude]]
+file = "runtime/src/gada-async-channels-bounded.adb"
+lines = [493, 494]
+reason = "Send Park_Sender room-race recheck — see runtime/COVERAGE.md"
 
 # Park_Receiver's race-recheck arms (Got=True / Closed=True). Mirror of
 # the Send-side race-window exclusion above: between Try_Buffered_
@@ -141,7 +155,7 @@ reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [531, 532, 533, 536, 537, 538]
+lines = [571, 572, 573, 576, 577, 578]
 reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE.md"
 
 # Channels.Unbounded mirror of the Channels.Bounded Park_Receiver

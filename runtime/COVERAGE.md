@@ -169,13 +169,13 @@ Added in PR #3 review feedback (gemini-code-assist comment #4).
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 452–453)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 487–488)*
 
 ```ada
-C.Ref.State.Park_Sender (Slot, Was_Closed);
+C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 452
-   raise Channel_Closed                               --  line 453
+   Free_Slot (Slot);                                  --  line 487
+   raise Channel_Closed                               --  line 488
      with "Gada.Async.Channels.Bounded.Send: closed during park";
 end if;
 ```
@@ -198,19 +198,46 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 531–533, 536–538)*
+#### `Send` — `Park_Sender` room-race recheck  *(lines 493–494)*
+
+```ada
+if Stored then
+   --  Room appeared between Try_Buffered_Send and Park_Sender.
+   Free_Slot (Slot);                                  --  line 493
+   return;                                            --  line 494
+end if;
+```
+
+`Park_Sender` also re-checks for room under its lock: if a receiver on
+another OS thread drained the buffer (or parked on it) after the
+caller's `Try_Buffered_Send` saw it full, `Park_Sender` stores the
+value or hands it to the parked receiver instead of queueing the
+sender. Before this re-check the sender parked beside a buffer that
+was not full; only a receive that finds a value promotes a parked
+sender, so it was never woken (`lang_range_chan` hung under parallel
+load; `lang_chan_stream` hung on every run).
+
+Same source-line gap as the close-race arm, so no deterministic test
+can land a receive inside it. `Channels_Suite.Test_Park_Sender_Race_
+Does_Not_Strand_Sender` streams 20,000 values through a cap-1 channel
+and crosses the window often enough to cover these lines on most runs
+(and to fail every run without the re-check), but not on every run, so
+they stay excluded. The same fault-injection seam would make them
+deterministic. Two lines.
+
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 571–573, 576–578)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 531
-   OK := True;          --  line 532
-   return;              --  line 533
+   Free_Slot (Slot);   --  line 571
+   OK := True;          --  line 572
+   return;              --  line 573
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 536
-   OK := False;         --  line 537
-   return;              --  line 538
+   Free_Slot (Slot);   --  line 576
+   OK := False;         --  line 577
+   return;              --  line 578
 end if;
 ```
 

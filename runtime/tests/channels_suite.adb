@@ -17,6 +17,7 @@
 
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Real_Time;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Scheduler;
@@ -52,7 +53,20 @@ package body Channels_Suite is
    Recv_Log     : Int_Log := [others => 0];
    Recv_Log_Len : Natural := 0;
 
+   --  Park-sender race test (Test_Park_Sender_Race_Does_Not_Strand_
+   --  Sender): a producer streams 1 .. Race_N through a cap-1 channel
+   --  while a consumer drains it. Counters are Atomic because main
+   --  watches them for progress while goroutines on other OS threads
+   --  write them.
+   Race_N : constant := 20_000;
+   Race_Consumed      : Natural := 0 with Atomic;
+   Race_Out_Of_Order  : Boolean := False with Atomic;
+   Race_Producer_Done : Boolean := False with Atomic;
+   Race_Consumer_Done : Boolean := False with Atomic;
+
    --  Body procedures used by Spawn.
+   procedure Race_Producer_Body;
+   procedure Race_Consumer_Body;
    procedure Sender_Body_Send_42;
    procedure Receiver_Body_Receive_Once;
    procedure Sender_Body_Then_Mark_Closed;
@@ -85,6 +99,36 @@ package body Channels_Suite is
       delay 0.02;
       Bound.Close (The_Channel);
    end Delayed_Closer_Body;
+
+   --  Streams 1 .. Race_N. Channel_Closed only arrives when the test
+   --  closes the channel to free a stranded producer after a stall.
+   procedure Race_Producer_Body is
+   begin
+      for I in 1 .. Race_N loop
+         Bound.Send (The_Channel, I);
+      end loop;
+      Race_Producer_Done := True;
+   exception
+      when Bound.Channel_Closed =>
+         Race_Producer_Done := True;
+   end Race_Producer_Body;
+
+   --  Blocking-Receive consumer (parks on an empty buffer); stops at
+   --  Race_N values or when a stall-recovery Close wakes it.
+   procedure Race_Consumer_Body is
+      V  : Integer := 0;
+      OK : Boolean;
+   begin
+      while Race_Consumed < Race_N loop
+         Bound.Receive (The_Channel, V, OK);
+         exit when not OK;
+         if V /= Race_Consumed + 1 then
+            Race_Out_Of_Order := True;
+         end if;
+         Race_Consumed := Race_Consumed + 1;
+      end loop;
+      Race_Consumer_Done := True;
+   end Race_Consumer_Body;
 
    --  ## Sender_Body_Send_42
    --
@@ -227,6 +271,13 @@ package body Channels_Suite is
         (T, Test_Main_Task_Receive_Poll_Closed_Gives_False'Access,
          "Main-task Receive polling an empty open channel returns "
          & "OK = False when a goroutine closes it mid-poll");
+      Register_Routine
+        (T, Test_Park_Sender_Race_Does_Not_Strand_Sender'Access,
+         "A sender whose Try_Buffered_Send found the buffer full "
+         & "stores its value instead of parking when a receiver "
+         & "drained the buffer before its Park_Sender — streaming "
+         & "through a cap-1 channel never strands the sender beside "
+         & "an empty buffer (lang_range_chan lost-wakeup regression)");
    end Register_Tests;
 
    ---------------------------------------------------------------
@@ -880,5 +931,144 @@ package body Channels_Suite is
               & "must return OK = False");
       Gada.Async.Scheduler.Shutdown;
    end Test_Main_Task_Receive_Poll_Closed_Gives_False;
+
+   procedure Test_Park_Sender_Race_Does_Not_Strand_Sender
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use type Ada.Real_Time.Time;
+      use type Ada.Real_Time.Time_Span;
+
+      --  No progress for this long means a stranded sender: every
+      --  transfer takes microseconds, even on a loaded machine.
+      Stall_Limit : constant Ada.Real_Time.Time_Span :=
+        Ada.Real_Time.Seconds (2);
+
+      Unused_G : Gada.Async.Scheduler.Goroutine_Id;
+
+      --  On a stall, record the channel state (the bug's signature is
+      --  Length = 0 with a parked sender) and Close the channel so the
+      --  stranded goroutines wake and Shutdown can join them.
+      procedure Recover_From_Stall (Parked : out Natural);
+      procedure Recover_From_Stall (Parked : out Natural) is
+      begin
+         Parked := Bound.Senders_Waiting (The_Channel);
+         if not Bound.Is_Closed (The_Channel) then
+            Bound.Close (The_Channel);
+         end if;
+      end Recover_From_Stall;
+
+      --  Main joins the goroutines before Shutdown (bounded, so a
+      --  regression fails the assertion instead of hanging the suite).
+      procedure Join (Need_Consumer : Boolean);
+      procedure Join (Need_Consumer : Boolean) is
+      begin
+         for Attempt in 1 .. 2_000 loop
+            exit when Race_Producer_Done
+              and then (Race_Consumer_Done or else not Need_Consumer);
+            delay 0.001;
+         end loop;
+      end Join;
+
+      Received     : Natural := 0;
+      Stalled      : Boolean := False;
+      Stall_Len    : Natural := 0;
+      Stall_Parked : Natural := 0;
+      Last_Seen    : Natural := 0;
+      Last_Change  : Ada.Real_Time.Time;
+      V            : Integer := 0;
+      OK           : Boolean;
+      Got          : Boolean;
+   begin
+      --  The window: the sender's Try_Buffered_Send sees a full
+      --  buffer and releases the channel lock; a receiver on another
+      --  OS thread drains the buffer; the sender's Park_Sender then
+      --  queued it beside an empty buffer. Only a receive that finds
+      --  a value promotes a parked sender, so nothing ever woke it.
+      --  The window is a few instructions wide, so the test drives
+      --  Race_N transfers through a cap-1 channel (each one fills the
+      --  buffer) to cross it many times.
+
+      --  Phase 1 — lang_range_chan's shape: a goroutine producer and
+      --  a main-task receiver. Main spins on Try_Receive (the same
+      --  Try_Buffered_Receive call its Main_Block poll makes, minus
+      --  the 1 ms sleep) so it drains the buffer as often as it can.
+      The_Channel := Bound.Make (Capacity => 1);
+      Race_Consumed := 0;
+      Race_Out_Of_Order := False;
+      Race_Producer_Done := False;
+      Race_Consumer_Done := False;
+      Gada.Async.Scheduler.Shutdown;
+      Gada.Async.Scheduler.Init (Workers => 2);
+
+      Unused_G := Gada.Async.Scheduler.Spawn (Race_Producer_Body'Access);
+      Last_Change := Ada.Real_Time.Clock;
+      while Received < Race_N loop
+         Bound.Try_Receive (The_Channel, V, OK, Got);
+         if Got and then OK then
+            if V /= Received + 1 then
+               Race_Out_Of_Order := True;
+            end if;
+            Received := Received + 1;
+            Last_Change := Ada.Real_Time.Clock;
+         elsif Ada.Real_Time.Clock - Last_Change > Stall_Limit then
+            Stalled := True;
+            Stall_Len := Bound.Length (The_Channel);
+            Recover_From_Stall (Stall_Parked);
+            exit;
+         end if;
+      end loop;
+      Join (Need_Consumer => False);
+      Gada.Async.Scheduler.Shutdown;
+
+      Assert (not Stalled,
+              "main-task receiver stalled after" & Received'Image
+              & " of" & Race_N'Image & " values with Length ="
+              & Stall_Len'Image & " and Senders_Waiting ="
+              & Stall_Parked'Image
+              & " — a sender parked beside a non-full buffer");
+      Assert (not Race_Out_Of_Order,
+              "main-task receiver saw values out of send order");
+
+      --  Phase 2 — goroutine producer and goroutine consumer (blocking
+      --  Receive, so the consumer parks too) on separate workers. The
+      --  stranded shape is a parked sender AND a parked receiver
+      --  around an empty buffer; main watches the consumed count.
+      The_Channel := Bound.Make (Capacity => 1);
+      Race_Consumed := 0;
+      Race_Out_Of_Order := False;
+      Race_Producer_Done := False;
+      Race_Consumer_Done := False;
+      Gada.Async.Scheduler.Init (Workers => 2);
+
+      Unused_G := Gada.Async.Scheduler.Spawn (Race_Consumer_Body'Access);
+      Unused_G := Gada.Async.Scheduler.Spawn (Race_Producer_Body'Access);
+      Last_Seen := 0;
+      Last_Change := Ada.Real_Time.Clock;
+      while not Race_Consumer_Done loop
+         if Race_Consumed /= Last_Seen then
+            Last_Seen := Race_Consumed;
+            Last_Change := Ada.Real_Time.Clock;
+         elsif Ada.Real_Time.Clock - Last_Change > Stall_Limit then
+            Stalled := True;
+            Stall_Len := Bound.Length (The_Channel);
+            Recover_From_Stall (Stall_Parked);
+            exit;
+         end if;
+         delay 0.001;
+      end loop;
+      Join (Need_Consumer => True);
+      Gada.Async.Scheduler.Shutdown;
+
+      Assert (not Stalled,
+              "goroutine receiver stalled after" & Last_Seen'Image
+              & " of" & Race_N'Image & " values with Length ="
+              & Stall_Len'Image & " and Senders_Waiting ="
+              & Stall_Parked'Image
+              & " — a sender parked beside a non-full buffer");
+      Assert (Race_Consumed = Race_N and then not Race_Out_Of_Order,
+              "goroutine receiver got" & Race_Consumed'Image & " of"
+              & Race_N'Image & " values (or out of order)");
+   end Test_Park_Sender_Race_Does_Not_Strand_Sender;
 
 end Channels_Suite;

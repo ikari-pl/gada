@@ -110,9 +110,14 @@ package body Gada.Async.Channels.Bounded is
       --  caller so the address survives across the Park / Unpark /
       --  Switch_To dance. Returns Closed => True if the channel is
       --  closed (in which case the caller raises Channel_Closed
-      --  without parking).
+      --  without parking). Returns Stored => True, without parking,
+      --  if room appeared since the caller's Try_Buffered_Send: a
+      --  receiver drained the buffer (or parked) in that window, and
+      --  nothing would ever promote a sender parked beside a buffer
+      --  that is not full.
       procedure Park_Sender
         (Slot    : Wait_Slot_Access;
+         Stored  : out Boolean;
          Closed  : out Boolean);
 
       --  Try_Buffered_Receive: pull V from the ring buffer. Returns
@@ -156,6 +161,14 @@ package body Gada.Async.Channels.Bounded is
       function  Receivers_Waiting   return Natural;
 
    private
+      --  Hand V to the first parked receiver, or append it to the
+      --  ring buffer; Stored => False when the buffer is full and no
+      --  receiver waits. Shared by Try_Buffered_Send and Park_Sender
+      --  so both decide "room?" from the same state under one lock.
+      procedure Store_Or_Handoff
+        (V      : Element_Type;
+         Stored : out Boolean);
+
       Buf     : Slot_Array (1 .. Cap);
       Head    : Positive := 1;
       Tail    : Positive := 1;
@@ -181,7 +194,16 @@ package body Gada.Async.Channels.Bounded is
             return;
          end if;
          Closed := False;
+         Store_Or_Handoff (V, Stored);
+      end Try_Buffered_Send;
 
+      ---------------------------------------------------------------
+
+      procedure Store_Or_Handoff
+        (V      : Element_Type;
+         Stored : out Boolean)
+      is
+      begin
          --  Direct hand-off: if a receiver is parked, the buffer is
          --  necessarily empty (a non-empty buffer would have served
          --  the receiver before parking). Write V into the receiver's
@@ -210,25 +232,38 @@ package body Gada.Async.Channels.Bounded is
 
          --  Buffer full and no parked receiver — caller must park.
          Stored := False;
-      end Try_Buffered_Send;
+      end Store_Or_Handoff;
 
       ---------------------------------------------------------------
 
       procedure Park_Sender
         (Slot   : Wait_Slot_Access;
+         Stored : out Boolean;
          Closed : out Boolean)
       is
       begin
          --  The caller already failed Try_Buffered_Send for "buffer
-         --  full," but the channel could have been closed since. Re-
-         --  check under the same protected lock to avoid a racy
-         --  Send-after-close that slips through.
+         --  full," but the lock was released in between, so re-check
+         --  everything under this one:
+         --    * the channel could have been closed since — avoid a
+         --      racy Send-after-close that slips through;
+         --    * a receiver could have drained the buffer (or parked
+         --      on it) since. Only a receive that finds the buffer
+         --      non-empty promotes a parked sender, so parking next
+         --      to free space would strand this sender forever (the
+         --      lost wakeup behind lang_range_chan's intermittent
+         --      hang under load; see Chan_Park_Sender_Race in
+         --      channel_bounded_suite). Store or hand off instead.
          if Closed_F then
+            Stored := False;
             Closed := True;
             return;
          end if;
          Closed := False;
-         Senders.Append (Slot);
+         Store_Or_Handoff (Slot.Value, Stored);
+         if not Stored then
+            Senders.Append (Slot);
+         end if;
       end Park_Sender;
 
       ---------------------------------------------------------------
@@ -447,11 +482,16 @@ package body Gada.Async.Channels.Bounded is
                              Value          => V,
                              OK             => True,
                              Closed_On_Wake => False);
-      C.Ref.State.Park_Sender (Slot, Was_Closed);
+      C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
       if Was_Closed then
          Free_Slot (Slot);
          raise Channel_Closed
            with "Gada.Async.Channels.Bounded.Send: closed during park";
+      end if;
+      if Stored then
+         --  Room appeared between Try_Buffered_Send and Park_Sender.
+         Free_Slot (Slot);
+         return;
       end if;
 
       Scheduler.Park;

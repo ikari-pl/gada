@@ -1,22 +1,53 @@
 --  Gada.Core.Memory.Stacks body — thin layer over the switch protocol
---  in gada_core_memory_roots.c (bound in the private Libgc child).
+--  in gada_core_memory_roots.c (bound in the private Libgc child), plus
+--  the secondary stack of each coroutine.
 
+with Ada.Unchecked_Conversion;
 with Interfaces.C;
+
+--  GNAT offers no public way to create a secondary stack or to change
+--  which one a task uses.
+pragma Warnings (Off, "*internal GNAT unit*");
+with System.Parameters;
+with System.Secondary_Stack;
+with System.Soft_Links;
+pragma Warnings (On, "*internal GNAT unit*");
 
 with Gada.Core.Memory.Libgc;
 
 package body Gada.Core.Memory.Stacks is
 
+   package SS renames System.Secondary_Stack;
+
+   function To_Secondary is new Ada.Unchecked_Conversion
+     (Source => System.Address, Target => SS.SS_Stack_Ptr);
+
+   --  Initial size of a coroutine's secondary stack; GNAT grows it from
+   --  the heap on demand.
+   Secondary_Size : constant := 8 * 1024;
+
    function Allocate
      (Size : System.Storage_Elements.Storage_Count) return System.Address
    is
+      Secondary : SS.SS_Stack_Ptr := null;
+      Low       : System.Address;
    begin
-      return Libgc.Gada_Stack_Allocate (Interfaces.C.size_t (Size));
+      SS.SS_Init (Secondary, System.Parameters.Size_Type'(Secondary_Size));
+      Low := Libgc.Gada_Stack_Allocate
+        (Interfaces.C.size_t (Size), Secondary.all'Address, Secondary_Size);
+      if System."=" (Low, System.Null_Address) then
+         SS.SS_Free (Secondary);
+      end if;
+      return Low;
    end Allocate;
 
    procedure Free (Low : System.Address) is
+      Secondary : SS.SS_Stack_Ptr :=
+        To_Secondary (Libgc.Gada_Stack_Secondary (Low));
    begin
+      --  Unlink it from the collector's list before it goes away.
       Libgc.Gada_Stack_Free (Low);
+      SS.SS_Free (Secondary);
    end Free;
 
    procedure Switch
@@ -24,13 +55,20 @@ package body Gada.Core.Memory.Stacks is
       To        : System.Address;
       Do_Switch : Switch_Procedure)
    is
+      Mine : constant SS.SS_Stack_Ptr := System.Soft_Links.Get_Sec_Stack.all;
    begin
-      Libgc.Gada_Switch (From, To, Libgc.Switch_Proc (Do_Switch));
+      Libgc.Gada_Switch
+        (From, To, Libgc.Switch_Proc (Do_Switch), Mine.all'Address);
+      --  Back on this stack, on the same thread (coroutines never
+      --  migrate, ADR-0007 section 4), which may have run others.
+      System.Soft_Links.Set_Sec_Stack.all (Mine);
    end Switch;
 
-   procedure Entered is
+   procedure Entered (Low : System.Address) is
    begin
       Libgc.Gada_Stack_Entered;
+      System.Soft_Links.Set_Sec_Stack.all
+        (To_Secondary (Libgc.Gada_Stack_Secondary (Low)));
    end Entered;
 
 end Gada.Core.Memory.Stacks;

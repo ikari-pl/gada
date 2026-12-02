@@ -10,20 +10,28 @@
 with Interfaces.C;
 with System.Address_To_Access_Conversions;
 
+--  Where a task's secondary stack hangs; there is no public way to it.
+pragma Warnings (Off, "*internal GNAT unit*");
+with System.Soft_Links;
+pragma Warnings (On, "*internal GNAT unit*");
+
 with Gada.Core.Memory.Libgc;
 
 package body Gada.Core.Memory is
 
    use type Interfaces.C.int;
 
+   function Secondary_Stack return System.Address is
+     (System.Soft_Links.Get_Sec_Stack.all.all'Address);
+
    procedure Initialize is
    begin
-      Libgc.Gada_Initialize;
+      Libgc.Gada_Initialize (Secondary_Stack);
    end Initialize;
 
    procedure Register_Thread is
    begin
-      Libgc.Gada_Register_Thread;
+      Libgc.Gada_Register_Thread (Secondary_Stack);
    end Register_Thread;
 
    procedure Unregister_Thread is

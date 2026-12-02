@@ -209,6 +209,74 @@ package body Scheduler_Suite is
       return Spawn (Payload_Body'Access, Payload_Address (P));
    end Spawn_Payload;
 
+   --  Cells held only by unconstrained function results, which GNAT keeps
+   --  on the secondary stack: one list in its first chunk, one in a chunk
+   --  it adds from the heap. Checked after a collection by another
+   --  goroutine (this one parked) and after its own (running).
+   Sec_Small : Ref_List (1 .. Small_List);
+   Sec_Big   : Ref_List (1 .. Big_List);
+
+   Sec_Lost_Parked  : Natural := Natural'Last with Atomic;
+   Sec_Lost_Running : Natural := Natural'Last with Atomic;
+   Sec_Intact       : Natural := 0 with Atomic;
+
+   function Sec_Lost return Natural is
+     (Collected_Count (Sec_Small) + Collected_Count (Sec_Big));
+
+   procedure Sec_Holder_Body;
+   procedure Sec_Holder_Body is
+      Small : constant Addr_List := Secondary_Cells (Sec_Small);
+      Big   : constant Addr_List := Secondary_Cells (Sec_Big);
+   begin
+      Gada.Async.Scheduler.Yield;  --  Sec_Collector_Body runs
+      Sec_Lost_Parked := Sec_Lost;
+      Gada.Core.Memory.Collect;
+      Sec_Lost_Running := Sec_Lost;
+      Sec_Intact := Intact_Count (Small) + Intact_Count (Big);
+   end Sec_Holder_Body;
+
+   procedure Sec_Collector_Body;
+   procedure Sec_Collector_Body is
+   begin
+      Gada.Core.Memory.Collect;
+   end Sec_Collector_Body;
+
+   --  Goroutines interleaving on one worker while String temporaries are
+   --  live (a concatenation whose operands yield).
+   Text_Goroutines : constant := 20;
+
+   Text_Seq  : aliased Atomic_Count := 0;
+   Text_Done : aliased Atomic_Count := 0;
+   Text_Bad  : aliased Atomic_Count := 0;
+
+   function Slow_Text (C : Character; N : Positive) return String;
+   function Slow_Text (C : Character; N : Positive) return String is
+   begin
+      Gada.Async.Scheduler.Yield;
+      return [1 .. N => C];
+   end Slow_Text;
+
+   procedure Text_Body;
+   procedure Text_Body is
+      Id     : constant Natural :=
+        Natural (Count_Ops.Atomic_Fetch_And_Add (Text_Seq, 1));
+      Len    : constant Positive := 50 * (Id + 1);
+      A      : constant Character := Character'Val (65 + Id);
+      Wanted : constant String (1 .. 2 * Len) :=
+        String'([1 .. Len => A]) & String'([1 .. Len => 'z']);
+   begin
+      for Round in 1 .. 50 loop
+         if Slow_Text (A, Len) & Slow_Text ('z', Len) /= Wanted then
+            Count_Ops.Atomic_Add (Text_Bad, 1);
+         end if;
+      end loop;
+      Count_Ops.Atomic_Add (Text_Done, 1);
+   exception
+      --  A corrupted secondary stack can also raise.
+      when others =>
+         Count_Ops.Atomic_Add (Text_Bad, 1);
+   end Text_Body;
+
    --  A goroutine that stays alive until Spawned_Release, or Spin_Limit.
    Spawned_Release : Boolean := False with Atomic;
 
@@ -824,6 +892,13 @@ package body Scheduler_Suite is
         (T, Test_Pending_Spawn_Payload_Is_Scanned'Access,
          "cells only in a not-yet-started goroutine's payload survive a"
          & " collection");
+      Register_Routine
+        (T, Test_Goroutine_Secondary_Stack_Is_Scanned'Access,
+         "cells only on a goroutine's secondary stack survive a"
+         & " collection, parked and running");
+      Register_Routine
+        (T, Test_Goroutines_Do_Not_Share_A_Secondary_Stack'Access,
+         "goroutines that yield with String temporaries live keep them");
       Register_Routine
         (T, Test_Spawn_From_Plain_Task_Under_Collection'Access,
          "Spawn from a task libgc does not know is safe while the main"
@@ -1642,6 +1717,53 @@ package body Scheduler_Suite is
               & Kept'Image & ", intact" & Payload_Intact'Image
               & " of" & N_Cells'Image);
    end Test_Pending_Spawn_Payload_Is_Scanned;
+
+   procedure Test_Goroutine_Secondary_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      G1, G2 : Goroutine_Id;
+      pragma Unreferenced (G1, G2);
+   begin
+      Sec_Lost_Parked := Natural'Last;
+      Sec_Lost_Running := Natural'Last;
+      Sec_Intact := 0;
+      --  One worker: the collector goroutine runs while the holder is
+      --  yielded, and only then.
+      Init (Workers => 1);
+      G1 := Spawn (Sec_Holder_Body'Access);
+      G2 := Spawn (Sec_Collector_Body'Access);
+      Shutdown;
+      Assert (Sec_Lost_Parked = 0 and then Sec_Lost_Running = 0
+                and then Sec_Intact = Small_List + Big_List,
+              "cells on a goroutine's secondary stack: lost"
+              & Sec_Lost_Parked'Image & " while parked,"
+              & Sec_Lost_Running'Image & " while running, intact"
+              & Sec_Intact'Image);
+   end Test_Goroutine_Secondary_Stack_Is_Scanned;
+
+   procedure Test_Goroutines_Do_Not_Share_A_Secondary_Stack
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Text_Seq := 0;
+      Text_Done := 0;
+      Text_Bad := 0;
+      Init (Workers => 1);
+      for I in 1 .. Text_Goroutines loop
+         declare
+            G : constant Goroutine_Id := Spawn (Text_Body'Access);
+            pragma Unreferenced (G);
+         begin
+            null;
+         end;
+      end loop;
+      Shutdown;
+      Assert (Text_Done = Text_Goroutines and then Text_Bad = 0,
+              "finished" & Text_Done'Image & " of" & Text_Goroutines'Image
+              & " goroutines," & Text_Bad'Image & " corrupted strings");
+   end Test_Goroutines_Do_Not_Share_A_Secondary_Stack;
 
    --  Spawning must not allocate from libgc, which could start a
    --  collection on the spawning thread and abort the process

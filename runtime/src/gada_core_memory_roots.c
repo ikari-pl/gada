@@ -45,7 +45,11 @@
  * lock, so the hook - which runs with that lock held and the world
  * stopped - always sees consistent lists.
  *
- * One more kind of memory is pushed by the same hook:
+ * Two more kinds of memory are pushed by the same hook:
+ *
+ *   - SECONDARY STACKS, where GNAT puts results of caller-unknown size
+ *     (unconstrained arrays, class-wide values). Every stack in the list,
+ *     a thread's own or a coroutine's, has one; see push_secondary.
  *
  *   - SCANNED BLOCKS (Gada.Core.Memory.Allocate_Uncollectable): records
  *     outside the collected heap that hold collected pointers. They are
@@ -65,6 +69,8 @@
 
 #include <pthread.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 struct GC_stack_base {
@@ -88,6 +94,27 @@ extern void GC_push_all_eager(void *, void *);
 extern void GC_set_push_other_roots(GC_push_other_roots_proc);
 extern GC_push_other_roots_proc GC_get_push_other_roots(void);
 
+/* GNAT's System.Secondary_Stack.SS_Chunk and SS_Stack on 64-bit targets.
+   They are private there, so the layout is repeated here (checked with
+   -gnatR2 on GNAT 14.2 x86-64 Linux and GNAT 15.1 aarch64 macOS) and
+   check_secondary stops the program if a toolchain lays them out
+   differently. */
+typedef struct ss_chunk {
+    int64_t size;
+    struct ss_chunk *next;
+    int64_t size_up_to_chunk;
+    _Alignas(16) char memory[];
+} ss_chunk;
+
+typedef struct {
+    int64_t default_chunk_size;
+    unsigned char freeable;
+    int64_t high_water_mark;
+    int64_t top_byte; /* 1-based first free byte of top_chunk->memory */
+    ss_chunk *top_chunk;
+    _Alignas(16) char static_chunk[];
+} ss_stack;
+
 /* One scanned stack: a coroutine stack, or a thread's own stack. */
 typedef struct gada_stack {
     struct gada_stack *prev;
@@ -96,12 +123,14 @@ typedef struct gada_stack {
     void *sp;    /* stack pointer saved when it was switched away from;
                     NULL while it has never run */
     int running; /* 1 while some thread executes on it */
+    ss_stack *secondary; /* its secondary stack */
 } gada_stack;
 
 /* A coroutine stack is one malloc block: this header, then the stack
    proper. The stack's low address is the libco handle (co_derive places
    its register save area there), so header = handle - GADA_STACK_HDR. */
 #define GADA_STACK_HDR 64
+_Static_assert(sizeof(gada_stack) <= GADA_STACK_HDR, "stack header");
 
 /* Every stack that may be parked. Changed only under the allocator lock. */
 static gada_stack *stacks_head = NULL;
@@ -155,25 +184,67 @@ static void unlink_stack(gada_stack *s)
     s->prev = s->next = NULL;
 }
 
-/* Push every stack nobody is running on and every scanned block. Runs
-   with the allocator lock held and the world stopped. A running stack is
-   scanned by libgc itself through its thread (sp .. the bottom Switch
-   recorded). */
+/* Push the used part of a secondary stack: every chunk below the top one,
+   and the top one up to its first free byte. A running thread may have
+   been stopped half-way through writing its two-word Top (an allocation
+   or a release), so there the top chunk is pushed whole: whichever of the
+   two chunks Top names, everything live lies in it or below it. Chunks
+   above the top are free and may be mid-deallocation: not touched. */
+static void push_secondary(ss_stack *ss, int running)
+{
+    ss_chunk *top = ss->top_chunk;
+    ss_chunk *c;
+
+    for (c = (ss_chunk *)ss->static_chunk; c != NULL && c != top; c = c->next)
+        GC_push_all_eager(c->memory, c->memory + c->size);
+    if (c != NULL)
+        GC_push_all_eager(c->memory,
+                          c->memory + (running ? c->size : ss->top_byte - 1));
+}
+
+/* Push every stack nobody is running on, every secondary stack and every
+   scanned block. Runs with the allocator lock held and the world stopped.
+   A running stack is scanned by libgc itself through its thread (sp ..
+   the bottom Switch recorded). */
 static void push_roots(void)
 {
     gada_stack *s;
     gada_block *b;
 
-    for (s = stacks_head; s != NULL; s = s->next)
+    for (s = stacks_head; s != NULL; s = s->next) {
         if (!s->running && s->sp != NULL)
             GC_push_all_eager(s->sp, s->hi);
+        /* A stack neither running nor parked has never run, or belongs to
+           a thread that is not registered and so was not stopped. */
+        if (s->running || s->sp != NULL)
+            push_secondary(s->secondary, s->running);
+    }
     for (b = blocks_head; b != NULL; b = b->next)
         GC_push_all_eager(b->payload, b->payload + b->size);
     if (previous_push != NULL)
         previous_push();
 }
 
-static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+/* Record the calling (registered) thread's own stack as a scannable
+   stack. Its cold end is the bottom libgc recorded for the thread. */
+static void attach_thread(void *secondary)
+{
+    struct GC_stack_base sb;
+
+    ts.gc_handle = GC_get_my_stackbottom(&sb);
+    ts.native.hi = (char *)sb.mem_base;
+    ts.native.sp = NULL;
+    ts.native.running = 1;
+    ts.native.secondary = secondary;
+    ts.current = &ts.native;
+    GC_alloc_lock();
+    link_stack(&ts.native);
+    GC_alloc_unlock();
+    ts.registered = 1;
+}
+
+/* gada_gc_initialize's argument, for initialize_once. */
+static __thread void *init_secondary;
 
 static void initialize_once(void)
 {
@@ -185,39 +256,30 @@ static void initialize_once(void)
     previous_push = GC_get_push_other_roots();
     GC_set_push_other_roots(push_roots);
     GC_alloc_unlock();
+    /* Attach the main thread, which GC_init registered: its secondary
+       stack must be a root even if it never switches. */
+    if (GC_thread_is_registered())
+        attach_thread(init_secondary);
 }
 
-void gada_gc_initialize(void)
+/* secondary is the calling thread's current secondary stack. */
+void gada_gc_initialize(void *secondary)
 {
-    pthread_once(&init_once, initialize_once);
-}
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
 
-/* Record the calling (registered) thread's own stack as a scannable
-   stack. Its cold end is the bottom libgc recorded for the thread. */
-static void attach_thread(void)
-{
-    struct GC_stack_base sb;
-
-    ts.gc_handle = GC_get_my_stackbottom(&sb);
-    ts.native.hi = (char *)sb.mem_base;
-    ts.native.sp = NULL;
-    ts.native.running = 1;
-    ts.current = &ts.native;
-    GC_alloc_lock();
-    link_stack(&ts.native);
-    GC_alloc_unlock();
-    ts.registered = 1;
+    init_secondary = secondary;
+    pthread_once(&once, initialize_once);
 }
 
 /* Register the calling thread (a scheduler worker) with the collector. */
-void gada_gc_register_thread(void)
+void gada_gc_register_thread(void *secondary)
 {
     struct GC_stack_base sb;
 
-    gada_gc_initialize();
+    gada_gc_initialize(secondary);
     GC_get_stack_base(&sb);
     GC_register_my_thread(&sb);
-    attach_thread();
+    attach_thread(secondary);
 }
 
 /* Undo gada_gc_register_thread. Must run on the thread's own stack. */
@@ -237,15 +299,34 @@ int gada_gc_thread_is_registered(void)
     return GC_is_init_called() && GC_thread_is_registered();
 }
 
+/* Stop the program if a secondary stack fresh from SS_Init is not laid
+   out as ss_stack says: scanning it would miss live pointers. */
+static void check_secondary(const ss_stack *ss, size_t size)
+{
+    const ss_chunk *c = (const ss_chunk *)ss->static_chunk;
+
+    if (ss->default_chunk_size == (int64_t)size && ss->top_byte == 1
+        && ss->top_chunk == c && c->size == (int64_t)size
+        && c->next == NULL && c->size_up_to_chunk == 0)
+        return;
+    fputs("fatal error: gada: this GNAT's secondary stack layout is not the"
+          " one gada_core_memory_roots.c knows\n", stderr);
+    abort();
+}
+
 /* Allocate a coroutine stack of size bytes; returns its low address
-   (the libco handle to pass to co_derive), or NULL. */
-void *gada_gc_stack_allocate(size_t size)
+   (the libco handle to pass to co_derive), or NULL. secondary is its
+   fresh secondary stack, of secondary_size bytes. */
+void *gada_gc_stack_allocate(size_t size, void *secondary,
+                             size_t secondary_size)
 {
     char *block = malloc(GADA_STACK_HDR + size);
     gada_stack *s = (gada_stack *)block;
 
     if (block == NULL)
         return NULL;
+    check_secondary(secondary, secondary_size);
+    s->secondary = secondary;
     s->hi = block + GADA_STACK_HDR + size;
     s->sp = NULL;
     s->running = 0;
@@ -253,6 +334,12 @@ void *gada_gc_stack_allocate(size_t size)
     link_stack(s);
     GC_alloc_unlock();
     return block + GADA_STACK_HDR;
+}
+
+/* The secondary stack given to gada_gc_stack_allocate for low. */
+void *gada_gc_stack_secondary(void *low)
+{
+    return ((gada_stack *)((char *)low - GADA_STACK_HDR))->secondary;
 }
 
 /* Allocate size zeroed bytes that are scanned until released; NULL when
@@ -292,7 +379,8 @@ void gada_gc_block_free(void *payload)
     free(b);
 }
 
-/* Free a stack from gada_gc_stack_allocate. It must not be running. */
+/* Free a stack from gada_gc_stack_allocate. It must not be running. Its
+   secondary stack belongs to the caller. */
 void gada_gc_stack_free(void *low)
 {
     gada_stack *s = (gada_stack *)((char *)low - GADA_STACK_HDR);
@@ -321,7 +409,8 @@ typedef void (*gada_switch_proc)(void *target);
    this frame, so [&marker, hi) covers every word the parked stack can
    hold a live pointer in. */
 static __attribute__((noinline)) void
-switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch)
+switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch,
+             void *secondary)
 {
     volatile int marker = 0;
     gada_stack *from;
@@ -333,15 +422,15 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch)
     if (ts.native_co == NULL)
         ts.native_co = from_co;
     if (!ts.registered) {
-        /* Workers attach in gada_gc_register_thread. The main thread is
-           registered by GC_init itself and attaches here, on its first
-           switch. Any other thread the collector does not know is not
-           scanned at all, so it just switches; the answer is cached
-           because asking libgc takes its lock. */
+        /* Workers attach in gada_gc_register_thread and the main thread
+           in gada_gc_initialize. A thread libgc learned about some other
+           way attaches here, on its first switch. One the collector does
+           not know is not scanned at all, so it just switches; the answer
+           is cached because asking libgc takes its lock. */
         if (!ts.checked) {
             ts.checked = 1;
             if (gada_gc_thread_is_registered())
-                attach_thread();
+                attach_thread(secondary);
         }
         if (!ts.registered) {
             do_switch(to_co);
@@ -367,10 +456,12 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch)
     (void)marker;
 }
 
-void gada_gc_switch(void *from_co, void *to_co, gada_switch_proc do_switch)
+/* secondary is the calling thread's current secondary stack. */
+void gada_gc_switch(void *from_co, void *to_co, gada_switch_proc do_switch,
+                    void *secondary)
 {
     __builtin_unwind_init();
-    switch_inner(from_co, to_co, do_switch);
+    switch_inner(from_co, to_co, do_switch, secondary);
     /* Keep the call above out of tail position: as a tail call it would
        pop this frame, and the registers spilled in it, before the stack
        is parked - leaving them only in libco's save area, which is not

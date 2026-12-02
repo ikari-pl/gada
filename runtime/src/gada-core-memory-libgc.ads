@@ -86,12 +86,14 @@ private package Gada.Core.Memory.Libgc is
 
    --  GC_init + GC_allow_register_threads + the parked-stack root
    --  hook, once per process (pthread_once). Call from the main thread.
-   procedure Gada_Initialize;
+   --  Here and below, Secondary is the calling task's current secondary
+   --  stack (Gada.Core.Memory.Secondary_Stack).
+   procedure Gada_Initialize (Secondary : System.Address);
    pragma Import (C, Gada_Initialize, "gada_gc_initialize");
 
    --  GC_register_my_thread / GC_unregister_my_thread for the calling
    --  thread, plus its entry in the scanned-stack list.
-   procedure Gada_Register_Thread;
+   procedure Gada_Register_Thread (Secondary : System.Address);
    pragma Import (C, Gada_Register_Thread, "gada_gc_register_thread");
    procedure Gada_Unregister_Thread;
    pragma Import (C, Gada_Unregister_Thread, "gada_gc_unregister_thread");
@@ -109,10 +111,15 @@ private package Gada.Core.Memory.Libgc is
    procedure Gada_Block_Free (Addr : System.Address);
    pragma Import (C, Gada_Block_Free, "gada_gc_block_free");
 
-   --  Coroutine stacks the collector scans while they are parked.
+   --  Coroutine stacks the collector scans while they are parked, each
+   --  with its secondary stack (fresh, Secondary_Size bytes).
    function Gada_Stack_Allocate
-     (Size : Interfaces.C.size_t) return System.Address;
+     (Size           : Interfaces.C.size_t;
+      Secondary      : System.Address;
+      Secondary_Size : Interfaces.C.size_t) return System.Address;
    pragma Import (C, Gada_Stack_Allocate, "gada_gc_stack_allocate");
+   function Gada_Stack_Secondary (Low : System.Address) return System.Address;
+   pragma Import (C, Gada_Stack_Secondary, "gada_gc_stack_secondary");
    procedure Gada_Stack_Free (Low : System.Address);
    pragma Import (C, Gada_Stack_Free, "gada_gc_stack_free");
    procedure Gada_Stack_Entered;
@@ -124,7 +131,8 @@ private package Gada.Core.Memory.Libgc is
    procedure Gada_Switch
      (From      : System.Address;
       To        : System.Address;
-      Do_Switch : Switch_Proc);
+      Do_Switch : Switch_Proc;
+      Secondary : System.Address);
    pragma Import (C, Gada_Switch, "gada_gc_switch");
 
 end Gada.Core.Memory.Libgc;

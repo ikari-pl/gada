@@ -195,8 +195,8 @@ package body Gada.Async.Context is
    begin
       --  First, before anything can allocate: complete the switch that
       --  entered this fresh stack (it still holds the collector's lock).
-      Gada.Core.Memory.Stacks.Entered;
       Self := Libco.Co_Active;
+      Gada.Core.Memory.Stacks.Entered (Self);
       State.Take_Entry (Self, Ep);
       if Ep /= null then
          --  Convention => C subprograms must NOT propagate Ada

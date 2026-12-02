@@ -108,6 +108,10 @@ package Gada.Core.Memory is
 
 private
 
+   --  The calling task's current secondary stack, where GNAT puts results
+   --  of caller-unknown size (unconstrained arrays, class-wide values).
+   function Secondary_Stack return System.Address;
+
    --  Address of a pointer-free collected slot holding the observed
    --  address, registered as a disappearing link (libgc clears it).
    type Weak_Ref is new System.Address;

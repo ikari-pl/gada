@@ -13,6 +13,13 @@
 --      records where it left each one, and a root hook installed by
 --      Gada.Core.Memory.Initialize scans them from there.
 --
+--  Each coroutine also gets its own GNAT secondary stack, where results
+--  of caller-unknown size (String, class-wide) live. GNAT keeps one per
+--  task and releases it in stack order, but the coroutines of one task
+--  interleave: with a shared one, a goroutine that yields inside an
+--  expression holding a String temporary has it overwritten by the next
+--  goroutine. The secondary stacks are scanned like the primary ones.
+--
 --  The protocol (and why a switch holds the collector's lock until the
 --  other side resumes) is described in runtime/src/gada_core_memory_roots.c
 --  and docs/adr/0013-closure-representation.md, "Collector roots".
@@ -28,7 +35,7 @@ package Gada.Core.Memory.Stacks is
    --  Allocate a coroutine stack of Size bytes and register it with the
    --  collector. Returns its low address (the stack is [Low, Low +
    --  Size), its cold end Low + Size), or Null_Address when out of
-   --  memory. The low address is what libco's co_derive takes and
+   --  memory (Storage_Error for the secondary stack). The low address is what libco's co_derive takes and
    --  returns as the coroutine handle; Switch identifies stacks by it.
    function Allocate
      (Size : System.Storage_Elements.Storage_Count) return System.Address;
@@ -45,15 +52,17 @@ package Gada.Core.Memory.Stacks is
    --  Switch the calling thread from the stack it runs on (handle From,
    --  libco's co_active) to the stack To: a Low from Allocate, or the
    --  thread's own stack (the handle that was active at the thread's
-   --  first Switch). Returns when something switches back. On a thread
-   --  the collector does not know, it only calls Do_Switch.
+   --  first Switch). Returns when something switches back, with the
+   --  caller's secondary stack current again. On a thread the collector
+   --  does not know, it does no collector bookkeeping.
    procedure Switch
      (From      : System.Address;
       To        : System.Address;
       Do_Switch : Switch_Procedure);
 
    --  First call on a fresh stack, before anything else: completes the
-   --  Switch that entered it (releases the lock Switch took).
-   procedure Entered;
+   --  Switch that entered it (releases the lock Switch took) and makes
+   --  the secondary stack of Low, the stack entered, current.
+   procedure Entered (Low : System.Address);
 
 end Gada.Core.Memory.Stacks;

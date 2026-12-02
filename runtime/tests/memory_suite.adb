@@ -13,6 +13,7 @@ use type System.Address;
 
 with Gada.Core.Memory;
 with Gada.Core.Memory.Pools;
+with Gada.Core.Memory.Stacks;
 with Gc_Root_Helpers; use Gc_Root_Helpers;
 
 package body Memory_Suite is
@@ -316,6 +317,46 @@ package body Memory_Suite is
         (Raised, "an impossible size must raise Storage_Error");
    end Test_Uncollectable_Stays_Out_Of_Libgc;
 
+   Small_Refs : Ref_List (1 .. Small_List);
+   Big_Refs   : Ref_List (1 .. Big_List);
+
+   --  The main task's secondary stack, in its first chunk and in one GNAT
+   --  added from the heap.
+   procedure Test_Secondary_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Gada.Core.Memory.Initialize;
+      declare
+         Small : constant Addr_List := Secondary_Cells (Small_Refs);
+         Big   : constant Addr_List := Secondary_Cells (Big_Refs);
+      begin
+         Gada.Core.Memory.Collect;
+         AUnit.Assertions.Assert
+           (Collected_Count (Small_Refs) = 0
+              and then Intact_Count (Small) = Small_List,
+            "lost" & Collected_Count (Small_Refs)'Image
+            & " cells held by a small unconstrained result");
+         AUnit.Assertions.Assert
+           (Collected_Count (Big_Refs) = 0
+              and then Intact_Count (Big) = Big_List,
+            "lost" & Collected_Count (Big_Refs)'Image
+            & " cells held by a big unconstrained result");
+      end;
+   end Test_Secondary_Stack_Is_Scanned;
+
+   procedure Test_Stack_Allocate_Out_Of_Memory
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Gada.Core.Memory.Initialize;
+      AUnit.Assertions.Assert
+        (Gada.Core.Memory.Stacks.Allocate (Too_Big) = System.Null_Address,
+         "an impossible stack size must give Null_Address");
+   end Test_Stack_Allocate_Out_Of_Memory;
+
    --  A plain Ada task that registers itself, keeps N_Cells cells only
    --  on its own stack, and waits at Release while the main task
    --  collects. Results come back through Release's out parameters, so
@@ -402,6 +443,12 @@ package body Memory_Suite is
       Register_Routine
         (T, Test_Uncollectable_Stays_Out_Of_Libgc'Access,
          "Allocate_Uncollectable never enters libgc's allocator");
+      Register_Routine
+        (T, Test_Secondary_Stack_Is_Scanned'Access,
+         "cells only on the main task's secondary stack survive");
+      Register_Routine
+        (T, Test_Stack_Allocate_Out_Of_Memory'Access,
+         "Stacks.Allocate returns Null_Address when out of memory");
       Register_Routine
         (T, Test_Registered_Task_Stack_Is_Scanned'Access,
          "a registered task's stack is a root; registration round-trips");

@@ -77,6 +77,10 @@ package Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Pending_Spawn_Payload_Is_Scanned
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Goroutine_Secondary_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Goroutines_Do_Not_Share_A_Secondary_Stack
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Spawn_From_Plain_Task_Under_Collection
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Worker_Allocation_Stress_Under_Collection

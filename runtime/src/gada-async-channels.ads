@@ -16,8 +16,17 @@
 --
 --  Both children depend on Gada.Async.Scheduler for Park / Unpark;
 --  blocking Send / Receive route through the same primitives Phase 4
---  I/O and item 6's Select build on. The umbrella itself is empty —
---  it is a namespace, not a unit of behaviour.
+--  I/O and item 6's Select build on. The umbrella holds only what the
+--  children share: the exception for Go's closed-channel panics.
 
 package Gada.Async.Channels with Pure is
+
+   --  Raised by Send on a closed channel and by Close on a closed
+   --  channel, in every instance of either child (each renames this
+   --  one), so Gada.Core.Panic can treat it as the Go run-time panic it
+   --  is: recover() stops it, and an unrecovered one reports its
+   --  message, which is Go's text (Gada.Core.Process.Send_On_Closed,
+   --  Close_Of_Closed).
+   Channel_Closed : exception;
+
 end Gada.Async.Channels;

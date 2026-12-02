@@ -1,5 +1,6 @@
 with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Panic;
+with Gada.Std.Any_Values;
 with Ada.Strings.Unbounded;
 with Gada.Std.Errors; use type Gada.Std.Errors.Error_Access;
 with Gada.Std.Bytes;
@@ -8,9 +9,11 @@ with Gada.Std.Strings;
 
 package body P is
 
-   package Panic_Of_Integer is new Gada.Core.Panic
-     (Payload_Type => Gada.Core.Ints.Int,
-      Default      => 0);
+   package Panic_Of_Any is new Gada.Core.Panic
+     (Payload_Type       => Gada.Std.Any_Values.Any_Value,
+      Default            => Gada.Std.Any_Values.Nil_Value,
+      Image              => Gada.Std.Any_Values.Image,
+      From_Runtime_Error => Gada.Std.Any_Values.From_Runtime_Error);
 
    procedure F (Path : String) is
       Data : Gada.Std.Bytes.Byte_Slice := Gada.Std.Bytes.Byte_Vectors.Empty;
@@ -39,16 +42,11 @@ package body P is
             Ada.Strings.Unbounded.To_Unbounded_String
             (Ada.Strings.Unbounded.To_String (W2)));
       if Err /= null then
-         Panic_Of_Integer.Do_Panic ("read failed");
+         Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any ("read failed"));
       end if;
       if (N > 0) and (Ada.Strings.Unbounded.To_String (W2) /= "") then
-         Panic_Of_Integer.Do_Panic ("nonempty");
+         Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any ("nonempty"));
       end if;
-   exception
-      when Panic_Of_Integer.Panicking =>
-         if Panic_Of_Integer.Is_Panicking then
-            raise;
-         end if;
    end F;
 
 end P;

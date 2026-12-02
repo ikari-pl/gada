@@ -3,6 +3,10 @@ with Gada.Core.Ints; use Gada.Core.Ints;
 package body P is
 
    function Flip (X : Gada.Core.Ints.Int; Ok : Boolean) return
+         Gada.Core.Ints.Int;
+   function Always return Boolean;
+
+   function Flip (X : Gada.Core.Ints.Int; Ok : Boolean) return
          Gada.Core.Ints.Int is
    begin
       null;

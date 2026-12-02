@@ -240,16 +240,27 @@ package body Net_Suite is
    begin
       Listen ("tcp", "127.0.0.1:0", L, Err);
       Assert (Err = Errors.No_Error, "listen failed: " & Err_Text (Err));
-      Assert (L.all.Addr'Length > 0, "listener addr empty");
-      The_Listener := L;
-      Accept_Done := False;
-      Scheduler.Shutdown;
-      Scheduler.Init (Workers => 1);
-      Unused_G := Scheduler.Spawn (Acceptor_Body'Access);
+      declare
+         --  Read the bound address BEFORE spawning the acceptor. Its
+         --  Accept_K holds L's protected lock while blocked in accept(2),
+         --  so an L.all.Addr evaluated after the Spawn waits for that
+         --  lock while the accept waits for this Dial: a deadlock the
+         --  full suite hit twice in 1020 runs (the acceptor won the
+         --  race to the lock). See the "A blocked Accept_K holds the
+         --  listener's lock" entry in docs/imperfections.md.
+         Addr : constant String := L.all.Addr;
+      begin
+         Assert (Addr'Length > 0, "listener addr empty");
+         The_Listener := L;
+         Accept_Done := False;
+         Scheduler.Shutdown;
+         Scheduler.Init (Workers => 1);
+         Unused_G := Scheduler.Spawn (Acceptor_Body'Access);
 
-      Dial ("tcp", L.all.Addr, C, Err);
-      Assert (Err = Errors.No_Error and then C /= null,
-              "dial failed: " & Err_Text (Err));
+         Dial ("tcp", Addr, C, Err);
+         Assert (Err = Errors.No_Error and then C /= null,
+                 "dial failed: " & Err_Text (Err));
+      end;
 
       --  empty-buffer read arm: N = 0, no error
       declare

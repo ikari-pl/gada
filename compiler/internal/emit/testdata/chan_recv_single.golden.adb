@@ -4,9 +4,12 @@ with Gada.Async.Channels.Bounded;
 package body P is
 
    package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type =>
-         Gada.Core.Ints.Int);
+         Gada.Core.Ints.Int, Default_Element => 0);
    package Channels_Of_String is new Gada.Async.Channels.Bounded (Element_Type
-         => String);
+         => String, Default_Element => "");
+
+   procedure RecvInt (C : Channels_Of_Int.Channel);
+   procedure RecvString (C : Channels_Of_String.Channel);
 
    procedure RecvInt (C : Channels_Of_Int.Channel) is
       V : Gada.Core.Ints.Int;

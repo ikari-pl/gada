@@ -21,6 +21,9 @@ import (
 // target's modulus, which is exactly Go's truncation. float→integer is
 // the float32 sub-item's (ADR-0012 leaves its semantics open).
 func (e *emitter) emitConvert(c *ir.Convert) string {
+	if _, toAny := c.To.(*ir.AnyType); toAny {
+		return e.emitAnyConvert(c)
+	}
 	if l, ok := c.X.(*ir.Lit); ok && l.Kind == ir.LitInt {
 		if _, toByte := c.To.(*ir.ByteType); toByte {
 			// A byte constant ('\n' passed as a byte): Go has already

@@ -373,6 +373,11 @@ func (e *emitter) emitMultiReturn(fn *ir.Function, r *ir.Return) {
 		e.indent--
 		e.println("end;")
 	}
+	if e.curPanicFrame && !hasNamedResults(fn) {
+		// The results are complete: a deferred call that panics now
+		// and is recovered leaves them as returned (anyval.go).
+		e.println(resultReturned + " := True;")
+	}
 	e.println("return;")
 }
 

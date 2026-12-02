@@ -99,7 +99,9 @@ func named() (s string) {
 	s = "x"
 	return
 }
+func done() {}
 func boom() (n int) {
+	defer done()
 	n = 3
 	if n > 5 {
 		panic(1)

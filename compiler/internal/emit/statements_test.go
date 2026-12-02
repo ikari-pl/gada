@@ -756,18 +756,18 @@ func main() {
 	wantInOrder(t, out,
 		"with Gada.Core.Process;",
 		"procedure Main is",
+		"Gada_Panic_Base : constant Natural := Panic_Of_Any.Depth;",
 		"exception",
-		"when E : Panic_Of_Integer.Panicking =>",
-		"Gada.Core.Process.Unhandled_Panic (E);",
 		"when E : others =>",
-		"Gada.Core.Process.Unhandled (E);",
+		"Panic_Of_Any.Capture (E);",
+		"Panic_Of_Any.Main_Exit (E, Gada_Panic_Base, Gada_Defer_Panicked);",
 		"end Main;")
 }
 
 // TestMainDefersFinaliseBeforeCrashHandler: main's Defer_Blocks live in
 // the inner block, so an escaping panic or runtime error runs them
 // before Main's handler ends the process; a callee panic that main's
-// deferred call recovered (Is_Panicking False) returns normally and,
+// deferred call recovered returns normally (Main_Exit returns) and,
 // for a program owning runtime tasks, still ends through Exit_Main.
 func TestMainDefersFinaliseBeforeCrashHandler(t *testing.T) {
 	t.Parallel()
@@ -792,17 +792,21 @@ func main() {
 		"declare",
 		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
 		"begin",
+		"exception",
+		"Panic_Of_Any.Capture (E);",
+		"raise;",
 		"end;",
 		"Gada.Core.Process.Exit_Main;",
 		"exception",
-		"when E : Panic_Of_Integer.Panicking =>",
-		"if Panic_Of_Integer.Is_Panicking then",
-		"Gada.Core.Process.Unhandled_Panic (E);",
-		"end if;",
-		"Gada.Core.Process.Exit_Main;",
 		"when E : others =>",
-		"Gada.Core.Process.Unhandled (E);",
+		"Panic_Of_Any.Main_Exit (E, Gada_Panic_Base, Gada_Defer_Panicked);",
+		"Gada.Core.Process.Exit_Main;",
 		"end Main;")
+	// The inner block already captured a runtime error: main's handler
+	// must not capture it a second time.
+	if strings.Count(out, "Panic_Of_Any.Capture (E);") != 1 {
+		t.Fatalf("runtime error captured twice:\n%s", out)
+	}
 }
 
 // `&^` qualifies its right operand with the kind, so `not (-8)`
@@ -842,19 +846,30 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		"function Value return Gada.Core.Ints.Int is",
+		"Gada_Panic_Base : constant Natural := Panic_Of_Any.Depth;",
 		"begin",
 		"declare",
+		"Panic_Of_Any.Arm_Recover (Gada_Panic_Base);",
+		"Rescue;",
+		"Panic_Of_Any.Disarm_Recover;",
+		"Panic_Of_Any.Deferred_Raise (E, Gada_Panic_Base, Gada_Defer_Panicked);",
 		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
 		"begin",
 		"Risky;",
+		"Gada_Result := 7;",
+		"return Gada_Result;",
+		"Panic_Of_Any.Capture (E);",
 		"end;",
 		"exception",
-		"when Panic_Of_Integer.Panicking =>",
-		"if Panic_Of_Integer.Is_Panicking then",
-		"raise;",
-		"end if;",
-		"return 0;",
+		"when E : others =>",
+		"Panic_Of_Any.Settle (E, Gada_Panic_Base, Gada_Defer_Panicked);",
+		"return Gada_Result;",
 		"end Value;")
+	// Risky has no defers: it cannot recover, so it needs no handler.
+	risky := out[strings.Index(out, "procedure Risky"):strings.Index(out, "end Risky;")]
+	if strings.Contains(risky, "exception") {
+		t.Fatalf("a function without defers got a panic handler:\n%s", risky)
+	}
 }
 
 // TestRecoveredMultiResultZeroesUnnamedOuts: `return a, boom()` assigns
@@ -881,9 +896,9 @@ func main() {
 	wantInOrder(t, out,
 		"procedure Pair",
 		"exception",
-		"when Panic_Of_Integer.Panicking =>",
-		"raise;",
-		"end if;",
+		"when E : others =>",
+		"Panic_Of_Any.Settle (E, Gada_Panic_Base, Gada_Defer_Panicked);",
+		"if not Gada_Returned then",
 		"Gada_Result_1 := 0;",
 		"Gada_Result_2 := 0;",
 		"end Pair;")
@@ -908,7 +923,7 @@ func main() {
 		"Gada_Defer_1 : Gada.Core.Defer.Defer_Block",
 		"begin",
 		"end Work;")
-	if strings.Contains(out, "Panic_Of_Integer") {
+	if strings.Contains(out, "Panic_Of_Any") {
 		t.Fatalf("no panic in the program, yet a recover wrapper was emitted:\n%s", out)
 	}
 }

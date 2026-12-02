@@ -1101,7 +1101,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int);", // may wrap; matched via flattenSpaces below
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
 			"package Selectors_Of_Int is new Gada.Async.Selector",
 			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",
@@ -1150,7 +1150,7 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int);", // may wrap; matched via flattenSpaces below
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
 			"package Selectors_Of_Int is new Gada.Async.Selector",
 			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",
@@ -1173,21 +1173,28 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 func TestSelectStmtEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	// 1. Empty select. Go's `select {}` is the deadlock-forever
-	//    shape; emit lowers to Program_Error so the source intent
-	//    is preserved.
+	// 1. Empty select. Go's `select {}` blocks forever while other
+	//    goroutines run (regression: it used to raise at once, so a
+	//    server kept alive by select{} stopped immediately); main opts
+	//    in to deadlock detection so it can end in Go's report.
 	t.Run("empty select", func(t *testing.T) {
 		t.Parallel()
-		pkg := wrapPkg(&ir.Function{
-			Name: "f",
-			Body: []ir.Stmt{&ir.SelectStmt{Cases: nil}},
-		})
+		pkg := &ir.Package{Name: "main", Files: []*ir.File{{Name: "x.go", Decls: []ir.Decl{
+			funcMain(&ir.SelectStmt{Cases: nil}),
+		}}}}
 		var buf bytes.Buffer
 		if err := Package(pkg, &buf); err != nil {
 			t.Fatalf("emit: %v", err)
 		}
-		if !strings.Contains(buf.String(), "raise Program_Error with \"select with no cases") {
-			t.Fatalf("missing empty-select Program_Error in output:\n%s", buf.String())
+		out := buf.String()
+		for _, want := range []string{
+			"with Gada.Async.Scheduler;",
+			"Gada.Async.Scheduler.Set_Deadlock_Detection (True);",
+			"Gada.Async.Scheduler.Block_Forever;",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q in output:\n%s", want, out)
+			}
 		}
 	})
 
@@ -2622,10 +2629,10 @@ func TestDeferAndPanicCombined(t *testing.T) {
 	if !strings.Contains(out, "Gada_Defer_Closure_1") {
 		t.Fatalf("expected Gada_Defer_Closure_1, got:\n%s", out)
 	}
-	if !strings.Contains(out, "Panic_Of_Integer.Do_Panic (99);") {
+	if !strings.Contains(flattenSpaces(out), "Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int'(99)));") {
 		t.Fatalf("expected Do_Panic (99), got:\n%s", out)
 	}
-	if !strings.Contains(out, "return False;") {
+	if !strings.Contains(out, "Gada_Result : Boolean := False;") || !strings.Contains(out, "return Gada_Result;") {
 		t.Fatalf("expected default-return False on exception path, got:\n%s", out)
 	}
 }

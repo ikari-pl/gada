@@ -180,6 +180,33 @@ package Gada.Core.Ints with SPARK_Mode => On is
       else To_Int (Uint'Mod (Shift_Right_Arithmetic (Uint64'Mod (X), N))))
      with Inline_Always;
 
+   --  The Natural count of a shift by a signed N, capped at 64 (every
+   --  count at or past the width shifts the same). A negative count is
+   --  Go's "negative shift amount" run-time panic: raised here with
+   --  Go's text, which Ada's range check on Natural would not carry.
+   --  Not SPARK: the raise is the point.
+   function Shift_Count (N : Int64) return Natural is
+     (if N < 0 then raise Constraint_Error with "negative shift amount"
+      else Natural (Int64'Min (N, 64)))
+     with SPARK_Mode => Off, Inline_Always;
+   function Shift_Count (N : Int32) return Natural is
+     (Shift_Count (Int64 (N)))
+     with SPARK_Mode => Off, Inline_Always;
+   function Shift_Count (N : Int16) return Natural is
+     (Shift_Count (Int64 (N)))
+     with SPARK_Mode => Off, Inline_Always;
+   function Shift_Count (N : Int8) return Natural is
+     (Shift_Count (Int64 (N)))
+     with SPARK_Mode => Off, Inline_Always;
+   --  Int spells the check out rather than converting to Int64: Int is
+   --  word-sized, so on 64-bit targets that conversion compiles to
+   --  nothing and the inlined copy carries no code for this line —
+   --  gcov then counts only the never-called out-of-line copy.
+   function Shift_Count (N : Int) return Natural is
+     (if N < 0 then raise Constraint_Error with "negative shift amount"
+      else Natural (Int'Min (N, 64)))
+     with SPARK_Mode => Off, Inline_Always;
+
    --  Wrapping signed operators. Unary "-" comes first: "/" uses it
    --  for MinInt / -1, which Go defines as MinInt.
 

@@ -17,6 +17,11 @@
 --       raised inside the same block. This is the shape the
 --       compiler-emit layer (Phase 2 item 8) translates Go's
 --       `defer func() { recover() }()` into.
+--    6. The frame protocol emitted code follows: Recover (Token)
+--       and Go's direct-deferred-call rule, Capture of runtime
+--       errors, Deferred_Raise (a panic in a deferred call aborts
+--       the frame's older one; the report chain), Settle and
+--       Main_Exit at frame exit.
 
 with AUnit;
 with AUnit.Test_Cases;
@@ -37,6 +42,16 @@ package Panic_Suite is
    procedure Test_Pending_Stack_Overflow
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Defer_Recovers_Panic
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Recover_Token
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Capture
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Deferred_Raise
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Settle
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Main_Exit
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 
 end Panic_Suite;

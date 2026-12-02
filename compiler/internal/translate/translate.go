@@ -1358,7 +1358,41 @@ func (tr *translator) tryBuiltinCall(c *ast.CallExpr) (*ir.BuiltinCall, bool, er
 	if err != nil {
 		return nil, false, err
 	}
+	if id.Name == "panic" && len(args) == 1 {
+		// panic's parameter is `any`: the argument converts to it.
+		args[0] = tr.boxAny(c.Args[0], args[0])
+	}
 	return &ir.BuiltinCall{Name: id.Name, Args: args}, true, nil
+}
+
+// boxAny wraps x, the translation of e, in the implicit conversion to
+// `any` (*ir.Convert to AnyType) that Go applies where a value of a
+// concrete type — or an error value — meets the empty interface: a
+// panic argument, a comparison with an `any` operand. An `any`
+// operand stays as is, and so does untyped nil (the emitter knows nil
+// against `any`). Without type info x is returned unchanged.
+func (tr *translator) boxAny(e ast.Expr, x ir.Expr) ir.Expr {
+	if tr.info == nil {
+		return x
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil || isUntypedNil(t) || isEmptyInterface(t) {
+		return x
+	}
+	return &ir.Convert{X: x, To: &ir.AnyType{}, From: tr.goOneToIR(t)}
+}
+
+// isEmptyInterface reports whether t is Go's `any` / `interface{}`
+// (not a named type over it, which keeps its own name).
+func isEmptyInterface(t types.Type) bool {
+	it, ok := types.Unalias(t).(*types.Interface)
+	return ok && it.Empty()
+}
+
+// isUntypedNil reports whether t is the type of the predeclared nil.
+func isUntypedNil(t types.Type) bool {
+	b, ok := t.(*types.Basic)
+	return ok && b.Kind() == types.UntypedNil
 }
 
 // transTypeAssert lowers a Go type assertion `x.(T)` to an *ir.TypeAssert.
@@ -1998,6 +2032,15 @@ func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
 	y, err := tr.transExpr(b.Y)
 	if err != nil {
 		return nil, err
+	}
+	if (b.Op == token.EQL || b.Op == token.NEQ) && tr.info != nil {
+		// Comparing an `any` with a concrete value converts the value
+		// to `any` (Go spec, comparison operators).
+		if isEmptyInterface(tr.info.TypeOf(b.X)) {
+			y = tr.boxAny(b.Y, y)
+		} else if isEmptyInterface(tr.info.TypeOf(b.Y)) {
+			x = tr.boxAny(b.X, x)
+		}
 	}
 	op := &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}
 	if b.Op == token.SHL || b.Op == token.SHR {

@@ -22,4 +22,7 @@ package Process_Suite is
    procedure Test_Finish_Code (T : in out
       AUnit.Test_Cases.Test_Case'Class);
 
+   procedure Test_Runtime_Error_Text
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+
 end Process_Suite;

@@ -31,19 +31,10 @@ lang_param_mut            lang:slices           build  len() of a non-identifier
 lang_ptr                  lang:names            build  param/local `p` and type `P` fold to one Ada identifier (rejected); then `&P{}` / `*P` parameter: pointer to a user struct type (methods item)
 lang_case_collision       lang:names            build  `X` and `x` in one scope chain fold to one Ada identifier; rejected until the emitter renames one side
 lang_shadow_func          lang:names            build  a main local shadowing a package function (`first := 10`) conflicts with it in Main's declarative part
-lang_struct_var_init      lang:methods          build  package var of a struct type with methods initialised by a call: the var freezes the tagged type before the function is declared
 lang_slice2d              lang:composites       build  elided element types in `[][]int{{...}}`
 lang_str_concat           lang:composites       build  `len(s)` of a string local
 lang_defined_int          lang:numeric          build  defined types over sized/unsigned integer kinds (`type Big uint64`) are rejected until lowered
 lang_byte_arith           lang:numeric          build  scalar byte/uint8 is an Ada Character: `<<`/`>>` rejected, counting loop range, unary -/^ and Println of a uint8 do not compile
-lang_recover_indirect     lang:panic            run    recover() in a helper the deferred call calls still recovers (no frame check in Gada.Core.Panic.Recover); Go: nil, panic uncaught, exit 2
-lang_recover_nested_defer lang:panic            run    recover() in a call deferred by a normally-returning deferred function recovers the outer panic; Go: nil, exit 2
-lang_recover_no_panic     lang:panic            diff   recover() with no panic in flight returns 0, not nil (prints 0, and `recover() != 0` is false)
-lang_goroutine_panic      lang:panic            run    an unrecovered panic in a goroutine is swallowed (exit 0); Go exits 2 with "panic: 3"
-lang_panic_in_defer       lang:panic            run    a panic raised in a deferred call escapes Finalize as Program_Error, which nothing recovers
-lang_repanic_in_defer     lang:panic            run    a deferred call that recovers and re-panics: the new panic escapes Finalize as Program_Error
-lang_recover_runtime_error lang:panic           run    runtime errors (index out of range, divide by zero) raise Constraint_Error, which recover() cannot stop
-lang_forward_call         lang:names            build  a call to a function declared later in the file: no forward specs, GNAT "H" is undefined
 std_bufio_NewReader       lang:methods          build  `*bufio.Reader` pointer to a stdlib type
 std_time_Duration         lang:methods          build  method call x.String() on a stdlib value type
 std_idiom_http_client     lang:methods          build  direct (non-interface) method call resp.Body.Close
@@ -70,11 +61,8 @@ std_sync_WaitGroup        lang:methods          build  direct (non-interface) me
 # --- stdlib ---------------------------------------------------------------
 std_idiom_strconv_basic   std:strconv           build  strconv.ParseBool missing from Gada.Std.Strconv
 std_runtime_GOOS          std:runtime           build  runtime.GOOS missing from Gada.Std.Runtime
-std_idiom_net_dial        std:fmt               build  fmt.Println of an error value
-lang_multi_ret_err        std:fmt               build  fmt.Println of an error value
 std_idiom_time_basic      std:fmt               build  fmt.Println of bool arguments
 std_bytes_ToUpper         std:bytes             build  bytes.ToUpper missing from Gada.Std.Bytes
-std_errors_New            std:errors            build  err.Error() not a primitive of Gada.Std.Errors.Error'Class
 std_fmt_Errorf            std:fmt               build  fmt.Errorf not routed (no Gada.Std.Fmt in emission)
 std_fmt_Sprintf           std:fmt               build  fmt.Sprintf not routed (no Gada.Std.Fmt in emission)
 std_idiom_errors_basic    std:fmt               build  fmt.Errorf not routed (no Gada.Std.Fmt in emission)

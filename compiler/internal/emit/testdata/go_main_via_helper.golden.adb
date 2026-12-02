@@ -4,6 +4,9 @@ with Gada.Async.Scheduler;
 
 procedure Main is
 
+   procedure Worker;
+   procedure Helper;
+
    procedure Worker is
    begin
       null;

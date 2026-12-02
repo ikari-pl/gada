@@ -53,4 +53,10 @@ package Slices_Suite is
    procedure Test_From_Array_Independent_Of_Source
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 
+   procedure Test_Index_Past_Length
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+
+   procedure Test_Slice_Of_Bounds
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+
 end Slices_Suite;

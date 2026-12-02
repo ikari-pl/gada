@@ -89,6 +89,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* these allocate from `Gada.Core.Memory.Pools.Scanned` (or a collected pool), with a test per kind that forces a collection while the value is held only there.
 *Tracker:* `roadmap/09-language-completeness.md`, closures item (before `chan func()` is accepted).
 
+### `lang_goroutine_panic_wake` can fail because Go itself exits 0
+*Where:* `tests/conformance/lang_goroutine_panic_wake`. The case expects exit 2 from Go, but Go only waits a bounded time for a goroutine that is running its deferred calls, so `main` sometimes returns first. In an emulated amd64 container the Go binary exited 0 in 15 of 300 sequential runs and 205 of 600 runs at 20 in parallel; the GADA binary exited 2 in 200 of 200. `make conformance` then reports a new failure ("exit code go=0 gada=2"). Re-run the case to tell it from a regression.
+*Why not fixed yet:* found by the verifier of the collector-root work, 2026-12-02; the case is older and the fix belongs to the harness or the case.
+*What "fixed" looks like:* the case compares against a fixed expected exit code, or the harness re-runs the oracle when the exit codes differ, and 200 parallel runs agree.
+*Tracker:* none yet.
+
 ### Context switches on different workers serialise
 *Where:* `runtime/src/gada_core_memory_roots.c` (`switch_inner` holds libgc's allocator lock until the other side resumes) and `runtime/src/gada-async-context.adb` (`Switch_To` records the exit context in one protected object). Goroutines on different workers that share nothing still wait for each other on every switch. With eight workers a yield costs 958 ns of wall time on macOS arm64, against 279 ns with one; before the allocator lock it was 537 and 196 (`runtime/PERF.md`). Results are not affected.
 *Why not fixed yet:* the lock is what makes a switch atomic against a collection. Replacing it needs a per-worker protocol that the collector waits on, proven on both the Linux signal and the Darwin `thread_suspend` paths.

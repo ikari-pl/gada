@@ -74,8 +74,8 @@ package Gada.Async.Context is
    --  Suspend the caller and resume Target. Returns when some other
    --  context switches back. Switching to the active context is a
    --  no-op (libco swaps to itself); switching to Null_Context is a
-   --  precondition violation. On a registered thread the switch holds
-   --  the collector's allocator lock until the target resumes.
+   --  precondition violation. It takes no lock: a collection may stop the
+   --  thread anywhere in it.
    procedure Switch_To (Target : Context)
      with Pre => Target /= Null_Context;
 

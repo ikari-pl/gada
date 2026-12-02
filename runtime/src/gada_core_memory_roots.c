@@ -9,41 +9,35 @@
  * (__builtin_unwind_init) and taking an exact stack-pointer bound in the
  * frame that performs the switch.
  *
- * libgc scans a registered thread's stack from its current stack pointer
- * to the stack bottom it has recorded for that thread (pthread_stop_world.c
- * and darwin_stop_world.c, GC_push_all_stacks / GC_stack_range_for in
- * bdwgc 8.2). A goroutine runs on a libco stack, so:
+ * libgc scans a registered thread's stack from the stack pointer it stopped
+ * at to the stack bottom it recorded at registration. A goroutine runs on
+ * a libco stack, so that range would be wrong. Two hooks put it right
+ * (both run with the allocator lock held and the world stopped):
  *
- *   - the RUNNING stack: on every switch the thread's recorded bottom is
- *     set to the cold end of the stack being switched to
- *     (GC_set_stackbottom, which gc.h documents as "the cool end of the
- *     user (coroutine) stack"). Otherwise the scan range runs from a
- *     libco stack pointer to the thread's original stack bottom - a span
- *     over unrelated memory that misses nothing only by accident.
+ *   - correct_sp, libgc's stack pointer corrector (GC_set_sp_corrector),
+ *     is called for every thread libgc is about to scan, with the stopped
+ *     stack pointer. If that lies in a coroutine stack, the thread is LIVE
+ *     there: the hook notes it and gives libgc the thread's own stack to
+ *     scan instead, from where the thread left it.
  *
- *   - PARKED stacks (goroutines that yielded or parked, never-finished
- *     ones, and the thread's own stack while it runs a goroutine) are
- *     pushed by a push-other-roots hook (gc_mark.h,
- *     GC_set_push_other_roots), from the stack pointer saved at the
- *     switch to the stack's cold end. The hook chains to the previous
- *     one, which in a threaded libgc is what pushes the thread stacks.
+ *   - push_roots, a push-other-roots hook (GC_set_push_other_roots), first
+ *     calls the previous hook, which makes libgc scan the threads, then
+ *     pushes each live coroutine stack from the stopped stack pointer and
+ *     every other stack from the pointer its last switch saved.
  *
- * Atomicity: the stack bottom must never disagree with the stack the
- * thread is on while a collection looks at it. The collector holds the
- * allocator lock for the whole stop-the-world collection, so a switch
- * takes that lock (GC_alloc_lock), updates the bookkeeping and the
- * stack bottom, switches, and the code that resumes on the other side
- * releases it - either Switch's own continuation (a stack resumed where
- * it switched away) or gada_gc_stack_entered (a fresh stack's first
- * instruction). No collection can start inside that window, so no thread
- * is ever stopped half-way through a switch (Linux suspend signal or
- * Darwin thread_suspend alike). The lock is a plain mutex owned by the
- * OS thread, and both halves run on the same OS thread (libco contexts
- * never migrate, ADR-0007 section 4).
+ * A switch takes no lock and a collection may stop a thread anywhere in
+ * it, because which stack is live is decided from the stopped stack
+ * pointer, never from the bookkeeping. The bookkeeping only has to be
+ * true on both sides of the stack pointer change: before it, the stack
+ * being left already has its saved pointer (below which nothing is live)
+ * and the thread names both stacks (leaving, current); after it, the
+ * stack being left is covered by that pointer and the registers it needs
+ * were spilled to it first. The order of those writes matters only to the
+ * thread itself being stopped, hence the signal fence.
  *
- * The bookkeeping lists are likewise only changed under the allocator
- * lock, so the hook - which runs with that lock held and the world
- * stopped - always sees consistent lists.
+ * The lists (stacks, threads, blocks) change only under the allocator
+ * lock, so the hooks always see them consistent. A thread's leaving
+ * pointer is cleared when that stack is freed.
  *
  * Two more kinds of memory are pushed by the same hook:
  *
@@ -212,10 +206,7 @@ static void push_secondary(ss_stack *ss, int running)
                           c->memory + (running ? c->size : ss->top_byte - 1));
 }
 
-/* Push every stack nobody is running on, every secondary stack and every
-   scanned block. Runs with the allocator lock held and the world stopped.
-   A running stack is scanned by libgc itself through its thread (sp ..
-   the bottom Switch recorded). */
+/* Whether sp lies in s, a coroutine stack of thread t. */
 static int on_coroutine(const gada_stack *s, const gada_thread_state *t,
                         const char *sp)
 {
@@ -247,6 +238,8 @@ static void correct_sp(void **sp, void *id)
     *sp = t->native.sp;
 }
 
+/* Push every stack, every secondary stack and every scanned block. Runs
+   with the allocator lock held and the world stopped. */
 static void push_roots(void)
 {
     gada_stack *s;
@@ -265,8 +258,8 @@ static void push_roots(void)
     for (s = stacks_head; s != NULL; s = s->next) {
         if (!s->running && s->sp != NULL)
             GC_push_all_eager(s->sp, s->hi);
-        /* A stack neither running nor parked has never run, or belongs to
-           a thread that is not registered and so was not stopped. */
+        /* A stack neither live nor parked has never run, or belongs to a
+           thread that is not registered and so was not stopped. */
         if (s->running || s->sp != NULL)
             push_secondary(s->secondary, s->running);
     }
@@ -476,9 +469,15 @@ void gada_gc_block_free(void *payload)
 void gada_gc_stack_free(void *low)
 {
     gada_stack *s = (gada_stack *)((char *)low - GADA_STACK_HDR);
+    gada_thread_state *t;
 
     GC_alloc_lock();
     unlink_stack(s);
+    /* The worker that ran a finished goroutine has just switched away from
+       it, and correct_sp must not read a freed stack. */
+    for (t = threads_head; t != NULL; t = t->next_thread)
+        if (t->leaving == s)
+            t->leaving = NULL;
     GC_alloc_unlock();
     free(s);
 }

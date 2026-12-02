@@ -55,7 +55,7 @@ minimum_lines_pct = 90.0
 # Rationale: runtime/COVERAGE.md (gada-async-context).
 [[exclude]]
 file = "runtime/src/gada-async-context.adb"
-lines = [265, 266]
+lines = [124, 125]
 reason = "coroutine stack OOM path — see runtime/COVERAGE.md"
 
 # Implicit basic block at the bottom of Trampoline's infinite tail loop.
@@ -66,7 +66,7 @@ reason = "coroutine stack OOM path — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-context).
 [[exclude]]
 file = "runtime/src/gada-async-context.adb"
-lines = [235]
+lines = [94]
 reason = "Trampoline tail-loop end — unreachable, see runtime/COVERAGE.md"
 
 # Trampoline's `when E : others =>` arm catches Ada exceptions raised
@@ -82,7 +82,7 @@ reason = "Trampoline tail-loop end — unreachable, see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-context).
 [[exclude]]
 file = "runtime/src/gada-async-context.adb"
-lines = [217, 218, 222]
+lines = [82, 83, 87]
 reason = "Trampoline C-boundary exception arm — see runtime/COVERAGE.md"
 
 # Init's per-worker `new Worker_Task` rollback arm. Triggering it
@@ -519,5 +519,13 @@ reason = "Go_Name expression-function header (Linux gcov) — see runtime/COVERA
 # (gada_core_memory_roots.c).
 [[exclude]]
 file = "runtime/src/gada_core_memory_roots.c"
-lines = [320, 321, 322]
+lines = [380, 381, 382]
 reason = "secondary-stack layout mismatch abort — see runtime/COVERAGE.md"
+
+# The arm for a libgc built without a stack pointer corrector ends the
+# process with abort(); the libgc of every CI host has one. Rationale:
+# runtime/COVERAGE.md (gada_core_memory_roots.c).
+[[exclude]]
+file = "runtime/src/gada_core_memory_roots.c"
+lines = [309, 310, 311]
+reason = "libgc without a stack pointer corrector: abort — see runtime/COVERAGE.md"

@@ -4,10 +4,8 @@
 --  and switches between stacks on one OS thread. A conservative
 --  collector finds pointers on stacks, so it has to scan two kinds:
 --
---    * the stack a registered thread is running on right now — the
---      collector scans a thread from its stack pointer to the stack
---      bottom it has recorded, so Switch updates that bottom to the
---      cold end of the stack being entered;
+--    * the stack a registered thread is running on right now — found
+--      from the stack pointer the thread stopped at;
 --    * every stack nobody is running on (a parked or yielded goroutine,
 --      and the thread's own stack while it runs a goroutine) — Switch
 --      records where it left each one, and a root hook installed by
@@ -20,8 +18,7 @@
 --  expression holding a String temporary has it overwritten by the next
 --  goroutine. The secondary stacks are scanned like the primary ones.
 --
---  The protocol (and why a switch holds the collector's lock until the
---  other side resumes) is described in runtime/src/gada_core_memory_roots.c
+--  The protocol (and why a switch needs no lock) is described in runtime/src/gada_core_memory_roots.c
 --  and docs/adr/0013-closure-representation.md, "Collector roots".
 --
 --  GC-agnostic surface: callers see stack addresses and a switch
@@ -60,9 +57,8 @@ package Gada.Core.Memory.Stacks is
       To        : System.Address;
       Do_Switch : Switch_Procedure);
 
-   --  First call on a fresh stack, before anything else: completes the
-   --  Switch that entered it (releases the lock Switch took) and makes
-   --  the secondary stack of Low, the stack entered, current.
+   --  First call on a fresh stack, before anything else: makes the
+   --  secondary stack of Low, the stack entered, current.
    procedure Entered (Low : System.Address);
 
    --  The entry point Make stored for the coroutine on stack Low.

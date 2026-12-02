@@ -1,29 +1,16 @@
---  Gada.Async.Context body — registry + trampoline pattern.
+--  Gada.Async.Context body — trampoline pattern.
 --
---  libco's `co_create` takes a parameterless C function pointer as the
---  entry. It does not give us a way to pass per-cothread state to that
---  entry, so the standard pattern (used by libco consumers including
---  Lua coroutines, mednafen, etc.) is:
+--  libco's entry is a parameterless C function pointer with no way to
+--  pass per-cothread state. Make therefore stores the user's entry in the
+--  coroutine's stack header (Gada.Core.Memory.Stacks), and a static
+--  C-convention trampoline calls co_active() to find its own header and
+--  dispatches. The header also records who first switched in, which is
+--  where the trampoline goes when the entry returns.
 --
---    1. Maintain a side table mapping cothread → user-supplied entry.
---    2. Install a static C-convention trampoline as the libco entry.
---    3. The trampoline calls co_active() to identify itself, looks up
---       its entry in the side table, and dispatches.
---
---  The table is one-shot per cothread: the trampoline removes its
---  entry on first run so a stack-recycled cothread address can't pick
---  up a stale procedure. (libco does not recycle cothread addresses
---  during a single OS thread's lifetime today, but the one-shot
---  behaviour is cheap insurance against a future libco that does.)
---
---  Concurrency: per Gada.Async.Context.Libco's caveat, libco itself is
---  single-thread-context — cothreads cannot be switched between OS
---  threads. The registry mirrors that constraint: it is a plain
---  thread-local-shaped global (one OS thread per Ada task in the
---  current runtime). The Phase 3 scheduler will replace this with a
---  per-worker structure once cross-thread routing is needed.
+--  Cothreads cannot be switched between OS threads (see
+--  Gada.Async.Context.Libco); a header is written by Make before the
+--  cothread is handed to the thread that runs it.
 
-with Ada.Containers.Hashed_Maps;
 with Ada.Exceptions;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
@@ -56,8 +43,7 @@ package body Gada.Async.Context is
 
    --  Every switch goes through the collector-aware switch (see
    --  Gada.Core.Memory.Stacks and the "Collector roots" section of
-   --  ADR-0013): it moves the thread's scanned stack bottom to the
-   --  stack being entered and records where the left stack stopped.
+   --  ADR-0013): it records where the left stack stopped.
    procedure Switch (Target : System.Address);
 
    procedure Switch (Target : System.Address) is
@@ -72,8 +58,8 @@ package body Gada.Async.Context is
       Self : System.Address;
       Ep   : Entry_Procedure;
    begin
-      --  First, before anything can allocate: complete the switch that
-      --  entered this fresh stack (it still holds the collector's lock).
+      --  First, before anything can allocate: make this stack's own
+      --  secondary stack current.
       Self := Libco.Co_Active;
       Gada.Core.Memory.Stacks.Entered (Self);
       Ep := To_Entry (Gada.Core.Memory.Stacks.Entry_Of (Self));
@@ -102,13 +88,7 @@ package body Gada.Async.Context is
          end;
       end if;
       --  Ep returned. Yield back to the cothread that switched into us
-      --  on first entry. The Exits entry is always present here:
-      --  Trampoline only runs as a libco entry, and libco only invokes
-      --  the entry the first time someone Co_Switches *to* this
-      --  cothread — and Switch_To unconditionally records the spawner.
-      --  If Lookup_Exit raises Constraint_Error, the invariant is
-      --  violated; that is preferable to the older "fall off the end
-      --  of a cothread" libco-undefined behaviour.
+      --  on first entry; the switch that entered it recorded that cothread.
       loop
          Switch (Gada.Core.Memory.Stacks.Exit_Of (Self));
       end loop;
@@ -163,12 +143,8 @@ package body Gada.Async.Context is
    procedure Switch_To (Target : Context) is
       Tgt : constant System.Address := System.Address (Target);
    begin
-      --  Record the first cothread that switches into Target, so the
-      --  trampoline tail-stub knows where to bounce back to once the
-      --  user's entry procedure returns. Subsequent switches don't
-      --  update the entry — the *initial* spawner owns the exit edge,
-      --  same shape Phase 3's scheduler needs. Lock is released
-      --  before Co_Switch so the resumed cothread isn't holding it.
+      --  The switch also records the first cothread that enters Target,
+      --  where the trampoline goes once the entry returns.
       Switch (Tgt);
    end Switch_To;
 
@@ -177,10 +153,6 @@ package body Gada.Async.Context is
       if C = Null_Context then
          return;
       end if;
-      --  Drop any pending entry for this cothread (cothread freed
-      --  before its first switch — uncommon but legal). Idempotent
-      --  if the entry was already consumed by Trampoline. Same
-      --  idempotent cleanup for the exit-context table.
       Gada.Core.Memory.Stacks.Free (System.Address (C));
       C := Null_Context;
    end Free;

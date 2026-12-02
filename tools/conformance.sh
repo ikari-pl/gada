@@ -11,6 +11,8 @@
 #   2. `gada build` the same source and run the binary -> actual stdout +
 #      exit code.
 #   3. The case PASSES when both stdout (byte-for-byte) and exit code match.
+#      If only the exit code differs, Go is re-run (up to 20 times) and the
+#      case passes when Go itself also gives GADA's stdout and exit code.
 # Both sides are produced live on every run; nothing expected is checked in.
 #
 # Ratchet (roadmap/09-language-completeness.md, "Conformance harness"):
@@ -186,6 +188,23 @@ run_one() {
     fi
     diff -u "$dir/go.stdout" "$dir/gada.stdout" >"$dir/stdout.diff" 2>&1
     local same=$?
+    # Some programs have more than one legal outcome in Go: main may return
+    # while a goroutine is still unwinding a panic, so `go` exits 0 or 2. If
+    # only the exit code differs, run the Go binary again and accept GADA's
+    # result only when Go produces exactly that stdout and exit code too. A
+    # deterministic program never does, so its mismatch still fails.
+    local try rc2
+    if [ "$same" -eq 0 ] && [ "$go_rc" != "$ga_rc" ]; then
+        for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            rc2="$(cd "$dir/run-go" && run_capped "$TIMEOUT" "$dir/go.stdout.retry" "$dir/go/$c")"
+            if [ "$rc2" = "$ga_rc" ] && cmp -s "$dir/go.stdout.retry" "$dir/gada.stdout"; then
+                echo "go exited $go_rc, then $rc2 on retry $try" >"$dir/go.nondeterministic"
+                go_rc="$rc2"
+                break
+            fi
+            [ "$rc2" = 124 ] && break
+        done
+    fi
     if [ "$same" -eq 0 ] && [ "$go_rc" = "$ga_rc" ]; then
         printf 'PASS\t\n' >"$res"
         rm -rf "$dir/tmp"

@@ -82,7 +82,12 @@ package Gada.Async.Scheduler is
    --  Closure until the body reads it, is scanned by the collector; a
    --  payload that holds collected pointers must itself be scanned
    --  memory (the compiler allocates `go f(x, y)` records from
-   --  Gada.Core.Memory.Pools.Scanned). This is the seam the compiler lowers
+   --  Gada.Core.Memory.Pools.Scanned). Nothing checks this: a payload
+   --  from a plain `new` whose collected pointers are held nowhere else
+   --  can lose them before the body reads it, so hand-written callers
+   --  declare the payload's access type with
+   --  `Storage_Pool => Gada.Core.Memory.Pools.Scanned` (or pass memory
+   --  from Allocate_Uncollectable). This is the seam the compiler lowers
    --  `go f(x, y)` onto: the generated Allocate_Closure_<n> helper
    --  heap-allocates a record holding x and y *at the spawn site*
    --  (matching Go's "args evaluated at the go statement" rule), passes

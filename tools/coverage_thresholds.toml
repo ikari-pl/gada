@@ -513,3 +513,11 @@ reason = "end Image terminator — see runtime/COVERAGE.md"
 file = "runtime/src/gada-std-any_values.adb"
 lines = [12]
 reason = "Go_Name expression-function header (Linux gcov) — see runtime/COVERAGE.md"
+
+# check_secondary's mismatch arm ends the process with abort(), so no test
+# can run it and keep the profile. Rationale: runtime/COVERAGE.md
+# (gada_core_memory_roots.c).
+[[exclude]]
+file = "runtime/src/gada_core_memory_roots.c"
+lines = [320, 321, 322]
+reason = "secondary-stack layout mismatch abort — see runtime/COVERAGE.md"

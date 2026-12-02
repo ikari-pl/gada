@@ -12,6 +12,7 @@ with Ada.Text_IO;
 
 with Gada.Async.Context; use Gada.Async.Context;
 with Gada.Core.Memory;
+with Gada.Core.Memory.Observers;
 with System;
 with System.Storage_Elements;
 with Gc_Root_Helpers; use Gc_Root_Helpers;
@@ -53,6 +54,95 @@ package body Context_Suite is
    begin
       Quiet_Entry_Ran := True;
    end Quiet_Entry;
+
+   procedure Probe_Register_With_Libgc;
+   pragma Import
+     (C, Probe_Register_With_Libgc, "gada_probe_register_with_libgc");
+
+   --  Contexts of the switching tasks below (one task at a time).
+   Task_Home : Context := Null_Context;
+   Task_Refs : Ref_Array;
+
+   --  Runs on a coroutine of the task: collects there, so the task's own
+   --  stack is parked meanwhile, and comes back.
+   procedure Collect_And_Return;
+   procedure Collect_And_Return is
+   begin
+      Gada.Core.Memory.Collect;
+      Switch_To (Task_Home);
+   end Collect_And_Return;
+
+   procedure Just_Return;
+   procedure Just_Return is
+   begin
+      Switch_To (Task_Home);
+   end Just_Return;
+
+   task type Switcher (Foreign : Boolean) is
+      entry Done (Intact : out Natural);
+   end Switcher;
+
+   task body Switcher is
+      C     : Context;
+      Cells : Addr_Array;
+      Good  : Natural := 0;
+   begin
+      Task_Home := Active;
+      if Foreign then
+         Probe_Register_With_Libgc;
+         Fill (Cells, Task_Refs);
+         Make (C, Collect_And_Return'Access);
+         Switch_To (C);
+         Good := Intact_Count (Cells);
+         Free (C);
+         Gada.Core.Memory.Unregister_Thread;
+      else
+         Make (C, Just_Return'Access);
+         --  Twice: the second switch takes the cached answer.
+         Switch_To (C);
+         Good := 1;
+         Free (C);
+         Make (C, Just_Return'Access);
+         Switch_To (C);
+         Good := 2;
+         Free (C);
+      end if;
+      accept Done (Intact : out Natural) do
+         Intact := Good;
+      end Done;
+   exception
+      when others =>
+         accept Done (Intact : out Natural) do
+            Intact := 0;
+         end Done;
+   end Switcher;
+
+   procedure Test_Switch_On_Unregistered_Thread
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      S : Switcher (Foreign => False);
+      N : Natural;
+   begin
+      S.Done (N);
+      Assert (N = 2, "switches completed:" & N'Image);
+   end Test_Switch_On_Unregistered_Thread;
+
+   procedure Test_Switch_Attaches_Foreign_Registered_Thread
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      N : Natural;
+   begin
+      Gada.Core.Memory.Initialize;
+      declare
+         S : Switcher (Foreign => True);
+      begin
+         S.Done (N);
+      end;
+      Assert (N = N_Cells, "cells kept on the parked thread stack:" & N'Image);
+      Assert (Collected_Count (Task_Refs) = 0, "a held cell was collected");
+   end Test_Switch_Attaches_Foreign_Registered_Thread;
 
    procedure Ping is
    begin
@@ -113,7 +203,7 @@ package body Context_Suite is
    N_Held : constant := 9;
    type Word is mod 2 ** Standard'Address_Size;
    type Word_Array is array (1 .. N_Held) of Word with Convention => C;
-   Register_Refs   : array (1 .. N_Held) of Gada.Core.Memory.Weak_Ref;
+   Register_Refs   : array (1 .. N_Held) of Gada.Core.Memory.Observers.Weak_Ref;
    Register_Hidden : Word_Array := [others => 0];
 
    procedure Hold_In_Registers
@@ -125,7 +215,7 @@ package body Context_Suite is
    procedure Allocate_Hidden (I : Positive) is
       A : constant System.Address := Gada.Core.Memory.Allocate (16);
    begin
-      Register_Refs (I) := Gada.Core.Memory.Watch (A);
+      Register_Refs (I) := Gada.Core.Memory.Observers.Watch (A);
       Register_Hidden (I) :=
         not Word (System.Storage_Elements.To_Integer (A));
    end Allocate_Hidden;
@@ -184,6 +274,13 @@ package body Context_Suite is
       Register_Routine
         (T, Test_Register_Only_Pointers_Are_Scanned'Access,
          "pointers a parked context holds only in registers survive");
+      Register_Routine
+        (T, Test_Switch_On_Unregistered_Thread'Access,
+         "a thread the collector does not know can switch");
+      Register_Routine
+        (T, Test_Switch_Attaches_Foreign_Registered_Thread'Access,
+         "a thread registered with libgc directly is scanned once it"
+         & " switches");
       Register_Routine
         (T, Test_Entry_Returns_Tail_Yields'Access,
          "Trampoline tail-stub yields control back to the spawner "
@@ -337,7 +434,7 @@ package body Context_Suite is
       Switch_To (C);
       Gada.Core.Memory.Collect;
       for R of Register_Refs loop
-         if Gada.Core.Memory.Is_Collected (R) then
+         if Gada.Core.Memory.Observers.Is_Collected (R) then
             Lost := @ + 1;
          end if;
       end loop;

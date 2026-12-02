@@ -12,7 +12,7 @@ package body Gc_Root_Helpers is
       for I in Cells'Range loop
          Cells (I) := Gada.Core.Memory.Allocate (16);
          Ints.To_Pointer (Cells (I)).all := Magic_Of (I);
-         Refs (I) := Gada.Core.Memory.Watch (Cells (I));
+         Refs (I) := Gada.Core.Memory.Observers.Watch (Cells (I));
       end loop;
    end Fill;
 
@@ -22,7 +22,7 @@ package body Gc_Root_Helpers is
       N : Natural := 0;
    begin
       for R of Refs loop
-         if Gada.Core.Memory.Is_Collected (R) then
+         if Gada.Core.Memory.Observers.Is_Collected (R) then
             N := @ + 1;
          end if;
       end loop;
@@ -46,7 +46,7 @@ package body Gc_Root_Helpers is
          for I in Cells'Range loop
             Cells (I) := Gada.Core.Memory.Allocate (16);
             Ints.To_Pointer (Cells (I)).all := Magic_Of (I);
-            Refs (I) := Gada.Core.Memory.Watch (Cells (I));
+            Refs (I) := Gada.Core.Memory.Observers.Watch (Cells (I));
          end loop;
       end return;
    end Secondary_Cells;
@@ -55,7 +55,7 @@ package body Gc_Root_Helpers is
       N : Natural := 0;
    begin
       for R of Refs loop
-         if Gada.Core.Memory.Is_Collected (R) then
+         if Gada.Core.Memory.Observers.Is_Collected (R) then
             N := @ + 1;
          end if;
       end loop;

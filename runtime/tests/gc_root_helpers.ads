@@ -14,13 +14,14 @@
 with System;
 
 with Gada.Core.Memory;
+with Gada.Core.Memory.Observers;
 
 package Gc_Root_Helpers is
 
    N_Cells : constant := 64;
 
    type Addr_Array is array (1 .. N_Cells) of System.Address;
-   type Ref_Array is array (1 .. N_Cells) of Gada.Core.Memory.Weak_Ref;
+   type Ref_Array is array (1 .. N_Cells) of Gada.Core.Memory.Observers.Weak_Ref;
 
    --  Fill Cells with fresh cells and watch each one in Refs.
    procedure Fill (Cells : out Addr_Array; Refs : out Ref_Array);
@@ -35,7 +36,7 @@ package Gc_Root_Helpers is
    --  task's secondary stack, and a constant initialised with the call
    --  stays there.
    type Addr_List is array (Positive range <>) of System.Address;
-   type Ref_List is array (Positive range <>) of Gada.Core.Memory.Weak_Ref;
+   type Ref_List is array (Positive range <>) of Gada.Core.Memory.Observers.Weak_Ref;
    function Secondary_Cells (Refs : out Ref_List) return Addr_List;
    function Collected_Count (Refs : Ref_List) return Natural;
    function Intact_Count (Cells : Addr_List) return Natural;

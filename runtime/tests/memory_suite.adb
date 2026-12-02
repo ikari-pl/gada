@@ -12,6 +12,7 @@ with System.Storage_Elements;
 use type System.Address;
 
 with Gada.Core.Memory;
+with Gada.Core.Memory.Observers;
 with Gada.Core.Memory.Pools;
 with Gada.Core.Memory.Stacks;
 with Gc_Root_Helpers; use Gc_Root_Helpers;
@@ -148,11 +149,11 @@ package body Memory_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
-      Kept_Ref : Gada.Core.Memory.Weak_Ref;
+      Kept_Ref : Gada.Core.Memory.Observers.Weak_Ref;
    begin
       Gada.Core.Memory.Initialize;
       Kept_Cell := Gada.Core.Memory.Allocate (16);
-      Kept_Ref := Gada.Core.Memory.Watch (Kept_Cell);
+      Kept_Ref := Gada.Core.Memory.Observers.Watch (Kept_Cell);
       Watch_Unreachable;
       Gada.Core.Memory.Collect;
       --  The collector is conservative: a stale copy of an address in a
@@ -162,7 +163,7 @@ package body Memory_Suite is
          "no unreachable cell was reported collected — Weak_Ref cannot"
          & " observe a collection");
       AUnit.Assertions.Assert
-        (not Gada.Core.Memory.Is_Collected (Kept_Ref),
+        (not Gada.Core.Memory.Observers.Is_Collected (Kept_Ref),
          "a cell held by a library-level variable was collected");
       Kept_Cell := System.Null_Address;
    end Test_Weak_Ref_Observes_Collection;

@@ -92,31 +92,10 @@ package Gada.Core.Memory is
    function Total_Bytes_Allocated
      return System.Storage_Elements.Storage_Count;
 
-   --  ## Weak references (collection observers)
-   --
-   --  A Weak_Ref observes one collected object without keeping it
-   --  alive, and reports once the collector has reclaimed it. Tests use
-   --  it to detect a collection deterministically instead of hoping the
-   --  memory gets reused.
-   type Weak_Ref is private;
-
-   --  Observe Target, which must be the base address returned by
-   --  Allocate or Allocate_Atomic. The Weak_Ref itself names a small
-   --  collected block, so keep it where the collector scans (a stack,
-   --  a library-level variable, collected memory).
-   function Watch (Target : System.Address) return Weak_Ref;
-
-   --  True once Target has been collected.
-   function Is_Collected (W : Weak_Ref) return Boolean;
-
 private
 
    --  The calling task's current secondary stack, where GNAT puts results
    --  of caller-unknown size (unconstrained arrays, class-wide values).
    function Secondary_Stack return System.Address;
-
-   --  Address of a pointer-free collected slot holding the observed
-   --  address, registered as a disappearing link (libgc clears it).
-   type Weak_Ref is new System.Address;
 
 end Gada.Core.Memory;

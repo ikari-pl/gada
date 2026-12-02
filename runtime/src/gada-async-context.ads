@@ -51,6 +51,12 @@ package Gada.Async.Context is
    --  later make this configurable per-spawn). Entry_Point runs only
    --  when the context is first switched to; Make itself does not
    --  transfer control.
+   --
+   --  Collector: call Gada.Core.Memory.Initialize on the main thread
+   --  before the first Make (Scheduler.Init does). A thread that runs
+   --  coroutines holding collected memory must be registered
+   --  (Gada.Core.Memory.Register_Thread; scheduler workers are): the
+   --  stacks of an unregistered thread's coroutines are not scanned.
    procedure Make
      (C           : out Context;
       Entry_Point : Entry_Procedure;
@@ -68,7 +74,8 @@ package Gada.Async.Context is
    --  Suspend the caller and resume Target. Returns when some other
    --  context switches back. Switching to the active context is a
    --  no-op (libco swaps to itself); switching to Null_Context is a
-   --  precondition violation.
+   --  precondition violation. On a registered thread the switch holds
+   --  the collector's allocator lock until the target resumes.
    procedure Switch_To (Target : Context)
      with Pre => Target /= Null_Context;
 

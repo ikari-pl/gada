@@ -792,6 +792,19 @@ and is covered by `ints_suite`'s Check_Shift_Count.
 
 ---
 
+### `runtime/src/gada_core_memory_roots.c`
+
+GADA's own C file is in the gate since 2026-12-02 (vendored libco is not).
+
+#### `check_secondary` — layout mismatch *(lines 320–322)*
+
+The arm prints a fatal error and calls `abort()` when a toolchain lays out
+GNAT's secondary stack differently from `ss_stack`. The process dies
+without writing its profile, and no supported GNAT (14.2, 15.1) has
+another layout. Every `Context.Make` in the tests runs the check itself.
+
+---
+
 ### Adding a new exception
 
 1. Confirm the line is **genuinely** untestable in CI (not just

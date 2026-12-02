@@ -29,9 +29,11 @@ package emit
 // Unbounded_String locals that already stand for Go string variables.
 //
 // Single-result functions stay Ada functions; a named single result is
-// a local returned by a bare `return`. (A deferred write to it after
-// the return value is computed would be lost; that needs a deferred
-// closure, which the closures item brings, and is tracked there.)
+// a local returned by a bare `return`. When the function has deferred
+// calls, its body runs in a block inside a loop that a Go `return`
+// leaves after storing its operand in the result, and the function
+// returns the result once the deferred calls ran (emitSubprogram), so
+// a deferred literal that assigns it changes what the caller sees.
 
 import (
 	"fmt"

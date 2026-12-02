@@ -215,6 +215,12 @@ type emitter struct {
 	jsonStructSeen       map[string]bool              // dedup set for jsonStructOrder
 	pendingRecvs         []pendingChanRecv            // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
 	pendingAsserts       []pendingTypeAssert          // per-subprogram queue of `v, ok := x.(T)` (comma-ok, item 6b) defines whose body-side membership-test + guarded-conversion block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order (same "RHS evaluates at the := point" rule). Reset at every emitSubprogram call.
+	litFuncs             map[*ir.FuncLit]*ir.Function // the nested subprogram of each function literal (closure.go)
+	litDeclared          map[*ir.FuncLit]bool         // literals whose subprogram is declared (closure.go)
+	outerLocals          map[string]ir.Type           // the enclosing function's variable types, for the literal being emitted (closure.go)
+	outerUnbounded       map[string]bool              // ... and its Unbounded_String variables
+	headNames            map[string]bool              // Go names the current subprogram declares in its declarative region (a deferred call can see only these)
+	bodyExit             string                       // non-empty: the loop label a `return` leaves so a single named result is read after the deferred calls ran
 	err                  error
 }
 
@@ -1006,6 +1012,13 @@ func (e *emitter) walkExpr(x ir.Expr) {
 		e.walkExpr(x.Y)
 	case *ir.UnaryOp:
 		e.walkExpr(x.X)
+	case *ir.FuncLit:
+		// A literal's body is part of the program: its instantiations,
+		// with-clauses and go statements count like any other.
+		for _, p := range append(append([]*ir.Param{}, x.Params...), x.Results...) {
+			e.recordTypeInTree(p.Type)
+		}
+		e.walkStmts(x.Body)
 	case *ir.TypeAssert:
 		// `x.(error)` names Gada.Std.Errors.Error_Access even in a
 		// program that never imports errors (a recovered runtime
@@ -1142,24 +1155,16 @@ func (e *emitter) run() error {
 	// per subprogram, which resets the per-subprogram maps.
 	for _, d := range e.file.Decls {
 		if fn, ok := d.(*ir.Function); ok {
-			e.populateLocals(fn)
-			e.prescanDefines(fn.Body)
-			// A panic frame keeps an unnamed string result in an
-			// Unbounded_String slot (anyval.go).
-			if len(fn.Results) == 1 && !hasNamedResults(fn) && len(collectDefers(fn.Body)) > 0 {
-				if _, isStr := fn.Results[0].Type.(*ir.StringType); isStr {
-					e.needsUnbounded = true
-				}
+			e.prepassFunc(fn)
+			// Function literals are subprograms too (closure.go); they
+			// see the enclosing function's variables.
+			outer := copyTypes(e.localTypes)
+			outerUnb := copyBools(e.unboundedStrings)
+			for _, fl := range funcLits(fn.Body) {
+				e.outerLocals, e.outerUnbounded = outer, outerUnb
+				e.prepassFunc(e.litFunc(fl))
 			}
-			// An `error` in a signature also names
-			// Gada.Std.Errors.Error_Access.
-			for _, p := range append(append([]*ir.Param{}, fn.Params...), fn.Results...) {
-				e.noteErrorType(p.Type)
-			}
-			// Phase 7 item 2b: rewrite struct-typed json.Marshal /
-			// json.Unmarshal calls to generated per-struct procedures
-			// (localTypes is populated for fn right above).
-			e.rewriteJSONStructCalls(fn)
+			e.outerLocals, e.outerUnbounded = nil, nil
 		}
 	}
 	withs := e.collectWiths()
@@ -1185,6 +1190,29 @@ func (e *emitter) run() error {
 		e.emitPackageBody()
 	}
 	return e.err
+}
+
+// prepassFunc records what fn's emission will need before any unit is
+// printed (run).
+func (e *emitter) prepassFunc(fn *ir.Function) {
+	e.populateLocals(fn)
+	e.prescanDefines(fn.Body)
+	// A panic frame keeps an unnamed string result in an
+	// Unbounded_String slot (anyval.go).
+	if len(fn.Results) == 1 && !hasNamedResults(fn) && len(collectDefers(fn.Body)) > 0 {
+		if _, isStr := fn.Results[0].Type.(*ir.StringType); isStr {
+			e.needsUnbounded = true
+		}
+	}
+	// An `error` in a signature also names
+	// Gada.Std.Errors.Error_Access.
+	for _, p := range append(append([]*ir.Param{}, fn.Params...), fn.Results...) {
+		e.noteErrorType(p.Type)
+	}
+	// Phase 7 item 2b: rewrite struct-typed json.Marshal /
+	// json.Unmarshal calls to generated per-struct procedures
+	// (localTypes is populated for fn right above).
+	e.rewriteJSONStructCalls(fn)
 }
 
 // emitSliceInstantiations writes one `package Slices_Of_<T> is new
@@ -1920,6 +1948,9 @@ func (e *emitter) gatherMain() mainLayout {
 		}
 	}
 	var l mainLayout
+	if main != nil {
+		main = hoistDeferCaptures(main, e.readsPackageInit)
+	}
 	l.main = main
 	l.others = others
 	if main != nil {
@@ -2327,6 +2358,8 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.unboundedStrings = map[string]bool{}
 		e.curFn = main
 		e.populateLocals(main)
+		e.headNames = declNames(headDecls)
+		e.bodyExit = ""
 		e.curPanicFrame = mainFrame
 		e.curRecoverToken = mainToken
 		if mainFrame && nestedTypes && len(others) > 0 && len(mainDecls) == 0 {
@@ -2662,6 +2695,7 @@ func (e *emitter) populateLocals(fn *ir.Function) {
 	for n := range e.globalUnbounded {
 		e.unboundedStrings[n] = true
 	}
+	e.seedOuterScope()
 	for _, p := range fn.Params {
 		if p.Name != "" && p.Type != nil {
 			e.localTypes[p.Name] = p.Type
@@ -3172,6 +3206,10 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	e.pendingHead = nil
 	e.deferredDecls = map[string]bool{}
 	e.unboundedStrings = map[string]bool{}
+	stop := func(a *ir.Assign) bool {
+		return mentionsAny(a.RHS, namedResultSet(fn))
+	}
+	fn = hoistDeferCaptures(fn, stop)
 	e.curFn = fn
 	e.populateLocals(fn)
 	header, name, ok := e.subpHeader(fn)
@@ -3182,9 +3220,8 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 
 	// A head define reading a named result must run after the result
 	// is zeroed at the top of the body, not in the declarative part.
-	decls, body := splitDecls(fn.Body, func(a *ir.Assign) bool {
-		return mentionsAny(a.RHS, namedResultSet(fn))
-	})
+	decls, body := splitDecls(fn.Body, stop)
+	e.headNames = declNames(decls)
 	defers := collectDefers(fn.Body)
 	gos := collectGoStmts(fn.Body)
 	// A function with defers is a panic frame (anyval.go) whenever the
@@ -3211,6 +3248,22 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	// enclosing handler matches; `recover()` pops the panic and the
 	// handler sees `Is_Panicking = False` so it swallows.
 	defersInsideWrapper := len(defers) > 0 && usesPanic
+
+	// A single named result is an Ada function local returned by
+	// value, so a `return` inside the deferred calls' scope would fix
+	// the value before they run, and a deferred literal assigning the
+	// result would be lost. The body and the Defer_Blocks then run in
+	// a block inside a loop that a Go `return` leaves (after storing
+	// its operand in the result), and the function returns the result
+	// as it stands once the deferred calls ran.
+	if len(defers) > 0 && len(fn.Results) == 1 && !isMultiResult(fn) && hasNamedResults(fn) {
+		e.discardSeq++
+		e.bodyExit = adaIdent(hiddenGo("Body", e.discardSeq))
+		defersInsideWrapper = true
+	} else {
+		e.bodyExit = ""
+	}
+	bodyExit := e.bodyExit
 
 	// --- declarative region ---
 	e.indent++
@@ -3245,6 +3298,10 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	// (because the deferred call's `recover()` popped the panic during
 	// finalisation) and swallows. Without this layering, the handler
 	// would re-raise before defers had a chance to recover.
+	if bodyExit != "" {
+		e.println(bodyExit + " : loop")
+		e.indent++
+	}
 	if defersInsideWrapper {
 		e.println("declare")
 		e.indent++
@@ -3279,7 +3336,7 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		// function whose only statements are defers also lands here.
 		e.println("null;")
 	}
-	if len(fn.Results) == 1 && e.needsCorePanic && !bodyHasReturn(fn.Body) {
+	if len(fn.Results) == 1 && e.needsCorePanic && !bodyHasReturn(fn.Body) && bodyExit == "" {
 		// A Go function may end in panic(...) with no return; an Ada
 		// function body needs one (never reached).
 		e.println("return " + e.resultValue(fn) + ";")
@@ -3289,11 +3346,23 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		// Close the inner declare's begin..end so its Defer_Blocks
 		// finalise before the function-level handler matches.
 		e.indent--
-		e.emitCaptureHandler()
+		if usesPanic {
+			e.emitCaptureHandler()
+		} else if e.needsMainHandler() {
+			// The Defer_Blocks are finalised as this block is left,
+			// after its handler: Go's fatal error runs none of them.
+			e.emitFatalHandler()
+		}
 		e.println("end;")
 	}
+	if bodyExit != "" {
+		e.println("exit " + bodyExit + ";")
+		e.indent--
+		e.println("end loop " + bodyExit + ";")
+		e.println("return " + e.resultValue(fn) + ";")
+	}
 
-	if len(defers) > 0 && !usesPanic && e.needsMainHandler() {
+	if len(defers) > 0 && !usesPanic && e.needsMainHandler() && bodyExit == "" {
 		// Without the panic protocol a stack overflow would still run
 		// the deferred calls as it unwinds: Go's fatal error runs none.
 		// The body's handler runs before the declarative part (and its
@@ -4068,6 +4137,10 @@ outer:
 		if len(stmtForwards(a)) > 0 {
 			break
 		}
+		// So does one calling a function literal (closure.go).
+		if definesCallLit(a) {
+			break
+		}
 		decls = append(decls, a)
 		i++
 	}
@@ -4077,6 +4150,16 @@ outer:
 func (e *emitter) emitVarDecl(a *ir.Assign) {
 	if e.err != nil {
 		return
+	}
+	// `f := func(…) {…}` declares the nested subprogram F, and the
+	// literals the initialiser calls are declared just before it
+	// (closure.go).
+	if lit := boundLit(a); lit != nil {
+		e.emitLitSubprogram(lit)
+		return
+	}
+	for _, fl := range exprLits(nil, a.RHS...) {
+		e.emitLitSubprogram(fl)
 	}
 	// Comma-ok receive (`v, ok := <-c`, sub-item e) and comma-ok type
 	// assertion (`v, ok := x.(T)`, item 6b) are the two 2-LHS-1-RHS
@@ -4739,6 +4822,11 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 		e.emitWithForwards(fwds, func() { e.emitStmt(s) })
 		return
 	}
+	// A function literal the statement calls is declared in a block
+	// around it (closure.go).
+	if e.emitWithLits(s) {
+		return
+	}
 	switch s := s.(type) {
 	case *ir.Assign:
 		e.emitAssign(s)
@@ -5042,6 +5130,19 @@ func (e *emitter) emitElseChain(els []ir.Stmt) {
 }
 
 func (e *emitter) emitReturn(r *ir.Return) {
+	if e.bodyExit != "" {
+		// A single named result read after the deferred calls ran
+		// (emitSubprogram): store the operand, then leave the block.
+		if len(r.Results) > 1 {
+			e.fail(fmt.Errorf("emit: return with %d operands in a single-result function", len(r.Results)))
+			return
+		}
+		if len(r.Results) == 1 {
+			e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: e.curFn.Results[0].Name}}, RHS: r.Results})
+		}
+		e.println("exit " + e.bodyExit + ";")
+		return
+	}
 	if len(r.Results) == 0 && e.curFn != nil && len(e.curFn.Results) == 1 &&
 		hasNamedResults(e.curFn) {
 		// Bare return with a named single result (multi.go).
@@ -5643,6 +5744,8 @@ func (e *emitter) emitExpr(x ir.Expr) string {
 		// (`words := strings.Fields(s)`). emitSelector maps the
 		// pkg.Member prefix to the Gada.Std.* qualified name.
 		return e.emitCallExpr(x)
+	case *ir.FuncLit:
+		return e.emitLitRef(x)
 	case *ir.ChanRecv:
 		// Receive is a procedure with an `out` Value parameter, not a
 		// function — there is no expression form to splice in here.

@@ -44,9 +44,14 @@ in CI. Everything under *Goals* is not built yet, and says so.
 
 ## What works today
 
+*Last updated 2026-12-02 (after PR #57).*
+
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
 listed below; Phases 9–10 now close them before any new feature work.
+Progress is measured by the Go-vs-GADA conformance corpus: **118 of 175
+cases** produce the same stdout and exit code as `go run` (Go 1.27). On
+2026-11-30, 50 of 112 did.
 
 ### The pipeline
 
@@ -59,31 +64,51 @@ The front-end is the Go team's own tooling (`go/ast`, `go/types`,
 
 ### Go language: a restricted subset
 
-Works, end to end:
+Works, end to end (each item has conformance cases diffed against `go run`):
 
-- Functions, structs with scalar fields, methods, interfaces with
-  **compile-time structural dispatch**, type switches, type assertions
-  (single-value and comma-ok)
-- Slices and maps of scalar types (index, append, len/cap, make,
-  `range` over maps), `if`/`for`/`switch`
-- **Goroutines** (`go f(x)` on a named function) on an M:N scheduler,
-  **channels** (buffered and unbuffered), **`select`** (incl. comma-ok
-  receive), `close`
-- `defer`, `panic`, `recover` with integer panic values, including
-  defer-during-panic LIFO and panic propagation
+- Functions, including **multi-value returns, named results** and `_`;
+  calls to functions declared later in the file
+- Structs with scalar fields, methods, interfaces with **compile-time
+  structural dispatch**, type switches, type assertions (single-value
+  and comma-ok)
+- `x++`, `x += y`, `:=` anywhere in a function, package-level `var` and
+  `const` (initialised in Go's dependency order), `func init()`
+- **Go's integer types** (ADR-0012): `int` is word-sized and wraps on
+  overflow like Go; sized and unsigned kinds, conversions, typed
+  constants, rune and character literals, `string(r)`
+- Slices and maps of scalar types (index, append, len/cap, make);
+  `range` over slices, strings (by rune), maps, integers and channels;
+  `if`, `for`, bare `break`/`continue`; `&&`/`||` short-circuit
+- **Function literals that do not outlive their function** (ADR-0013):
+  deferred, called immediately, or bound to a local that is only called.
+  They capture enclosing variables by reference
+- **Goroutines** (`go f(x)` on a named function, from any function) on
+  an M:N scheduler; **channels** (buffered and unbuffered; a receive from
+  a closed channel yields the zero value), **`select`** (incl. comma-ok
+  receive and `select {}`), `close`
+- **`defer`, `panic`, `recover` with Go semantics**: panic values are
+  `any`; `recover()` returns nil with no panic in flight and works only
+  when called directly by a deferred function; panics inside deferred
+  calls, runtime errors (index out of range, divide by
+  zero) and re-panics behave as in Go; `defer func(){ … recover() … }()`
+  can set named results; an unrecovered panic in any goroutine ends the
+  program with exit code 2
 - `reflect.TypeOf` / `reflect.ValueOf` and basic struct walking
 - `(value, error)` results from **stdlib** calls (`data, err := os.ReadFile(p)`)
 
-**Not yet supported** (each fails at `gada build` with a diagnostic;
-tracked in [Phase 9](https://github.com/ikari-pl/gada/blob/main/roadmap/09-language-completeness.md)):
-`x++` and `x += y`; `:=` after the first statement of a function;
-package-level `var`; multi-value returns from your own functions;
-function literals and closures (so `defer func(){…}()` and
-`go func(){…}()` too); `range` over slices, strings or arrays; unsigned
-and sized integers; char literals; `string` fields in structs;
-`map[string]V`; `[]string{…}` literals; direct (non-interface) method
-calls; generics. The shipped examples are written around these limits
-(e.g. `i = i + 1`).
+**Not yet supported** (each fails at `gada build` with a diagnostic,
+never a wrong answer; tracked in
+[Phase 9](https://github.com/ikari-pl/gada/blob/main/roadmap/09-language-completeness.md)):
+expression `switch`, labelled `break`/`continue`; function literals that
+escape (returned, stored, passed, `go func(){…}()`) and `defer` inside a
+loop, which wait on the collector-root work now in progress; arithmetic
+on scalar `byte`/`uint8`; defined types over integer kinds; `float32`;
+fixed-size arrays `[N]T`; `string` fields in structs; `map[string]V`;
+`[]string{…}` and elided composite literals; direct (non-interface)
+method calls and pointer receivers; `fmt` beyond `Println` of strings and
+integers (`Sprintf`, `Printf`, `Errorf`, printing a `bool`); generics;
+names that differ only in case. The shipped examples are written around
+these limits.
 
 ### Runtime (`runtime/`: 100% line coverage net of documented exclusions)
 
@@ -120,7 +145,7 @@ above; the *Usable from Go* column lists what is proven end to end.
 | `crypto/sha256`, `sha512`, `md5`, `sha1` | 25–100% | `Sum256`, `Sum512`, `md5.Sum`, `sha1.Sum` |
 | `crypto/hmac`, `aes`, `cipher` | 43–100% | the `crypto_suite` sequence (`hmac.New/Write/Sum/Equal`, `aes.NewCipher`, `cipher.NewGCM` `Seal`/`Open`) |
 | `encoding/hex` | 31% | `EncodeToString` |
-| `hash/crc32`, `crc64`, `fnv`, `adler32` | 50–75% | — (need unsigned ints) |
+| `hash/crc32`, `crc64`, `fnv`, `adler32` | 50–75% | `crc32.ChecksumIEEE`, `crc64.Checksum`, `adler32.Checksum` (`fnv` waits on stdlib-typed values) |
 | `encoding/base64`, `binary`, `csv`, `xml` | 0–17% | — |
 
 Where a function *is* ported, correctness is pinned against **real Go
@@ -149,8 +174,12 @@ match byte for byte.
 - **CI gates**: build + `go test` + golangci-lint + the Ada AUnit suites
   + a 100% line-coverage gate on `runtime/` (per-line exclusions only,
   each with rationale in `runtime/COVERAGE.md`) + per-example output
-  diffs. Coming in Phases 9–10: a Go-vs-GADA conformance corpus and a
-  stdlib API-coverage gate, so the gaps above can only shrink.
+  diffs + the **Go-vs-GADA conformance corpus** (`make conformance`):
+  every case under `tests/conformance/` is built with Go and with GADA
+  and must produce the same stdout and exit code. Known gaps are listed
+  in `tests/conformance/KNOWN_FAILURES`, which works as a ratchet: a new
+  failure fails CI, and a case that starts passing must be removed from
+  the list. Coming in Phase 10: a stdlib API-coverage gate.
 - **Vectors, not vibes**: expected values are pinned from Go 1.27 via
   `go run`.
 
@@ -186,7 +215,7 @@ Beyond the subset limits above (full list in
 
 | Phase | Status | What lands |
 |---|---|---|
-| 9 — Go language completeness | **in progress** | The constructs listed under *Not yet supported*, proven by a Go-vs-GADA differential test corpus |
+| 9 — Go language completeness | **in progress** (118/175 conformance cases pass) | The constructs listed under *Not yet supported*, proven by the Go-vs-GADA conformance corpus |
 | 10 — Stdlib completion | next | Every claimed package to 100% of its Go API, proven by the package's own Go tests transpiled through GADA |
 | 11 — Verification: Go → SPARK | queued | `gada build -mode=spark` + `gnatprove` for the verifiable Go subset |
 | 12 — Mixed Ada/Go codebases | queued | Transpiled Go packages `with`-able from Ada; Ada callable from Go via a `gada-import` directive |

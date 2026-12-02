@@ -1,22 +1,28 @@
 /*
- * gc_register_probe.c - hold a pointer only in a callee-saved register
- * across a context switch (Context_Suite, "register" test).
+ * gc_register_probe.c - hold pointers only in callee-saved registers
+ * across a context switch (Context_Suite, "registers" test).
  *
  * The Ada runtime and tests are built at -O0, where every variable lives
  * in memory, so an Ada test cannot show that registers are scanned. The
- * harness compiles this file at -O2: p is live across fn (), so it sits
- * in a callee-saved register, and the caller passes it in disguised form
- * so no other copy exists on the stack.
+ * harness compiles this file at -O2: nine pointers live across fn () fill
+ * every general callee-saved register (ten on aarch64, six on x86-64,
+ * where the rest are spilled), and the caller passes them in disguised
+ * form so no other copy exists on the stack.
+ *
+ * One pointer is not enough: a single-pointer version of this test passed
+ * on aarch64 macOS and x86-64 Linux with the spill in gada_gc_switch
+ * removed (switch_inner pushes some registers for its own use).
  */
 #include <stdint.h>
 
-__attribute__((noinline)) uintptr_t
-gada_probe_hold_in_register(uintptr_t disguised, void (*fn)(void))
-{
-    uintptr_t p = ~disguised;
+#define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
 
-    __asm__ volatile("" : "+r"(p), "+r"(disguised)); /* p is opaque */
+__attribute__((noinline)) void
+gada_probe_hold_in_registers(uintptr_t *hidden, void (*fn)(void))
+{
+#define LOAD(i) uintptr_t p##i = ~hidden[i]; __asm__ volatile("" : "+r"(p##i));
+#define KEEP(i) __asm__ volatile("" : "+r"(p##i)); hidden[i] = ~p##i;
+    EACH(LOAD)
     fn();
-    __asm__ volatile("" : "+r"(p));
-    return ~p;
+    EACH(KEEP)
 }

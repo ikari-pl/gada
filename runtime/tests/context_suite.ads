@@ -42,7 +42,7 @@ package Context_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Collect_On_A_Context_Scans_Both_Stacks
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Register_Only_Pointer_Is_Scanned
+   procedure Test_Register_Only_Pointers_Are_Scanned
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Entry_Returns_Tail_Yields
      (T : in out AUnit.Test_Cases.Test_Case'Class);

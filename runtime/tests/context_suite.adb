@@ -107,24 +107,26 @@ package body Context_Suite is
       Hold_Intact := Intact_Count (Cells);
    end Hold_Cells;
 
-   --  Register_Holder parks with its cell's address only in a callee-
-   --  saved register (see gc_register_probe.c). The address is kept
+   --  Register_Holder parks with N_Held cells' addresses only in callee-
+   --  saved registers (see gc_register_probe.c). The addresses are kept
    --  disguised everywhere else.
+   N_Held : constant := 9;
    type Word is mod 2 ** Standard'Address_Size;
-   Register_Ref    : Gada.Core.Memory.Weak_Ref;
-   Register_Hidden : Word := 0;
+   type Word_Array is array (1 .. N_Held) of Word with Convention => C;
+   Register_Refs   : array (1 .. N_Held) of Gada.Core.Memory.Weak_Ref;
+   Register_Hidden : Word_Array := [others => 0];
 
-   function Hold_In_Register
-     (Disguised : Word; Fn : Entry_Procedure) return Word
+   procedure Hold_In_Registers
+     (Hidden : in out Word_Array; Fn : Entry_Procedure)
      with Import, Convention => C,
-          External_Name => "gada_probe_hold_in_register";
+          External_Name => "gada_probe_hold_in_registers";
 
-   procedure Allocate_Hidden;
-   procedure Allocate_Hidden is
+   procedure Allocate_Hidden (I : Positive);
+   procedure Allocate_Hidden (I : Positive) is
       A : constant System.Address := Gada.Core.Memory.Allocate (16);
    begin
-      Register_Ref := Gada.Core.Memory.Watch (A);
-      Register_Hidden :=
+      Register_Refs (I) := Gada.Core.Memory.Watch (A);
+      Register_Hidden (I) :=
         not Word (System.Storage_Elements.To_Integer (A));
    end Allocate_Hidden;
 
@@ -137,8 +139,7 @@ package body Context_Suite is
    procedure Register_Holder;
    procedure Register_Holder is
    begin
-      Register_Hidden :=
-        Hold_In_Register (Register_Hidden, Back_To_Main'Access);
+      Hold_In_Registers (Register_Hidden, Back_To_Main'Access);
    end Register_Holder;
 
    procedure Collect_Here;
@@ -181,8 +182,8 @@ package body Context_Suite is
          "a collection run on a context scans it and the parked thread"
          & " stack");
       Register_Routine
-        (T, Test_Register_Only_Pointer_Is_Scanned'Access,
-         "a pointer a parked context holds only in a register survives");
+        (T, Test_Register_Only_Pointers_Are_Scanned'Access,
+         "pointers a parked context holds only in registers survive");
       Register_Routine
         (T, Test_Entry_Returns_Tail_Yields'Access,
          "Trampoline tail-stub yields control back to the spawner "
@@ -318,28 +319,35 @@ package body Context_Suite is
               & ", intact" & Hold_Intact'Image & " of" & N_Cells'Image);
    end Test_Parked_Context_Stack_Is_Scanned;
 
-   procedure Test_Register_Only_Pointer_Is_Scanned
+   procedure Test_Register_Only_Pointers_Are_Scanned
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
       C    : Context;
-      Lost : Boolean;
+      Lost : Natural := 0;
    begin
       Gada.Core.Memory.Initialize;
       Main_Ctx := Active;
       --  Allocated on the driver's stack, so the context's stack never
       --  holds a stale copy of the address.
-      Allocate_Hidden;
+      for I in 1 .. N_Held loop
+         Allocate_Hidden (I);
+      end loop;
       Make (C, Register_Holder'Access);
       Switch_To (C);
       Gada.Core.Memory.Collect;
-      Lost := Gada.Core.Memory.Is_Collected (Register_Ref);
+      for R of Register_Refs loop
+         if Gada.Core.Memory.Is_Collected (R) then
+            Lost := @ + 1;
+         end if;
+      end loop;
       Switch_To (C);
       Free (C);
-      Assert (not Lost,
-              "a cell held only in a parked context's callee-saved"
-              & " register was collected");
-   end Test_Register_Only_Pointer_Is_Scanned;
+      Assert (Lost = 0,
+              "cells held only in a parked context's callee-saved"
+              & " registers: collected" & Lost'Image
+              & " of" & N_Held'Image);
+   end Test_Register_Only_Pointers_Are_Scanned;
 
    Driver_Refs : Ref_Array;
 

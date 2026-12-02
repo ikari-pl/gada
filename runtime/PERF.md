@@ -143,3 +143,28 @@ workers do not serialise".
    [ADR-0006 §"Named exceptions"](../docs/adr/0006-runtime-performance-bar.md).
 5. Cross-link the benchmark from the relevant roadmap item's
    `Done YYYY-MM-DD:` notes.
+
+### Realistic goroutine programs against Go (2026-12-02)
+
+`tools/bench_goroutines.py` builds the Go programs in
+`benchmarks/goroutines` with `go` and with `gada` and alternates the runs.
+Apple M2 Ultra (24 CPUs), Go 1.27.4, GNAT 15.1, load average 8 to 14 (39 at
+the start of the first column's run). Median wall time; the last column is a
+scratch build with both the runtime and the generated code at `-O2` instead
+of `-O0`. Five runs per side, three for `-O2`.
+
+| Program | Go | GADA (d45cc2f) | ratio | GADA at `-O2` | ratio |
+|---|---:|---:|---:|---:|---:|
+| `cpu_baseline` (no goroutines) | 0.764 s | 1.801 s | 2.4x | 0.405 s | 0.5x |
+| `parked` (10,000 blocked) | 0.019 s | 0.226 s | 11.9x | 0.156 s | 9.3x |
+| `ring` (token between two) | 0.139 s | 3.994 s | 28.7x | 3.752 s | 24.5x |
+| `short_many` (500,000 short) | 0.289 s | 5.318 s | 18.4x | 4.628 s | 16.1x |
+| `uneven` (pinned heavy ones) | 0.211 s | 4.472 s | 21.2x | 0.797 s | 4.2x |
+| `worker_pool` (32 workers) | 0.285 s | 2.812 s | 9.9x | 2.837 s | 10.0x |
+
+Ratios compare with the Go runs made beside each GADA build. Peak memory of
+`parked` is 578 MiB (422 at `-O2`) against Go's 33.
+
+Sampling `ring` shows nearly all thread samples in `__psynch_cvwait`: the two
+goroutines are bound to different workers, so each hand-off puts one thread
+to sleep and wakes another through the kernel.

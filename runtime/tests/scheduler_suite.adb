@@ -444,9 +444,20 @@ package body Scheduler_Suite is
 
    end Worker_Recorder;
 
+   --  Notes its worker, then occupies it (no yield) until another one is noted
+   --  or Record_Deadline passes: otherwise one fast worker can run
+   --  every goroutine while a loaded host keeps the other from starting.
+   Record_Deadline : Ada.Real_Time.Time := Ada.Real_Time.Time_First;
+
    procedure Record_Current_Worker is
+      use type Ada.Real_Time.Time;
    begin
       Worker_Recorder.Note (Ada.Task_Identification.Current_Task);
+      while Worker_Recorder.Distinct_Count < 2
+        and then Ada.Real_Time.Clock < Record_Deadline
+      loop
+         delay 0.001;
+      end loop;
    end Record_Current_Worker;
 
    --  ## Per-goroutine panic-storage observation surface
@@ -1051,16 +1062,12 @@ package body Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
+      use type Ada.Real_Time.Time;
       Unused_G : Goroutine_Id;
       --  Sub-item 3b's verify gate: distribution observed across >= 2
-      --  workers. With Workers => 2 and N_Spawns sufficiently large,
-      --  Ada's protected-entry FIFO at Run_Queue.Pop fairly distributes
-      --  fresh spawns: the first goroutine is popped by whichever
-      --  worker was first in the entry queue, the second goroutine
-      --  unblocks the next worker, and so on. Even if a fast worker
-      --  occasionally races ahead and grabs two in a row before its
-      --  sibling wakes, with N_Spawns = 100 the slow worker gets
-      --  multiple chances to participate.
+      --  workers. The first goroutine holds its worker until another
+      --  worker runs one, so a pool that distributes always passes and
+      --  one that does not fails at the deadline.
       --
       --  Distinct >= 2 is the property under test. The exact partition
       --  is non-deterministic by design — Go's scheduler is similarly
@@ -1068,6 +1075,7 @@ package body Scheduler_Suite is
       N_Spawns : constant := 100;
    begin
       Worker_Recorder.Reset;
+      Record_Deadline := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
       Shutdown;
       Init (Workers => 2);
       for Iteration in 1 .. N_Spawns loop

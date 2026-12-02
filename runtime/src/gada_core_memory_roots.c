@@ -32,8 +32,19 @@
  * being left already has its saved pointer (below which nothing is live)
  * and the thread names both stacks (leaving, current); after it, the
  * stack being left is covered by that pointer and the registers it needs
- * were spilled to it first. The order of those writes matters only to the
- * thread itself being stopped, hence the signal fence.
+ * were spilled to it first. The order of those writes matters (leaving
+ * must be set before current, or neither names the stack being left), but
+ * only to a collection that stops this same thread, so signal fences are
+ * enough.
+ *
+ * GNAT runs its SIGSEGV handler on an alternate signal stack. A thread
+ * stopped there has its stack pointer in neither stack: if it was on a
+ * coroutine, the alternate stack from the pointer up and the whole
+ * coroutine stack are pushed. (A fault on the thread's own stack is not
+ * covered; see docs/imperfections.md.)
+ *
+ * A registered thread must call gada_gc_unregister_thread before it ends:
+ * its state is thread-local and the lists would keep pointing into it.
  *
  * The lists (stacks, threads, blocks) change only under the allocator
  * lock, so the hooks always see them consistent. A thread's leaving
@@ -62,6 +73,7 @@
  */
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -153,7 +165,10 @@ typedef struct gada_thread_state {
     pthread_t id;
     void *live_sp;     /* during a collection: where the thread stopped */
     gada_stack *live;  /* and the coroutine stack that lies in, or NULL */
-    gada_stack *leaving; /* the stack the latest switch came from */
+    _Atomic(gada_stack *) leaving; /* the stack the latest switch came
+                          from; cleared when that stack is freed */
+    char *alt_lo;      /* the thread's alternate signal stack, or NULL */
+    char *alt_hi;
     int registered;    /* thread is registered with the collector and its
                           own stack is in stacks_head */
     void *native_co;   /* libco handle of this thread's own stack (the
@@ -225,6 +240,15 @@ static void correct_sp(void **sp, void *id)
             break;
     if (t == NULL)
         return;
+    if (t->alt_lo != NULL && t->current != &t->native
+        && (char *)*sp >= t->alt_lo && (char *)*sp <= t->alt_hi) {
+        GC_push_all_eager(*sp, t->alt_hi);
+        t->live = t->current;
+        t->live->running = 1;
+        t->live_sp = (char *)t->live + GADA_STACK_HDR;
+        *sp = t->native.sp;
+        return;
+    }
     if (on_coroutine(t->current, t, *sp))
         t->live = t->current;
     else if (on_coroutine(t->leaving, t, *sp))
@@ -272,7 +296,13 @@ static void push_roots(void)
 static void attach_thread(void *secondary)
 {
     struct GC_stack_base sb;
+    stack_t alt;
 
+    ts.alt_lo = NULL;
+    if (sigaltstack(NULL, &alt) == 0 && !(alt.ss_flags & SS_DISABLE)) {
+        ts.alt_lo = alt.ss_sp;
+        ts.alt_hi = ts.alt_lo + alt.ss_size;
+    }
     GC_get_my_stackbottom(&sb);
     ts.native.hi = (char *)sb.mem_base;
     ts.native.sp = NULL;
@@ -475,9 +505,12 @@ void gada_gc_stack_free(void *low)
     unlink_stack(s);
     /* The worker that ran a finished goroutine has just switched away from
        it, and correct_sp must not read a freed stack. */
-    for (t = threads_head; t != NULL; t = t->next_thread)
-        if (t->leaving == s)
-            t->leaving = NULL;
+    for (t = threads_head; t != NULL; t = t->next_thread) {
+        gada_stack *expected = s;
+
+        /* Compare and swap: the thread may be storing another stack. */
+        atomic_compare_exchange_strong(&t->leaving, &expected, NULL);
+    }
     GC_alloc_unlock();
     free(s);
 }
@@ -526,7 +559,8 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch,
            : (gada_stack *)((char *)to_co - GADA_STACK_HDR);
     from = ts.current;
     from->sp = (void *)&marker;
-    ts.leaving = from;
+    atomic_store_explicit(&ts.leaving, from, memory_order_relaxed);
+    atomic_signal_fence(memory_order_seq_cst);
     ts.current = to;
     atomic_signal_fence(memory_order_seq_cst);
     do_switch(to_co);

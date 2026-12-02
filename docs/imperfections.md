@@ -89,6 +89,12 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* these allocate from `Gada.Core.Memory.Pools.Scanned` (or a collected pool), with a test per kind that forces a collection while the value is held only there.
 *Tracker:* `roadmap/09-language-completeness.md`, closures item (before `chan func()` is accepted).
 
+### A fault on a worker's own stack can hide live pointers from a collection
+*Where:* `runtime/src/gada_core_memory_roots.c`, `correct_sp`. GNAT handles SIGSEGV on an alternate signal stack. A collection that stops a thread there no longer sees the stack pointer of the code that faulted. For a goroutine the hook pushes its whole stack; for code running on a thread's own stack (main, or a worker between goroutines) nothing replaces it, and collected pointers held only below the alternate stack can be missed.
+*Why not fixed yet:* the interrupted stack pointer is in the signal frame, which needs per-target parsing. Generated code checks null accesses explicitly (one probe on GNAT 15 raised no signal), so real programs are not known to reach it.
+*What "fixed" looks like:* a test that faults on the main stack in a loop under collection and keeps its cells.
+*Tracker:* none yet.
+
 ### A crash inside a collection leaves the world stopped
 *Where:* libgc runs with the allocator lock held and other threads suspended. GNAT turns a segmentation fault in it into an Ada exception, which unwinds out of the collection: the lock stays held, the other threads stay suspended, and the program hangs instead of reporting a fault (seen on Linux, 2026-12-02, with a dangling pointer in the root hook, since fixed).
 *Why not fixed yet:* it needs a way to tell a fault inside libgc from a Go nil dereference in GNAT's signal handling.

@@ -44,12 +44,12 @@ in CI. Everything under *Goals* is not built yet, and says so.
 
 ## What works today
 
-*Last updated 2026-12-02 (after PR #57).*
+*Last updated 2026-12-02 (collector roots for goroutines).*
 
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
 listed below; Phases 9–10 now close them before any new feature work.
-Progress is measured by the Go-vs-GADA conformance corpus: **118 of 175
+Progress is measured by the Go-vs-GADA conformance corpus: **122 of 179
 cases** produce the same stdout and exit code as `go run` (Go 1.27). On
 2026-11-30, 50 of 112 did.
 
@@ -83,7 +83,8 @@ Works, end to end (each item has conformance cases diffed against `go run`):
   deferred, called immediately, or bound to a local that is only called.
   They capture enclosing variables by reference
 - **Goroutines** (`go f(x)` on a named function, from any function) on
-  an M:N scheduler; **channels** (buffered and unbuffered; a receive from
+  an M:N scheduler; the garbage collector scans goroutine stacks and
+  pending `go` arguments; **channels** (buffered and unbuffered; a receive from
   a closed channel yields the zero value), **`select`** (incl. comma-ok
   receive and `select {}`), `close`
 - **`defer`, `panic`, `recover` with Go semantics**: panic values are
@@ -101,7 +102,7 @@ never a wrong answer; tracked in
 [Phase 9](https://github.com/ikari-pl/gada/blob/main/roadmap/09-language-completeness.md)):
 expression `switch`, labelled `break`/`continue`; function literals that
 escape (returned, stored, passed, `go func(){…}()`) and `defer` inside a
-loop, which wait on the collector-root work now in progress; arithmetic
+loop, both next in line now that the collector scans goroutines; arithmetic
 on scalar `byte`/`uint8`; defined types over integer kinds; `float32`;
 fixed-size arrays `[N]T`; `string` fields in structs; `map[string]V`;
 `[]string{…}` and elided composite literals; direct (non-interface)
@@ -206,6 +207,9 @@ Beyond the subset limits above (full list in
   ADR-0009).
 - **Hosted amd64 and arm64 only** for now: libco's context switch is
   vendored for those two (ADR-0007).
+- **Goroutine switches on different workers wait for each other**: a
+  yield costs about 280 ns with one worker and 960 ns with eight (macOS
+  arm64); results are not affected.
 - **Performance is not the goal**: we expect to be slower than `gc` on
   most workloads, and will report measured ratios against stock Go.
 

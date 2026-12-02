@@ -84,16 +84,10 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* Phase 3 (concurrency runtime needs deterministic GC startup before goroutine creation).
 
 ### Some Ada-heap storage is still invisible to the collector
-*Where:* channel buffers (`runtime/src/gada-async-channels-*.adb`), `Ada.Containers` nodes, and the panic state behind `Scheduler.Set_Local_Storage` live on the Ada heap, which libgc does not scan. Plain Ada tasks that are not scheduler workers are not registered either, unless they call `Gada.Core.Memory.Register_Thread`: they may call `Scheduler.Spawn`, but must not allocate collected memory (libgc aborts if that starts a collection). A collected pointer held only there can be reclaimed while live. `chan []int` is rejected at build today ("unsupported slice element type"); other element types that contain collected pointers were not surveyed.
+*Where:* channel buffers (`runtime/src/gada-async-channels-*.adb`), `Ada.Containers` nodes, and the panic state behind `Scheduler.Set_Local_Storage` live on the Ada heap, which libgc does not scan. Plain Ada tasks that are not scheduler workers are not registered either, unless they call `Gada.Core.Memory.Register_Thread`: they may call `Scheduler.Spawn`, but must not allocate collected memory (libgc aborts if that starts a collection). A collected pointer held only there can be reclaimed while live. No such channel can be built today: a survey on 2026-12-02 found `chan int` and `chan float64` accepted, and slice, map, pointer, channel, func, named struct or interface, `any`, `error` and `string` elements all rejected at build. Accepting any of the types that hold collected pointers needs this fixed first.
 *Why not fixed yet:* the "Collector roots for goroutines" sub-item covers threads, goroutine stacks and spawn records only. ADR-0013 already keeps `chan func()` rejected until channel buffers are scanned.
 *What "fixed" looks like:* these allocate from `Gada.Core.Memory.Pools.Scanned` (or a collected pool), with a test per kind that forces a collection while the value is held only there.
 *Tracker:* `roadmap/09-language-completeness.md`, closures item (before `chan func()` is accepted).
-
-### `lang_goroutine_panic_wake` can fail because Go itself exits 0
-*Where:* `tests/conformance/lang_goroutine_panic_wake`. The case expects exit 2 from Go, but Go only waits a bounded time for a goroutine that is running its deferred calls, so `main` sometimes returns first. In an emulated amd64 container the Go binary exited 0 in 15 of 300 sequential runs and 205 of 600 runs at 20 in parallel; the GADA binary exited 2 in 200 of 200. `make conformance` then reports a new failure ("exit code go=0 gada=2"). Re-run the case to tell it from a regression.
-*Why not fixed yet:* found by the verifier of the collector-root work, 2026-12-02; the case is older and the fix belongs to the harness or the case.
-*What "fixed" looks like:* the case compares against a fixed expected exit code, or the harness re-runs the oracle when the exit codes differ, and 200 parallel runs agree.
-*Tracker:* none yet.
 
 ### Context switches on different workers serialise
 *Where:* `runtime/src/gada_core_memory_roots.c` (`switch_inner` holds libgc's allocator lock until the other side resumes) and `runtime/src/gada-async-context.adb` (`Switch_To` records the exit context in one protected object). Goroutines on different workers that share nothing still wait for each other on every switch. With eight workers a yield costs 958 ns of wall time on macOS arm64, against 279 ns with one; before the allocator lock it was 537 and 196 (`runtime/PERF.md`). Results are not affected.
@@ -282,6 +276,10 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* `roadmap/09-language-completeness.md`, item "`fmt` routed through `Gada.Std.Fmt` for every supported type".
 
 ## Resolved
+
+### `lang_goroutine_panic_wake` could fail because Go itself exits 0
+*Where:* `tools/conformance.sh`; cases `lang_goroutine_panic_wake` and `lang_goroutine_runtime_error_wake`. Go waits only a bounded time for a goroutine that is running its deferred calls, so `main` sometimes returns first and the Go binary exits 0 instead of 2 (15 of 300 sequential runs and 205 of 600 at 20 in parallel, emulated amd64). GADA exited 2 every time, and the gate reported a new failure.
+*Resolved:* 2026-12-02. When only the exit code differs, the harness re-runs the Go binary up to 20 times and passes the case if Go also produces GADA's stdout and exit code. A deterministic mismatch still fails. The cost: for a program that races in Go, the gate accepts any outcome Go shows in those runs.
 
 ### Goroutines on one worker shared GNAT's secondary stack
 *Where:* `runtime/src/gada-async-context.adb`, `runtime/src/gada-core-memory-stacks.adb`. GNAT keeps `String` and other results of caller-unknown size on a per-task secondary stack. A goroutine that yielded while such a temporary was live had it overwritten by the next goroutine on the same worker. `f(a) + f(b)`, where `f` calls `runtime.Gosched()`, gave wrong strings or crashed in every run on macOS and Linux, and did so before the collector-root work too. That memory was also not a collector root.

@@ -5113,9 +5113,11 @@ func (e *emitter) emitElseChain(els []ir.Stmt) {
 	}
 	if len(els) == 1 {
 		// An `else if` folds into `elsif` unless it has its own init
-		// statement, which needs a scope of its own under `else`.
+		// statement, which needs a scope of its own under `else`, or
+		// its condition calls a function literal, whose subprogram is
+		// declared in a block around the nested if (closure.go).
 		if nested, ok := els[0].(*ir.If); ok && nested.Init == nil &&
-			len(stmtForwards(nested)) == 0 {
+			len(stmtForwards(nested)) == 0 && len(exprLits(nil, nested.Cond)) == 0 {
 			e.println("elsif " + e.emitExpr(nested.Cond) + " then")
 			e.indent++
 			e.emitStmtListOrNull(nested.Then)

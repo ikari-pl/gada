@@ -47,14 +47,14 @@ func main() {
 	wantInOrder(t, out,
 		"procedure Head is",
 		"begin",
-		"Gada_Shadow_1 : Integer := G + 1;",
+		"Gada_Shadow_1 : Gada.Core.Ints.Int := G + 1;",
 		"G renames Gada_Shadow_1;",
 		"procedure Named",
 		"Q := Pt'(A => 0, B => 0);",
-		"A : Integer := Q.A + 1;",
-		"Gada_Shadow_2 : Integer := X + 10;",
+		"A : Gada.Core.Ints.Int := Q.A + 1;",
+		"Gada_Shadow_2 : Gada.Core.Ints.Int := X + 10;",
 		"X renames Gada_Shadow_2;",
-		"Gada_Shadow_3 : Integer := X * 2;",
+		"Gada_Shadow_3 : Gada.Core.Ints.Int := X * 2;",
 		"X renames Gada_Shadow_3;",
 		"if X > 1 then",
 		"Gada_Shadow_4 : Pt",
@@ -126,9 +126,9 @@ func main() {
 	println(y)
 }`)
 	wantInOrder(t, out,
-		"Gada_Shadow_1 : Integer := Y * 2;",
-		"for Y in Gada_Shadow_1 .. 5 - 1 loop",
+		"Gada_Shadow_1 : Gada.Core.Ints.Int := Y * 2;",
+		"for Y in Gada.Core.Ints.Int range Gada_Shadow_1 .. 5 - 1 loop",
 		"end loop;",
 		"end;",
-		"for I in 0 .. Y - 1 loop")
+		"for I in Gada.Core.Ints.Int range 0 .. Y - 1 loop")
 }

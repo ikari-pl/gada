@@ -78,6 +78,18 @@
 --  in tight loops) from the rare case (Unpark, called once per
 --  channel/timer wake).
 --
+--  Local must not starve the other two: a goroutine that yield-loops
+--  (a select poll, Gosched spin) would otherwise keep Local non-empty
+--  forever, and the worker would never Pop the goroutine it is
+--  waiting for once that one sat in this worker's Inbox (unparked by
+--  a channel op) or in Items (a fresh spawn while every worker is
+--  busy). So before each Local pop the worker reads two lock-free
+--  hints (Inbox_Pending, Items_Pending); when either says work is
+--  waiting it takes one goroutine with the non-blocking
+--  Run_Queue.Take_Ready and appends it to Local's tail, so yielders
+--  and woken goroutines take turns in FIFO order. The yield hot path
+--  stays lock-free while nothing is waiting.
+--
 --  ## TLS for Current_Goroutine
 --
 --  pragma Thread_Local_Storage on a package-level pointer (vs the
@@ -246,6 +258,18 @@ package body Gada.Async.Scheduler is
 
    type Inbox_Array is array (Active_Worker_Index) of Goroutine_Lists.List;
 
+   --  Lock-free "work is waiting" hints for the worker loop (see the
+   --  file header, "Two-tier per-worker queue"): the length of each
+   --  worker's Inbox and of the shared Items queue. Written only
+   --  inside Run_Queue's protected actions, read without the lock by
+   --  a worker whose Local list is non-empty. A stale read only
+   --  delays the hand-over by one loop iteration (a false "empty"),
+   --  or costs one Take_Ready that finds nothing (a false "pending").
+   type Pending_Array is array (Active_Worker_Index) of Natural
+     with Atomic_Components;
+   Inbox_Pending : Pending_Array := [others => 0];
+   Items_Pending : Natural := 0 with Atomic;
+
    protected Run_Queue is
       --  Inject is the public-facing Spawn path; bumps In_Flight and
       --  appends to the shared FIFO Items. Any worker may pop.
@@ -269,6 +293,13 @@ package body Gada.Async.Scheduler is
       --  shared FIFO, finally reports Stop=True under shutdown.
       entry Pop (Active_Worker_Index)
         (G : out Goroutine_Access; Stop : out Boolean);
+
+      --  Take_Ready is Pop without the wait: the head of Inbox (Idx),
+      --  else the head of Items, else null. A worker whose Local list
+      --  is non-empty calls it so yielders cannot starve woken or
+      --  freshly spawned goroutines (see the file header).
+      procedure Take_Ready (Idx : Active_Worker_Index;
+                            G   : out Goroutine_Access);
 
       --  Mark_Shutdown is called by Shutdown; subsequent Inject calls
       --  are still legal (a goroutine may spawn a child as part of its
@@ -326,12 +357,14 @@ package body Gada.Async.Scheduler is
       begin
          In_Flight := @ + 1;
          Items.Append (G);
+         Items_Pending := Natural (Items.Length);
       end Inject;
 
       procedure Inject_Local (Idx : Active_Worker_Index;
                               G   : Goroutine_Access) is
       begin
          Inboxes (Idx).Append (G);
+         Inbox_Pending (Idx) := Natural (Inboxes (Idx).Length);
       end Inject_Local;
 
       procedure Reap is
@@ -346,19 +379,26 @@ package body Gada.Async.Scheduler is
           or else (Shutting_Down and then In_Flight = 0)
       is
       begin
+         --  The barrier admits us with work queued or for shutdown;
+         --  no work means the shutdown case.
+         Take_Ready (Idx, G);
+         Stop := G = null;
+      end Pop;
+
+      procedure Take_Ready (Idx : Active_Worker_Index;
+                            G   : out Goroutine_Access) is
+      begin
+         G := null;
          if not Inboxes (Idx).Is_Empty then
             G := Inboxes (Idx).First_Element;
             Inboxes (Idx).Delete_First;
-            Stop := False;
+            Inbox_Pending (Idx) := Natural (Inboxes (Idx).Length);
          elsif not Items.Is_Empty then
             G := Items.First_Element;
             Items.Delete_First;
-            Stop := False;
-         else
-            G := null;
-            Stop := True;
+            Items_Pending := Natural (Items.Length);
          end if;
-      end Pop;
+      end Take_Ready;
 
       procedure Mark_Shutdown is
       begin
@@ -413,10 +453,12 @@ package body Gada.Async.Scheduler is
          while not Items.Is_Empty loop
             Items.Delete_First;
          end loop;
+         Items_Pending := 0;
          for Idx in Active_Worker_Index loop
             while not Inboxes (Idx).Is_Empty loop
                Inboxes (Idx).Delete_First;
             end loop;
+            Inbox_Pending (Idx) := 0;
          end loop;
       end Reset_Lifecycle;
 
@@ -431,35 +473,60 @@ package body Gada.Async.Scheduler is
    --  goroutine runs on the same OS thread as the worker that just
    --  Switch_To'd into it.
 
+   Unhandled_Hook : Unhandled_Handler := null;
+   pragma Atomic (Unhandled_Hook);
+
+   procedure Set_Unhandled_Handler (H : Unhandled_Handler) is
+   begin
+      Unhandled_Hook := H;
+   end Set_Unhandled_Handler;
+
+   --  Hand E to the installed handler (Gada.Core.Process.Unhandled by
+   --  default). Anything the handler itself raises is dropped here, for
+   --  the same no-unwinding-into-libco reason.
+   procedure Report_Unhandled (E : Ada.Exceptions.Exception_Occurrence);
+
+   procedure Report_Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+      H : constant Unhandled_Handler := Unhandled_Hook;
+   begin
+      if H /= null then
+         H (E);
+      else
+         Gada.Core.Process.Unhandled (E);
+      end if;
+   exception
+      when others =>
+         null;
+   end Report_Unhandled;
+
+   --  Run a goroutine body. An exception escaping it is a Go panic or
+   --  runtime error nothing recovered; Go ends the program there, so
+   --  it is reported (and the process ended) from this handler. It must
+   --  not propagate: Goroutine_Trampoline is libco's C entry and
+   --  unwinding across the C ABI is undefined (the same constraint
+   --  Gada.Async.Context.Trampoline documents). See
+   --  Set_Unhandled_Handler in the spec.
+   procedure Run_Body (Body_Proc : Goroutine_Body);
+
+   procedure Run_Body (Body_Proc : Goroutine_Body) is
+   begin
+      Body_Proc.all;
+   exception
+      when E : others =>
+         Report_Unhandled (E);
+   end Run_Body;
+
    procedure Goroutine_Trampoline;
 
    procedure Goroutine_Trampoline is
       G : constant Goroutine_Access := Current_Goroutine;
    begin
       if G /= null and then G.Body_Proc /= null then
-         begin
-            G.Body_Proc.all;
-         exception
-            when others =>
-               --  User body raised. We MUST still set State := DONE
-               --  so the worker reaps cleanly — without this, the
-               --  worker reads RUNNING post-Switch_To and hits the
-               --  unexpected-state arm, which kills the worker
-               --  without Worker_Stopped and deadlocks Drain.
-               --
-               --  The exception details are not propagated up here
-               --  (Goroutine_Trampoline runs on the goroutine's
-               --  libco stack and is itself the C-convention entry
-               --  to libco; propagating across the C ABI is UB —
-               --  same constraint Gada.Async.Context.Trampoline
-               --  documents). Phase 3+ panic propagation will land a
-               --  per-goroutine panic-record that the spawner /
-               --  parent can inspect; for now, a goroutine whose
-               --  body raised is reaped silently. The
-               --  Gada.Async.Context.Trampoline outer arm logs the
-               --  exception to stderr, so the failure is visible.
-               null;
-         end;
+         Run_Body (G.Body_Proc);
+         --  Reached when the body returned, or when the report did not
+         --  end the process (a test seam): State := DONE lets the
+         --  worker reap cleanly instead of hitting its unexpected-
+         --  state arm, which would deadlock Drain.
          G.State := DONE;
       end if;
    end Goroutine_Trampoline;
@@ -486,14 +553,25 @@ package body Gada.Async.Scheduler is
    begin
       loop
          if Local_Head /= null then
-            --  Drain the worker-local YIELDED list first. Cheap path:
-            --  no protected call, no allocation, just two pointer
-            --  moves. We do NOT consult Run_Queue here — fresh spawns
-            --  in Items and external Unpark wake-ups in Inbox(Idx)
-            --  wait until Local is empty. That's correct: a goroutine
-            --  yielding in a tight loop only re-appends itself, so
-            --  Local stays bounded by recently-yielded peers and
-            --  drains in steady-state.
+            --  Drain the worker-local YIELDED list. Cheap path: no
+            --  protected call, no allocation, just two pointer moves
+            --  — unless the lock-free hints say a goroutine waits in
+            --  our Inbox or in Items. Then move one of those to
+            --  Local's tail first: a goroutine yield-looping until
+            --  another goroutine makes progress keeps Local non-empty
+            --  forever, and if that other goroutine sat in our Inbox
+            --  (Unpark'd by a channel op) or in Items, skipping the
+            --  queues starved it — a livelock (a select-polling
+            --  receiver spun while the sender it had just unparked
+            --  never ran; lang_chan_stream).
+            if Inbox_Pending (Idx) > 0 or else Items_Pending > 0 then
+               Run_Queue.Take_Ready (Idx, G);
+               if G /= null then
+                  G.Next := null;
+                  Local_Tail.Next := G;
+                  Local_Tail := G;
+               end if;
+            end if;
             G := Local_Head;
             Local_Head := G.Next;
             if Local_Head = null then
@@ -883,5 +961,22 @@ package body Gada.Async.Scheduler is
          delay Main_Poll_Interval;
       end loop;
    end Main_Block;
+
+   procedure Block_Forever is
+      function Never return Boolean;
+      function Never return Boolean is
+      begin
+         return False;
+      end Never;
+      procedure Wait is new Main_Block (Never);
+   begin
+      if Current_Goroutine = null then
+         Wait;  --  returns only under a test exit handler
+         return;
+      end if;
+      loop
+         Park;  --  nothing ever unparks it
+      end loop;
+   end Block_Forever;
 
 end Gada.Async.Scheduler;

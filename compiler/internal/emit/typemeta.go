@@ -95,6 +95,11 @@ func metaTypeKind(t ir.Type) (string, error) {
 func metaTypeKey(t ir.Type) (string, error) {
 	switch t := t.(type) {
 	case *ir.IntType:
+		// Every integer kind has its own identity (its Go name); the
+		// runtime's Type_Kind has a single Int_Kind for all of them.
+		if t.Kind != "" {
+			return t.Kind, nil
+		}
 		return "int", nil
 	case *ir.StringType:
 		return "string", nil

@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Process;
 with Gada.Reflect.Types;
@@ -6,9 +7,9 @@ with Gada.Reflect.Registry;
 procedure Main is
 
    type Config is record
-      Width : Integer;
-      Height : Integer;
-      Depth : Integer;
+      Width : Gada.Core.Ints.Int;
+      Height : Gada.Core.Ints.Int;
+      Depth : Gada.Core.Ints.Int;
       Verbose : Boolean;
       Ratio : Long_Float;
    end record;

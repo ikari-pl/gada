@@ -95,7 +95,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 639–645)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 717–723)*
 
 ```ada
 begin
@@ -104,13 +104,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 639
-      Run_Queue.Worker_Stopped;            --  line 640
-      Run_Queue.Mark_Shutdown;             --  line 641
-      Run_Queue.Drain;                     --  line 642
-      The_Workers := null;                  --  line 643
-      Run_Queue.Set_Initialised (False);   --  line 644
-      raise;                                --  line 645
+   when others =>                          --  line 717
+      Run_Queue.Worker_Stopped;            --  line 718
+      Run_Queue.Mark_Shutdown;             --  line 719
+      Run_Queue.Drain;                     --  line 720
+      The_Workers := null;                  --  line 721
+      Run_Queue.Set_Initialised (False);   --  line 722
+      raise;                                --  line 723
 end;
 ```
 
@@ -139,16 +139,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 690–692)*
+#### `Spawn` — `Make` failure leak guard  *(lines 768–770)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 690
-      Free_Goroutine (G);  --  line 691
-      raise;                --  line 692
+   when others =>          --  line 768
+      Free_Goroutine (G);  --  line 769
+      raise;                --  line 770
 end;
 ```
 
@@ -165,18 +165,36 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
+#### `Block_Forever` — goroutine arm  *(lines 977–980)*
+
+```ada
+loop
+   Park;  --  nothing ever unparks it      --  lines 977–979
+end loop;
+end Block_Forever;                        --  line 980
+```
+
+Go's `select {}` in a goroutine blocks it forever. The goroutine
+parks and nothing unparks it, so it is never reaped, and
+`Scheduler.Shutdown` (which every scheduler test ends with) would
+wait for it forever: no AUnit test can run this arm and still finish.
+The main-task arm (`Main_Block` on an operation that never completes,
+ending in the deadlock report) is covered by `deadlock_suite`
+(`Test_Block_Forever`). Line 980 is listed because Linux lcov may flag
+the block end after an infinite loop.
+
 ---
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 452–453)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 487–488)*
 
 ```ada
-C.Ref.State.Park_Sender (Slot, Was_Closed);
+C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 452
-   raise Channel_Closed                               --  line 453
-     with "Gada.Async.Channels.Bounded.Send: closed during park";
+   Free_Slot (Slot);                                  --  line 487
+   raise Channel_Closed                               --  line 488
+     with Send_On_Closed;
 end if;
 ```
 
@@ -198,19 +216,46 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 531–533, 536–538)*
+#### `Send` — `Park_Sender` room-race recheck  *(lines 493–494)*
+
+```ada
+if Stored then
+   --  Room appeared between Try_Buffered_Send and Park_Sender.
+   Free_Slot (Slot);                                  --  line 493
+   return;                                            --  line 494
+end if;
+```
+
+`Park_Sender` also re-checks for room under its lock: if a receiver on
+another OS thread drained the buffer (or parked on it) after the
+caller's `Try_Buffered_Send` saw it full, `Park_Sender` stores the
+value or hands it to the parked receiver instead of queueing the
+sender. Before this re-check the sender parked beside a buffer that
+was not full; only a receive that finds a value promotes a parked
+sender, so it was never woken (`lang_range_chan` hung under parallel
+load; `lang_chan_stream` hung on every run).
+
+Same source-line gap as the close-race arm, so no deterministic test
+can land a receive inside it. `Channels_Suite.Test_Park_Sender_Race_
+Does_Not_Strand_Sender` streams 20,000 values through a cap-1 channel
+and crosses the window often enough to cover these lines on most runs
+(and to fail every run without the re-check), but not on every run, so
+they stay excluded. The same fault-injection seam would make them
+deterministic. Two lines.
+
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 565–567, 570–572)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 531
-   OK := True;          --  line 532
-   return;              --  line 533
+   Free_Slot (Slot);   --  line 565
+   OK := True;          --  line 566
+   return;              --  line 567
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 536
-   OK := False;         --  line 537
-   return;              --  line 538
+   Free_Slot (Slot);   --  line 570
+   OK := False;         --  line 571
+   return;              --  line 572
 end if;
 ```
 
@@ -237,19 +282,19 @@ them here documents the testability gap, not their value.
 
 ### `runtime/src/gada-async-channels-unbounded.adb`
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 417–419, 422–424)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 409–411, 414–416)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 417
-   OK := True;          --  line 418
-   return;              --  line 419
+   Free_Slot (Slot);   --  line 409
+   OK := True;          --  line 410
+   return;              --  line 411
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 422
-   OK := False;         --  line 423
-   return;              --  line 424
+   Free_Slot (Slot);   --  line 414
+   OK := False;         --  line 415
+   return;              --  line 416
 end if;
 ```
 
@@ -511,7 +556,7 @@ OS_Suite, not excluded.
 
 ### `runtime/src/gada-core-process.adb` (Phase 6 review fixes)
 
-22 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
+55 — `GNAT.OS_Lib.OS_Exit (Code);`, the default arm of Finish. It ends
 the process, so it cannot run inside the AUnit runner; Process_Suite
 installs exit handlers (one that raises, one that returns) and covers
 Exit_Main, Finish, Unhandled (with and without a message) and
@@ -562,13 +607,15 @@ and EOF arms, Lookup_Host — are covered by Net_Suite, not excluded.
 
 145-146 — `Unescape`'s `Code > 16#FFFF#` reject: unreachable, four hex
 digits cap Code at 0xFFFF (the surrogate-half reject at 140-142 IS
-covered by the `\uD800` bad case). 392-393, 404-405 — `Parse_Scalar_At`'s
-`Constraint_Error` arms on `Long_Float'Value`: a syntactically valid
-JSON number always parses as a float64, so these cannot fire (the
-int64-overflow → float-widening arm IS covered by the 20-digit test).
-606-608 — `Marshal`'s NaN arm: Go's encoder rejects NaN, but Ada has no
+covered by the `\uD800` bad case). 392-393 — `Parse_Scalar_At`'s
+`Constraint_Error` arm on the fractional `Long_Float'Value`: a
+syntactically valid JSON number always parses as a float64, so it
+cannot fire (the int64-overflow → uint64 → float-widening arms ARE
+covered by the 20-digit and max-uint64 tests; the integer path's own
+float arm was dropped with the uint64 step, 2026-12-01). 609-611 —
+`Marshal`'s NaN arm: Go's encoder rejects NaN, but Ada has no
 portable non-finite `Long_Float` literal to test with. 153, 220, 228,
-264, 310, 411, 638, 665, 689, 711 — lcov 2.4 no-return-block
+264, 310, 412, 478, 641, 668, 694, 716 — lcov 2.4 no-return-block
 misattribution on declare / end / subprogram-header lines (same class
 as gada-std-net.adb). Everything else — Escape/Unescape tables incl.
 2/3-byte UTF-8, Float_Image in both plain and scientific forms,
@@ -702,6 +749,45 @@ hex encode/decode incl. uppercase digits and both raises, binary
 fixed-width both endians, Append_* buffer forms, uvarint/varint
 incl. empty/overflow/truncated/short-buffer arms — is covered by
 Std_Encoding_Suite, not excluded.
+
+---
+
+### `runtime/src/gada-core-panic.adb` / `gada-std-errors.adb` (Phase 9, panic/recover)
+
+panic.adb 137 (`end Finalize_State;`), 189 (`end Push;`) and errors.adb
+32 (`end Image;`) — lcov 2.4 terminator blocks left at 0 although every
+statement of the three subprograms runs (Finalize_State on each reap,
+101 times in the suite, with and without a pending panic; Push's grow
+arm by `panic_suite`'s past-16-nested-panics test; Image for nil and
+non-nil errors by `errors_suite`). Each body ends in a call that
+finalizes or frees controlled data or returns an unconstrained String,
+and the zero most likely belongs to the cleanup block GCC attributes
+to the `end` line, which only an exception propagating out of that
+call would run (not confirmed at the object level). Restructuring was tried
+and only moves the line: Finalize_State with its Free calls first and
+the Panic_Ends test last still leaves `end Finalize_State;` at 0;
+Push's former declare block (`Old` now lives at procedure level) moved
+the zero from the block's `end;` to `end Push;`; Image as a single
+`return` of a conditional expression still leaves `end Image;` at 0,
+and the expression-function form is rejected by lcov ("function ... is
+hit but no contained lines are hit", aab218f). Same fixed toolchain
+property as `gada-async-race.adb:80`.
+
+Linux CI only (GNAT 14 gcov; macOS GNAT 15 counts both lines):
+panic.adb 313 (`procedure Deferred_Raise` header) and any_values.adb 12
+(`function Go_Name` expression-function header) read 0 although both
+subprograms run in the suite — Deferred_Raise by `panic_suite`'s
+deferred-raise tests and the re-panic conformance cases, Go_Name by
+every failed type assertion on an `any` (`any_values_suite`). Same
+subprogram-header artifact class as the gada-std-json.adb and
+gada-std-net.adb header exclusions.
+
+The sibling miss found with them, `gada-core-ints.ads` Shift_Count for
+`Int`, was a real fix, not an exclusion: the overload converted to
+Int64, which is free for the word-sized Int on 64-bit targets, so the
+inlined copy in the caller carried no code for that line and only the
+never-called out-of-line copy was counted. It now spells out the check
+and is covered by `ints_suite`'s Check_Shift_Count.
 
 ---
 

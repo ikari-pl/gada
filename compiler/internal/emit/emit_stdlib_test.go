@@ -110,7 +110,7 @@ func TestStringSliceEmit(t *testing.T) {
 	)
 	for _, want := range []string{
 		"Words : Gada.Std.Strings.String_Slice := Gada.Std.Strings.Fields (Text);",
-		"N : Integer := Integer (Gada.Std.Strings.String_Vectors.Length (Words));",
+		"N : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Words));",
 		"W : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (Gada.Std.Strings.String_Vectors.Element (Words, 0 + 1)));",
 		"Gada.Std.Strings.String_Vectors.Replace_Element (Words, 0 + 1, Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (W)));",
 		"with Ada.Strings.Unbounded;",
@@ -372,8 +372,11 @@ func TestRhsIRTypeMisses(t *testing.T) {
 	if got := e.rhsIRType(&ir.IndexExpr{X: idn("unknown")}); got != nil {
 		t.Errorf("rhsIRType(index of unknown) = %#v, want nil", got)
 	}
-	if got := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}); got != nil {
-		t.Errorf("rhsIRType(recover) = %#v, want nil", got)
+	if got := e.rhsIRType(&ir.BuiltinCall{Name: "panic"}); got != nil {
+		t.Errorf("rhsIRType(panic) = %#v, want nil", got)
+	}
+	if _, ok := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}).(*ir.AnyType); !ok {
+		t.Errorf("rhsIRType(recover) is not `any`")
 	}
 	// Out-call decl with a nil result type fails loudly.
 	var buf bytes.Buffer
@@ -620,7 +623,7 @@ func TestLenOsArgsEmit(t *testing.T) {
 			}},
 		},
 	)
-	want := "Integer (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
+	want := "Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -646,7 +649,7 @@ func TestLenOsArgsInIfCond(t *testing.T) {
 	if !strings.Contains(out, "with Gada.Std.Strings;") {
 		t.Errorf("missing with Gada.Std.Strings; in:\n%s", out)
 	}
-	want := "Integer (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
+	want := "Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -664,7 +667,7 @@ func TestBareRecvStmt(t *testing.T) {
 		},
 		&ir.ExprStmt{X: &ir.ChanRecv{Chan: idn("c")}},
 	)
-	want := "Channels_Of_Integer.Receive (C, Gada_V, Gada_OK);"
+	want := "Channels_Of_Int.Receive (C, Gada_V, Gada_OK);"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -806,7 +809,7 @@ func TestZeroValScalarZero(t *testing.T) {
 			RHS:    []ir.Expr{&ir.ZeroVal{Type: &ir.IntType{}}},
 		},
 	)
-	if !strings.Contains(out, "N : Integer := 0;") {
+	if !strings.Contains(out, "N : Gada.Core.Ints.Int := 0;") {
 		t.Errorf("missing zero initializer in:\n%s", out)
 	}
 }
@@ -2042,7 +2045,7 @@ func TestBlankOutCallLHS(t *testing.T) {
 	for _, want := range []string{
 		"Gada_Discard_1 : Gada.Std.Errors.Error_Access;",
 		`Gada.Std.Strconv.Atoi ("7", N, Gada_Discard_1);`,
-		"Gada_Discard_2 : Integer;",
+		"Gada_Discard_2 : Gada.Core.Ints.Int;",
 		`Gada.Std.Strconv.Atoi ("7", Gada_Discard_2, Err);`,
 		`Gada_Discard_3 : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
 		`Gada.Std.Strconv.Unquote ("x", Gada_Discard_3, Q);`,
@@ -2133,7 +2136,7 @@ func TestMainEarlyReturnReachesExitMain(t *testing.T) {
 	for _, want := range []string{
 		"Go_Main_Body : loop",
 		"then exit Go_Main_Body; end if;",
-		"exit Go_Main_Body; end loop Go_Main_Body; end; Gada.Core.Process.Exit_Main;",
+		"exit Go_Main_Body; end loop Go_Main_Body; exception when E : Storage_Error => Gada.Core.Process.Fatal (E); raise; end; Gada.Core.Process.Exit_Main;",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

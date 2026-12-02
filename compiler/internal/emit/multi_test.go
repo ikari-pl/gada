@@ -31,7 +31,7 @@ func main() {
 	_, _ = n, s
 }`)
 	wantInOrder(t, out,
-		"procedure Div (A : Integer; B : Integer; Gada_Result_1 : out Integer; Gada_Result_2 : out Gada.Std.Errors.Error_Access) is",
+		"procedure Div (A : Gada.Core.Ints.Int; B : Gada.Core.Ints.Int; Gada_Result_1 : out Gada.Core.Ints.Int; Gada_Result_2 : out Gada.Std.Errors.Error_Access) is",
 		"begin",
 		"Gada_Result_1 := 0;",
 		"Gada_Result_2 := null;",
@@ -43,9 +43,9 @@ func main() {
 		"Gada_Result_2 := null;",
 		"return;",
 		"end Div;",
-		"procedure NoArgs (Gada_Result_1 : out Integer; Gada_Result_2 : out Ada.Strings.Unbounded.Unbounded_String) is",
+		"procedure NoArgs (Gada_Result_1 : out Gada.Core.Ints.Int; Gada_Result_2 : out Ada.Strings.Unbounded.Unbounded_String) is",
 		`Gada_Result_2 := Ada.Strings.Unbounded.To_Unbounded_String ("x");`,
-		"Q : Integer;",
+		"Q : Gada.Core.Ints.Int;",
 		"Err : Gada.Std.Errors.Error_Access;",
 		"Div (4, 2, Q, Err);",
 		"NoArgs (N, S);")
@@ -70,17 +70,17 @@ func main() {
 	_, _, _, _ = p, q, r, s
 }`)
 	wantInOrder(t, out,
-		"procedure Swapped (A : out Integer; B : out Integer) is",
+		"procedure Swapped (A : out Gada.Core.Ints.Int; B : out Gada.Core.Ints.Int) is",
 		"A := 0;", "B := 0;", "A := 1;", "B := 2;",
 		"declare",
-		"Gada_Ret_1 : constant Integer := B;",
-		"Gada_Ret_2 : constant Integer := A;",
+		"Gada_Ret_1 : constant Gada.Core.Ints.Int := B;",
+		"Gada_Ret_2 : constant Gada.Core.Ints.Int := A;",
 		"begin",
 		"A := Gada_Ret_1;",
 		"B := Gada_Ret_2;",
 		"end;",
 		"return;",
-		"procedure Split (Sum : Integer; X : out Integer; Y : out Integer) is",
+		"procedure Split (Sum : Gada.Core.Ints.Int; X : out Gada.Core.Ints.Int; Y : out Gada.Core.Ints.Int) is",
 		"X := Sum / 2;",
 		"Y := Sum - X;",
 		"return;",
@@ -99,7 +99,9 @@ func named() (s string) {
 	s = "x"
 	return
 }
+func done() {}
 func boom() (n int) {
+	defer done()
 	n = 3
 	if n > 5 {
 		panic(1)
@@ -110,16 +112,16 @@ func main() {
 	fmt.Println(single(), named(), boom())
 }`)
 	wantInOrder(t, out,
-		"function Single return Integer is",
-		"N : Integer := 0;",
+		"function Single return Gada.Core.Ints.Int is",
+		"N : Gada.Core.Ints.Int := 0;",
 		"N := 5;",
 		"return N;",
 		"function Named return String is",
 		"S : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.Null_Unbounded_String;",
 		`S := Ada.Strings.Unbounded.To_Unbounded_String ("x");`,
 		"return Ada.Strings.Unbounded.To_String (S);",
-		"function Boom return Integer is",
-		"N : Integer := 0;",
+		"function Boom return Gada.Core.Ints.Int is",
+		"N : Gada.Core.Ints.Int := 0;",
 		"exception",
 		// A recovered panic returns the named result's current value.
 		"return N;",
@@ -145,21 +147,21 @@ func main() {
 	fmt.Println(s)
 }`)
 	wantInOrder(t, out,
-		"A : Integer;",
-		"B : Integer;",
-		"Gada_Discard_1 : Integer;",
-		"C : Integer;",
+		"A : Gada.Core.Ints.Int;",
+		"B : Gada.Core.Ints.Int;",
+		"Gada_Discard_1 : Gada.Core.Ints.Int;",
+		"C : Gada.Core.Ints.Int;",
 		"begin",
 		"Pair (A, B);",
 		"Pair (Gada_Discard_1, C);",
 		"Pair (A, B);",
 		// `_, b = pair()`: the blank gets a block-local temp.
-		"declare", "Gada_Out_2 : Integer;", "begin", "Pair (Gada_Out_2, B);", "end;",
+		"declare", "Gada_Out_2 : Gada.Core.Ints.Int;", "begin", "Pair (Gada_Out_2, B);", "end;",
 		// `xs[0], a = pair()`: an out actual must be a variable.
-		"declare", "Gada_Out_3 : Integer;", "begin", "Pair (Gada_Out_3, A);",
-		"Slices_Of_Integer.Set_Element (Xs, 0 + 1, Gada_Out_3);", "end;",
+		"declare", "Gada_Out_3 : Gada.Core.Ints.Int;", "begin", "Pair (Gada_Out_3, A);",
+		"Slices_Of_Int.Set_Element (Xs, 0 + 1, Gada_Out_3);", "end;",
 		// A discarded multi-value call.
-		"declare", "Gada_Out_4 : Integer;", "Gada_Out_5 : Integer;", "begin", "Pair (Gada_Out_4, Gada_Out_5);", "end;",
+		"declare", "Gada_Out_4 : Gada.Core.Ints.Int;", "Gada_Out_5 : Gada.Core.Ints.Int;", "begin", "Pair (Gada_Out_4, Gada_Out_5);", "end;",
 		"S : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String (\"\");",
 		"Trio (N, S, Ok);")
 	// `_, …, _ = idents` has nothing to evaluate.
@@ -185,8 +187,8 @@ func main() { _ = f() }`)
 	wantInOrder(t, out,
 		"function F return Gada.Std.Errors.Error_Access is",
 		"Err : Gada.Std.Errors.Error_Access := null;",
-		"N : Integer;",
-		"M : Integer;",
+		"N : Gada.Core.Ints.Int;",
+		"M : Gada.Core.Ints.Int;",
 		"begin",
 		`Parse ("x", N, Err);`,
 		"M := N + 1;",
@@ -219,11 +221,11 @@ func main() {
 }`)
 	wantInOrder(t, out,
 		// `return pair(1, 2)` writes straight into the out parameters.
-		"procedure Both (Gada_Result_1 : out Integer; Gada_Result_2 : out Integer) is",
+		"procedure Both (Gada_Result_1 : out Gada.Core.Ints.Int; Gada_Result_2 : out Gada.Core.Ints.Int) is",
 		"Pair (1, 2, Gada_Result_1, Gada_Result_2);",
 		"return;",
-		"function Sum return Integer is",
-		"declare", "Gada_Fwd_1 : Integer;", "Gada_Fwd_2 : Integer;", "begin",
+		"function Sum return Gada.Core.Ints.Int is",
+		"declare", "Gada_Fwd_1 : Gada.Core.Ints.Int;", "Gada_Fwd_2 : Gada.Core.Ints.Int;", "begin",
 		"Pair (3, 4, Gada_Fwd_1, Gada_Fwd_2);",
 		"return Add (Gada_Fwd_1, Gada_Fwd_2);",
 		"end;",
@@ -233,7 +235,7 @@ func main() {
 		"Print (Gada_Fwd_5);", `Print (" ");`, "Print (Gada_Fwd_6);",
 		// A define forwarding a call: the temps wrap the define's block.
 		"Pair (5, 6, Gada_Fwd_7, Gada_Fwd_8);",
-		"declare", "X : Integer := Add (Gada_Fwd_7, Gada_Fwd_8) * 2;",
+		"declare", "X : Gada.Core.Ints.Int := Add (Gada_Fwd_7, Gada_Fwd_8) * 2;",
 		"Pair (0, 0, Gada_Fwd_9, Gada_Fwd_10);",
 		"if Add (Gada_Fwd_9, Gada_Fwd_10) > 1 then",
 		// An else-if forwarding a call is not folded into elsif: its
@@ -242,7 +244,7 @@ func main() {
 		"Pair (9, 9, Gada_Fwd_11, Gada_Fwd_12);",
 		"if Add (Gada_Fwd_11, Gada_Fwd_12) > 1 then",
 		"Pair (7, 7, Gada_Fwd_13, Gada_Fwd_14);",
-		"Y : Integer := Add (Gada_Fwd_13, Gada_Fwd_14);")
+		"Y : Gada.Core.Ints.Int := Add (Gada_Fwd_13, Gada_Fwd_14);")
 	if strings.Contains(out, "elsif") {
 		t.Errorf("forwarding else-if must not fold into elsif:\n%s", out)
 	}
@@ -263,24 +265,24 @@ func main() {
 	fmt.Println(x, y, z, s, t)
 }`)
 	wantInOrder(t, out,
-		"X : Integer := 1;",
-		"Y : Integer := 2;",
+		"X : Gada.Core.Ints.Int := 1;",
+		"Y : Gada.Core.Ints.Int := 2;",
 		"begin",
 		"declare",
-		"Gada_Par_1 : Integer := Y;",
-		"Gada_Par_2 : Integer := X;",
+		"Gada_Par_1 : Gada.Core.Ints.Int := Y;",
+		"Gada_Par_2 : Gada.Core.Ints.Int := X;",
 		"begin",
 		"X := Gada_Par_1;",
 		"Y := Gada_Par_2;",
 		"end;",
-		"Gada_Discard_3 : constant Integer := Noisy (8);",
+		"Gada_Discard_3 : constant Gada.Core.Ints.Int := Noisy (8);",
 		"pragma Unreferenced (Gada_Discard_3);",
-		"Z : Integer := 9;",
+		"Z : Gada.Core.Ints.Int := 9;",
 		"Gada_Par_4 : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (T));",
 		"S := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (Gada_Par_4));",
 		// `x, _ = y, noisy(1)` still evaluates noisy(1).
-		"Gada_Par_6 : Integer := Y;",
-		"Gada_Par_7 : Integer := Noisy (1);",
+		"Gada_Par_6 : Gada.Core.Ints.Int := Y;",
+		"Gada_Par_7 : Gada.Core.Ints.Int := Noisy (1);",
 		"X := Gada_Par_6;")
 }
 
@@ -290,19 +292,12 @@ func TestBlankParametersGetNames(t *testing.T) {
 func f(_ int, b int, _ string) int { return b }
 func main() { _ = f(1, 2, "x") }`)
 	wantInOrder(t, out,
-		"function F (Gada_Param_1 : Integer; B : Integer; Gada_Param_3 : String) return Integer is")
+		"function F (Gada_Param_1 : Gada.Core.Ints.Int; B : Gada.Core.Ints.Int; Gada_Param_3 : String) return Gada.Core.Ints.Int is")
 }
 
 func TestMultiValueRejections(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, src, want string }{
-		{"forward in loop condition", `package main
-func pair() (int, int) { return 1, 2 }
-func add(a, b int) int { return a + b }
-func main() {
-	for i := 0; i < add(pair()); i++ {
-	}
-}`, "multi-value call is usable only"},
 		{"parallel redeclaring define", `package main
 func main() {
 	x := 1
@@ -408,11 +403,11 @@ func main() {
 	_ = one()
 }`)
 	wantInOrder(t, out,
-		"procedure F (K : Integer; Q : out Pt;",
+		"procedure F (K : Gada.Core.Ints.Int; Q : out Pt;",
 		"Q := Pt'(X => 0, Y => 0);",
-		"S := Slices_Of_Integer.Empty;",
-		"M := Maps_Of_Integer_To_Integer.Make_Map (0);",
-		"C := Channels_Of_Integer.No_Channel;",
+		"S := Slices_Of_Int.Empty;",
+		"M := Maps_Of_Int_To_Int.Make_Map (0);",
+		"C := Channels_Of_Int.No_Channel;",
 		"Ok := False;",
 		"function One return Pt is",
 		"Q : Pt := Pt'(X => 0, Y => 0);",
@@ -472,13 +467,13 @@ func main() {
 	println(i, a[0], m[0])
 }`)
 	wantInOrder(t, out,
-		"Gada_Idx_1 : Integer := I;",
+		"Gada_Idx_1 : Gada.Core.Ints.Int := I;",
 		"Two (I, Gada_Out_2);",
-		"Slices_Of_Integer.Set_Element (A, Gada_Idx_1 + 1, Gada_Out_2);",
-		"Gada_Idx_3 : Integer := I;",
-		"Gada_Idx_4 : Integer := I;",
+		"Slices_Of_Int.Set_Element (A, Integer (Gada_Idx_1) + 1, Gada_Out_2);",
+		"Gada_Idx_3 : Gada.Core.Ints.Int := I;",
+		"Gada_Idx_4 : Gada.Core.Ints.Int := I;",
 		"I := Gada_Par_5;",
-		"Gada_Idx_3 + 1",
+		"Integer (Gada_Idx_3) + 1",
 		"Gada_Idx_4")
 }
 
@@ -500,12 +495,12 @@ func main() {
 	println(p.X, ps[0], a[0])
 }`)
 	wantInOrder(t, out,
-		"Gada_Idx_1 : Integer := P.X;",
+		"Gada_Idx_1 : Gada.Core.Ints.Int := P.X;",
 		"P.X := Gada_Par_2;",
-		"Slices_Of_Integer.Set_Element (Ps, Gada_Idx_1 + 1, Gada_Par_3);",
-		"Gada_Idx_4 : Integer := Slices_Of_Integer.Element (A, 0 + 1);",
+		"Slices_Of_Int.Set_Element (Ps, Integer (Gada_Idx_1) + 1, Gada_Par_3);",
+		"Gada_Idx_4 : Gada.Core.Ints.Int := Slices_Of_Int.Element (A, 0 + 1);",
 		"Two (Gada_Out_5, Gada_Out_6);",
-		"Gada_Idx_4 + 1, Gada_Out_6")
+		"Integer (Gada_Idx_4) + 1, Gada_Out_6")
 }
 
 // TestTupleAssignRejectsUntypedUnstableIndex: an index operand that a

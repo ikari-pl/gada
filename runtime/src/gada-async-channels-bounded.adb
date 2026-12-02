@@ -58,6 +58,7 @@
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Unchecked_Deallocation;
 with Gada.Async.Scheduler;
+with Gada.Core.Process; use Gada.Core.Process;
 
 package body Gada.Async.Channels.Bounded is
 
@@ -110,9 +111,14 @@ package body Gada.Async.Channels.Bounded is
       --  caller so the address survives across the Park / Unpark /
       --  Switch_To dance. Returns Closed => True if the channel is
       --  closed (in which case the caller raises Channel_Closed
-      --  without parking).
+      --  without parking). Returns Stored => True, without parking,
+      --  if room appeared since the caller's Try_Buffered_Send: a
+      --  receiver drained the buffer (or parked) in that window, and
+      --  nothing would ever promote a sender parked beside a buffer
+      --  that is not full.
       procedure Park_Sender
         (Slot    : Wait_Slot_Access;
+         Stored  : out Boolean;
          Closed  : out Boolean);
 
       --  Try_Buffered_Receive: pull V from the ring buffer. Returns
@@ -156,6 +162,14 @@ package body Gada.Async.Channels.Bounded is
       function  Receivers_Waiting   return Natural;
 
    private
+      --  Hand V to the first parked receiver, or append it to the
+      --  ring buffer; Stored => False when the buffer is full and no
+      --  receiver waits. Shared by Try_Buffered_Send and Park_Sender
+      --  so both decide "room?" from the same state under one lock.
+      procedure Store_Or_Handoff
+        (V      : Element_Type;
+         Stored : out Boolean);
+
       Buf     : Slot_Array (1 .. Cap);
       Head    : Positive := 1;
       Tail    : Positive := 1;
@@ -181,7 +195,16 @@ package body Gada.Async.Channels.Bounded is
             return;
          end if;
          Closed := False;
+         Store_Or_Handoff (V, Stored);
+      end Try_Buffered_Send;
 
+      ---------------------------------------------------------------
+
+      procedure Store_Or_Handoff
+        (V      : Element_Type;
+         Stored : out Boolean)
+      is
+      begin
          --  Direct hand-off: if a receiver is parked, the buffer is
          --  necessarily empty (a non-empty buffer would have served
          --  the receiver before parking). Write V into the receiver's
@@ -210,25 +233,38 @@ package body Gada.Async.Channels.Bounded is
 
          --  Buffer full and no parked receiver — caller must park.
          Stored := False;
-      end Try_Buffered_Send;
+      end Store_Or_Handoff;
 
       ---------------------------------------------------------------
 
       procedure Park_Sender
         (Slot   : Wait_Slot_Access;
+         Stored : out Boolean;
          Closed : out Boolean)
       is
       begin
          --  The caller already failed Try_Buffered_Send for "buffer
-         --  full," but the channel could have been closed since. Re-
-         --  check under the same protected lock to avoid a racy
-         --  Send-after-close that slips through.
+         --  full," but the lock was released in between, so re-check
+         --  everything under this one:
+         --    * the channel could have been closed since — avoid a
+         --      racy Send-after-close that slips through;
+         --    * a receiver could have drained the buffer (or parked
+         --      on it) since. Only a receive that finds the buffer
+         --      non-empty promotes a parked sender, so parking next
+         --      to free space would strand this sender forever (the
+         --      lost wakeup behind lang_range_chan's intermittent
+         --      hang under load; see Channels_Suite.Test_Park_Sender_
+         --      Race_Does_Not_Strand_Sender). Store or hand off instead.
          if Closed_F then
+            Stored := False;
             Closed := True;
             return;
          end if;
          Closed := False;
-         Senders.Append (Slot);
+         Store_Or_Handoff (Slot.Value, Stored);
+         if not Stored then
+            Senders.Append (Slot);
+         end if;
       end Park_Sender;
 
       ---------------------------------------------------------------
@@ -268,6 +304,7 @@ package body Gada.Async.Channels.Bounded is
 
          --  Buffer empty. If closed, return ok=False.
          if Closed_F then
+            V := Default_Element;
             Got := False;
             Closed := True;
             return;
@@ -309,6 +346,7 @@ package body Gada.Async.Channels.Bounded is
             return;
          end if;
          if Closed_F then
+            V      := Default_Element;
             Got    := False;
             Closed := True;
             return;
@@ -352,10 +390,7 @@ package body Gada.Async.Channels.Bounded is
             begin
                Receivers.Delete_First;
                R.OK := False;
-               --  R.Value is left at its initialised default — Go's
-               --  zero-value semantics. Element_Type's default is
-               --  whatever the instantiation provides (Integer => 0,
-               --  String => "", record types => their defaults).
+               R.Value := Default_Element;   --  Go's zero value
                Scheduler.Unpark (R.G);
             end;
          end loop;
@@ -405,7 +440,7 @@ package body Gada.Async.Channels.Bounded is
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Send: channel is closed";
+           with Send_On_Closed;
       end if;
       if Stored then
          return;
@@ -439,7 +474,7 @@ package body Gada.Async.Channels.Bounded is
          end;
          if Was_Closed then
             raise Channel_Closed
-              with "Gada.Async.Channels.Bounded.Send: channel is closed";
+              with Send_On_Closed;
          end if;
          return;
       end if;
@@ -447,11 +482,16 @@ package body Gada.Async.Channels.Bounded is
                              Value          => V,
                              OK             => True,
                              Closed_On_Wake => False);
-      C.Ref.State.Park_Sender (Slot, Was_Closed);
+      C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
       if Was_Closed then
          Free_Slot (Slot);
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Send: closed during park";
+           with Send_On_Closed;
+      end if;
+      if Stored then
+         --  Room appeared between Try_Buffered_Send and Park_Sender.
+         Free_Slot (Slot);
+         return;
       end if;
 
       Scheduler.Park;
@@ -464,8 +504,7 @@ package body Gada.Async.Channels.Bounded is
          Free_Slot (Slot);
          if Closed_On_Wake then
             raise Channel_Closed
-              with "Gada.Async.Channels.Bounded.Send: channel was "
-                   & "closed while sender was parked";
+              with Send_On_Closed;
          end if;
       end;
    end Send;
@@ -491,13 +530,8 @@ package body Gada.Async.Channels.Bounded is
       end if;
       if Was_Closed then
          --  Buffer empty + channel closed — Go's zero-value-with-ok
-         --  -false. V is left untouched: Ada cannot synthesise a
-         --  portable "zero" for an arbitrary private formal
-         --  Element_Type. The spec documents this; the Phase 4
-         --  compiler-emit lowers Go's `v, ok := <-c` to a fresh v
-         --  declaration which Go zero-initialises by spec, so the
-         --  end-user-visible behaviour matches Go even though the
-         --  runtime's V parameter is technically untouched here.
+         --  -false; Try_Buffered_Receive already set V to
+         --  Default_Element.
          OK := False;
          return;
       end if;
@@ -551,12 +585,12 @@ package body Gada.Async.Channels.Bounded is
    begin
       if C.Ref = null then
          raise Constraint_Error
-           with "Gada.Async.Channels.Bounded.Close: No_Channel";
+           with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
       if Already_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Close: already closed";
+           with Close_Of_Closed;
       end if;
    end Close;
 
@@ -575,7 +609,7 @@ package body Gada.Async.Channels.Bounded is
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Bounded.Try_Send: channel is closed";
+           with Send_On_Closed;
       end if;
       Sent := Stored;
    end Try_Send;
@@ -608,8 +642,8 @@ package body Gada.Async.Channels.Bounded is
          --  Buffer empty + closed: surface the comma-ok-False shape
          --  to the select-side caller so it can dispatch the
          --  closed-channel branch the same way the blocking
-         --  Receive does. V is left at the call-site value (see
-         --  Try_Receive spec note).
+         --  Receive does, with Go's zero value in V.
+         V   := Default_Element;
          OK  := False;
          Got := True;
          return;

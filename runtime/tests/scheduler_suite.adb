@@ -19,36 +19,116 @@
 --  rather than racy shared counters.
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Real_Time;
 with Ada.Task_Identification;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
+with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Scheduler; use Gada.Async.Scheduler;
 with Gada.Core.Panic;
+with Gada.Core.Process;
 with System; use type System.Address;
+with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Scheduler_Suite is
 
-   Counter        : Natural := 0;
+   --  Counter is bumped by Increment_Once from every worker of a
+   --  multi-worker Init, so the bump must be atomic: a plain
+   --  `Counter := @ + 1` loses an increment when two workers run it
+   --  at once. That lost update left Test_Syscall_Doesnt_Stall_
+   --  Siblings at 49 of 50, and because its assertion fired before
+   --  Exit_Syscall, the parked goroutine was never woken and the next
+   --  test's Shutdown waited for it forever — the intermittent
+   --  "hangs after the ping-pong benchmark" suite hang
+   --  (docs/imperfections.md, Resolved).
+   type Atomic_Count is new Integer with Atomic;
+   package Count_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Atomic_Count);
+   Counter        : aliased Atomic_Count := 0;
    Yield_Iterations : constant := 100;
    Yields_Run     : Natural := 0;
    Yield_Done     : Boolean := False;
 
    procedure Increment_Once;
+   procedure Increment_Many;
    procedure Yield_Then_Mark;
    procedure Record_Current_Worker;
    procedure Park_Body;
    procedure Self_Test_Unpark_Of_Never_Run;
    procedure Syscall_Body;
    procedure Body_That_Raises;
+   procedure Body_That_Panics;
+   procedure Token_Probe_Body;
    procedure Panic_Isolation_Body;
    procedure Closure_Worker;
+   procedure Spinner_Body;
+   procedure Park_Then_Release_Body;
+   procedure Release_Body;
+
+   --  ## Yield-loop fairness (Test_Yield_Loop_Runs_Unparked_Goroutine
+   --  and Test_Yield_Loop_Runs_Fresh_Spawn)
+   --
+   --  Spinner_Body yield-loops until another goroutine sets
+   --  Spin_Release — the shape of a select-polling receiver waiting
+   --  for a sender. On one worker the release must come from a
+   --  goroutine that is NOT in the worker's Local list: one Unpark'd
+   --  into its Inbox, or one freshly spawned into Items. The spinner
+   --  gives up after Spin_Limit (and records it) so a starving
+   --  scheduler fails the test instead of hanging the suite.
+   Spin_Limit       : constant Ada.Real_Time.Time_Span :=
+     Ada.Real_Time.Seconds (2);
+   Spin_Release     : Boolean := False with Atomic;
+   Spin_Started     : Boolean := False with Atomic;
+   Spin_Gave_Up     : Boolean := False with Atomic;
+   Spin_Done        : Boolean := False with Atomic;
+   Parker_Reached   : Boolean := False with Atomic;
+   The_Parker       : Goroutine_Id := No_Goroutine;
+
+   procedure Spinner_Body is
+      use type Ada.Real_Time.Time;
+      Deadline : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Spin_Limit;
+   begin
+      Spin_Started := True;
+      while not Spin_Release loop
+         if Ada.Real_Time.Clock > Deadline then
+            Spin_Gave_Up := True;
+            exit;
+         end if;
+         Gada.Async.Scheduler.Yield;
+      end loop;
+      Spin_Done := True;
+   end Spinner_Body;
+
+   procedure Park_Then_Release_Body is
+   begin
+      Parker_Reached := True;
+      Gada.Async.Scheduler.Park;
+      Spin_Release := True;
+   end Park_Then_Release_Body;
+
+   procedure Release_Body is
+   begin
+      Spin_Release := True;
+   end Release_Body;
 
    procedure Increment_Once is
    begin
-      Counter := @ + 1;
+      Count_Ops.Atomic_Add (Counter, 1);
    end Increment_Once;
+
+   --  Bumps_Per_Body back-to-back Increment_Once calls: run on several
+   --  workers at once, these collide often enough that a non-atomic
+   --  Increment_Once loses updates on practically every run.
+   Bumps_Per_Body : constant := 10_000;
+   procedure Increment_Many is
+   begin
+      for Bump in 1 .. Bumps_Per_Body loop
+         Increment_Once;
+      end loop;
+   end Increment_Many;
 
    procedure Yield_Then_Mark is
    begin
@@ -152,8 +232,14 @@ package body Scheduler_Suite is
    Panic_Goroutines : constant := 100;
    type Result_Flags is array (1 .. Panic_Goroutines) of Boolean;
 
+   function Int_Image (V : Integer) return String is (V'Image);
+   function Int_Of_Text (Text : String) return Integer is (Text'Length);
+
    package Int_Panic is new Gada.Core.Panic
-     (Payload_Type => Integer, Default => 0);
+     (Payload_Type       => Integer,
+      Default            => 0,
+      Image              => Int_Image,
+      From_Runtime_Error => Int_Of_Text);
 
    protected Panic_Ledger is
       procedure Reset;
@@ -376,6 +462,60 @@ package body Scheduler_Suite is
         with "Goroutine body raise — exercises trampoline exception arm";
    end Body_That_Raises;
 
+   --  ## Unrecovered goroutine exceptions
+   --
+   --  Goroutine_Trampoline hands an exception escaping a body to the
+   --  installed Unhandled_Handler, else to Gada.Core.Process.Unhandled,
+   --  which ends the process. The tests swap the process exit for
+   --  Record_Exit (records the code and raises, as a real exit never
+   --  returns; the trampoline drops that exception) and the handler
+   --  for Record_Unhandled. Both run on the goroutine's worker; the
+   --  tests read the results only after Shutdown has joined it.
+   Exit_Called    : exception;
+   Last_Exit_Code : Integer := -1;
+   pragma Atomic (Last_Exit_Code);
+   Handler_Saw    : Natural := 0;
+   Handler_Raises : Boolean := False;
+   Handler_Name   : String (1 .. 64) := (others => ' ');
+   Handler_Len    : Natural := 0;
+
+   procedure Record_Exit (Code : Integer);
+   procedure Record_Exit (Code : Integer) is
+   begin
+      Last_Exit_Code := Code;
+      raise Exit_Called;
+   end Record_Exit;
+
+   procedure Record_Unhandled (E : Ada.Exceptions.Exception_Occurrence);
+   procedure Record_Unhandled (E : Ada.Exceptions.Exception_Occurrence) is
+      N : constant String := Ada.Exceptions.Exception_Name (E);
+   begin
+      Handler_Saw := Handler_Saw + 1;
+      Handler_Len := Natural'Min (N'Length, Handler_Name'Length);
+      Handler_Name (1 .. Handler_Len) :=
+        N (N'First .. N'First + Handler_Len - 1);
+      if Handler_Raises then
+         raise Program_Error with "scheduler_suite: handler raises";
+      end if;
+   end Record_Unhandled;
+
+   --  An uncaught Go panic, as a transpiled goroutine whose frames
+   --  recovered nothing lets it escape.
+   procedure Body_That_Panics is
+   begin
+      Int_Panic.Do_Panic (7);
+   end Body_That_Panics;
+
+   --  A fresh goroutine has no panic state yet: taking the recover
+   --  token (a function that calls recover() does so on entry) must
+   --  read 0 without allocating it.
+   Token_Seen : Integer := -1;
+   pragma Atomic (Token_Seen);
+   procedure Token_Probe_Body is
+   begin
+      Token_Seen := Int_Panic.Take_Recover_Token;
+   end Token_Probe_Body;
+
    --  ## Syscall_Body — sub-item 3e
    --
    --  Mirrors Park_Body's shape but uses Enter_Syscall and a distinct
@@ -463,10 +603,23 @@ package body Scheduler_Suite is
          & "scheduler still runs other goroutines to completion on "
          & "the free worker (sub-item 3e verify gate)");
       Register_Routine
+        (T, Test_Multi_Worker_Increments_Are_Exact'Access,
+         "8 goroutines x 10000 Increment_Once on Workers => 4 leave "
+         & "Counter = 80000 exactly — the shared counter the multi-"
+         & "worker tests poll loses no concurrent increment");
+      Register_Routine
         (T, Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly'Access,
          "A goroutine whose body raises is reaped without taking the "
          & "worker down — Shutdown returns and a follow-up goroutine "
          & "still runs (covers Goroutine_Trampoline's exception arm)");
+      Register_Routine
+        (T, Test_Unhandled_Handler_Sees_Goroutine_Exception'Access,
+         "Set_Unhandled_Handler: the handler gets the goroutine's "
+         & "exception; one that raises is contained and reaped");
+      Register_Routine
+        (T, Test_Goroutine_Panic_Exits_Through_Panic_Instance'Access,
+         "An unrecovered panic in a goroutine exits 2 through the "
+         & "panic instance's Goroutine_Exit (lang_goroutine_panic)");
       Register_Routine
         (T, Test_Panic_Isolation_Across_Goroutines'Access,
          "100 concurrent panicking goroutines on Workers => 4 each "
@@ -486,6 +639,15 @@ package body Scheduler_Suite is
         (T, Test_Closure_Of_No_Goroutine_Is_Null'Access,
          "Closure (No_Goroutine) returns Null_Address — generated "
          & "Go_Worker code can call Closure (Current) unconditionally");
+      Register_Routine
+        (T, Test_Yield_Loop_Runs_Unparked_Goroutine'Access,
+         "A goroutine yield-looping on a worker does not starve a "
+         & "goroutine Unpark'd into that worker's Inbox (select-poll "
+         & "receiver vs the sender it unparked; lang_chan_stream)");
+      Register_Routine
+        (T, Test_Yield_Loop_Runs_Fresh_Spawn'Access,
+         "A goroutine yield-looping on the only worker does not "
+         & "starve a goroutine freshly spawned into the shared queue");
    end Register_Tests;
 
    procedure Test_Init_Shutdown_Empty
@@ -705,10 +867,12 @@ package body Scheduler_Suite is
       --  Wait for the goroutine to reach Park. We use a brief
       --  bounded delay loop rather than a fixed sleep — fast on
       --  warm caches, still bounded if the host is heavily loaded.
-      --  The goroutine reaches Mark ('1') very quickly (sub-ms);
-      --  100 × 1 ms gives 100 ms ceiling — orders of magnitude
-      --  beyond what a healthy CI runner needs.
-      for Attempt in 1 .. 100 loop
+      --  The goroutine reaches Mark ('1') very quickly (sub-ms), but
+      --  the ceiling is 5 s (5_000 × 1 ms, the bound the other suites
+      --  use): if this wait gave up early on a loaded host, the
+      --  goroutine would park after the Assert and never be Unpark'd,
+      --  and the next test's Shutdown would hang on it.
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -799,7 +963,7 @@ package body Scheduler_Suite is
       --  Wait for Mark ('1') — proves the goroutine reached
       --  Enter_Syscall and parked. Same bounded-poll shape as
       --  Test_Park_Unpark_Round_Trip.
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -824,7 +988,7 @@ package body Scheduler_Suite is
       --  N_Siblings: how many sibling goroutines we expect to drain
       --  while Syscall_G is parked. Picked at 50 — large enough to
       --  visibly demonstrate sibling progress, small enough to
-      --  drain in well under the 100 ms poll budget on every CI
+      --  drain in well under the 5 s poll budget on every CI
       --  runner we contract for.
       N_Siblings : constant := 50;
    begin
@@ -854,7 +1018,7 @@ package body Scheduler_Suite is
       --  we start counting sibling progress. Without this barrier
       --  the assertion below would race the goroutine's first
       --  Switch_To.
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Park_Tracker.Sequence = "1";
          delay 0.001;
       end loop;
@@ -870,22 +1034,58 @@ package body Scheduler_Suite is
          Unused_G := Spawn (Increment_Once'Access);
       end loop;
 
-      for Attempt in 1 .. 100 loop
+      for Attempt in 1 .. 5_000 loop
          exit when Counter = N_Siblings;
          delay 0.001;
       end loop;
-      Assert (Counter = N_Siblings,
-              "Sibling goroutines did not drain while Syscall_G "
-              & "was parked; Counter =" & Counter'Image
-              & ", expected" & N_Siblings'Image);
 
-      --  Wake the parked goroutine and reap.
-      Exit_Syscall (Syscall_G);
-      Shutdown;
+      --  Snapshot the result, then wake the parked goroutine and reap
+      --  BEFORE asserting. An Assert that fires first leaves Syscall_G
+      --  parked with nobody to Exit_Syscall it, and the next test's
+      --  Shutdown then waits for it forever: one failed assertion here
+      --  used to hang the whole suite with no report at all.
+      declare
+         Drained : constant Atomic_Count := Counter;
+      begin
+         Exit_Syscall (Syscall_G);
+         Shutdown;
+         Assert (Drained = N_Siblings,
+                 "Sibling goroutines did not drain while Syscall_G "
+                 & "was parked; Counter =" & Drained'Image
+                 & ", expected" & N_Siblings'Image);
+      end;
       Assert (Park_Tracker.Sequence = "13",
               "Syscall_G did not complete its post-Exit_Syscall "
               & "marker; Sequence = '" & Park_Tracker.Sequence & "'");
    end Test_Syscall_Doesnt_Stall_Siblings;
+
+   procedure Test_Multi_Worker_Increments_Are_Exact
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+      --  Regression guard for the lost-update suite hang (see Counter):
+      --  with a plain `Counter := @ + 1`, workers running
+      --  Increment_Once at the same moment drop increments, which is
+      --  what stranded Test_Syscall_Doesnt_Stall_Siblings at 49 of 50.
+      --  Eight goroutines each bumping 10000 times on four workers make
+      --  concurrent bumps the common case, so a non-atomic
+      --  Increment_Once fails here, loudly, instead of as a rare hang.
+      N_Spawns : constant := 8;
+      Expected : constant := N_Spawns * Bumps_Per_Body;
+   begin
+      Counter := 0;
+      Shutdown;
+      Init (Workers => 4);
+      for Iteration in 1 .. N_Spawns loop
+         Unused_G := Spawn (Increment_Many'Access);
+      end loop;
+      Shutdown;
+      Assert (Counter = Expected,
+              "Expected Counter =" & Expected'Image & " after"
+              & N_Spawns'Image & " goroutines of" & Bumps_Per_Body'Image
+              & " concurrent Increment_Once, got" & Counter'Image);
+   end Test_Multi_Worker_Increments_Are_Exact;
 
    procedure Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly
      (T : in out AUnit.Test_Cases.Test_Case'Class)
@@ -895,19 +1095,26 @@ package body Scheduler_Suite is
    begin
       --  The contract under test: Goroutine_Trampoline catches Ada
       --  exceptions raised from the user body so they don't propagate
-      --  across the libco C-convention boundary, AND it still sets
-      --  State => DONE so the worker reaps the cothread on the next
-      --  case-arm. Two observable consequences:
+      --  across the libco C-convention boundary, reports them the way
+      --  Go does (no handler installed: Gada.Core.Process.Unhandled,
+      --  "panic: runtime error: ..." and exit 2 — here the recording
+      --  exit seam, which returns by raising), AND still sets
+      --  State => DONE when the report returns, so the worker reaps
+      --  the cothread. Observable consequences:
       --
-      --    (1) Shutdown returns rather than hanging on Drain (which
+      --    (1) the exit status Go uses for a panic, 2, was requested;
+      --    (2) Shutdown returns rather than hanging on Drain (which
       --        would happen if the worker died at the unexpected-
       --        RUNNING-state Program_Error arm without a balancing
-      --        Worker_Stopped).
-      --    (2) A follow-up goroutine on the same Init still runs to
+      --        Worker_Stopped);
+      --    (3) a follow-up goroutine on the same Init still runs to
       --        completion — proves the worker is alive after the
       --        raising body, not just "didn't deadlock once."
       Counter := 0;
+      Last_Exit_Code := -1;
       Shutdown;
+      Set_Unhandled_Handler (null);
+      Gada.Core.Process.Set_Exit_Handler (Record_Exit'Access);
       Init (Workers => 1);
       Unused_G := Spawn (Body_That_Raises'Access);
 
@@ -917,12 +1124,77 @@ package body Scheduler_Suite is
       --  we wait deterministically on Counter rather than on time.
       Unused_G := Spawn (Increment_Once'Access);
       Shutdown;
+      Gada.Core.Process.Set_Exit_Handler (null);
+      Assert (Last_Exit_Code = Gada.Core.Process.Panic_Exit_Status,
+              "a goroutine's unrecovered exception must end the "
+              & "process with status 2 (Go), got" & Last_Exit_Code'Image);
       Assert (Counter = 1,
               "Follow-up goroutine did not run after a raising body; "
               & "Counter =" & Counter'Image
               & " (expected 1) — trampoline likely killed the worker "
               & "rather than reaping the raised goroutine cleanly");
    end Test_Goroutine_Body_That_Raises_Is_Reaped_Cleanly;
+
+   procedure Test_Unhandled_Handler_Sees_Goroutine_Exception
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  An installed handler gets the body's own occurrence; one that
+      --  raises in turn is contained (nothing reaches libco) and the
+      --  goroutine is still reaped.
+      Shutdown;
+      for Raises in Boolean loop
+         Handler_Saw := 0;
+         Handler_Len := 0;
+         Handler_Raises := Raises;
+         Counter := 0;
+         Set_Unhandled_Handler (Record_Unhandled'Access);
+         Init (Workers => 1);
+         Unused_G := Spawn (Body_That_Raises'Access);
+         Unused_G := Spawn (Increment_Once'Access);
+         Shutdown;
+         Set_Unhandled_Handler (null);
+         Assert (Handler_Saw = 1,
+                 "handler calls:" & Handler_Saw'Image & " (want 1)");
+         Assert (Handler_Name (1 .. Handler_Len) = "CONSTRAINT_ERROR",
+                 "handler saw " & Handler_Name (1 .. Handler_Len));
+         Assert (Counter = 1, "worker survives the handler");
+      end loop;
+      Handler_Raises := False;
+   end Test_Unhandled_Handler_Sees_Goroutine_Exception;
+
+   procedure Test_Goroutine_Panic_Exits_Through_Panic_Instance
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  What a transpiled program installs: the panic instance's
+      --  Goroutine_Exit reports the goroutine's pending Go panic
+      --  ("panic: 7") and exits 2, as main's crash handler does.
+      Counter := 0;
+      Last_Exit_Code := -1;
+      Shutdown;
+      Set_Unhandled_Handler (Int_Panic.Goroutine_Exit'Access);
+      Gada.Core.Process.Set_Exit_Handler (Record_Exit'Access);
+      Token_Seen := -1;
+      Init (Workers => 1);
+      Unused_G := Spawn (Token_Probe_Body'Access);
+      Unused_G := Spawn (Body_That_Panics'Access);
+      Unused_G := Spawn (Increment_Once'Access);
+      Shutdown;
+      Gada.Core.Process.Set_Exit_Handler (null);
+      Set_Unhandled_Handler (null);
+      Assert (Token_Seen = 0,
+              "a fresh goroutine's recover token is 0, got"
+              & Token_Seen'Image);
+      Assert (Last_Exit_Code = Gada.Core.Process.Panic_Exit_Status,
+              "an unrecovered goroutine panic exits 2, got"
+              & Last_Exit_Code'Image);
+      Assert (Counter = 1, "worker survives the reported panic");
+   end Test_Goroutine_Panic_Exits_Through_Panic_Instance;
 
    procedure Test_Panic_Isolation_Across_Goroutines
      (T : in out AUnit.Test_Cases.Test_Case'Class)
@@ -1029,5 +1301,87 @@ package body Scheduler_Suite is
               "Closure (No_Goroutine) must be Null_Address so generated "
               & "Go_Worker code can call Closure (Current) blind");
    end Test_Closure_Of_No_Goroutine_Is_Null;
+
+   --  Wait (bounded) for Spinner_Body to finish, then report.
+   procedure Await_Spinner (What : String);
+   procedure Await_Spinner (What : String) is
+   begin
+      for Attempt in 1 .. 5_000 loop
+         exit when Spin_Done;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Done, What & ": spinner never finished");
+      Assert (not Spin_Gave_Up,
+              What & ": the yield-looping spinner ran for"
+              & Ada.Real_Time.To_Duration (Spin_Limit)'Image
+              & " s without the releasing goroutine getting a turn");
+   end Await_Spinner;
+
+   procedure Reset_Spin_State;
+   procedure Reset_Spin_State is
+   begin
+      Spin_Release := False;
+      Spin_Started := False;
+      Spin_Gave_Up := False;
+      Spin_Done := False;
+      Parker_Reached := False;
+   end Reset_Spin_State;
+
+   procedure Test_Yield_Loop_Runs_Unparked_Goroutine
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  One worker: the parker runs first and parks; then the
+      --  spinner yield-loops, so the worker's Local list is never
+      --  empty. Main Unparks the parker into the worker's Inbox. The
+      --  worker used to drain Local only, never Pop, so the parker
+      --  starved and the spinner spun forever.
+      Reset_Spin_State;
+      Shutdown;
+      Init (Workers => 1);
+      The_Parker := Spawn (Park_Then_Release_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Parker_Reached;
+         delay 0.001;
+      end loop;
+      Assert (Parker_Reached, "parker goroutine did not run");
+
+      Unused_G := Spawn (Spinner_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Spin_Started;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Started, "spinner goroutine did not start");
+
+      Unpark (The_Parker);
+      Await_Spinner ("unparked goroutine");
+      Shutdown;
+   end Test_Yield_Loop_Runs_Unparked_Goroutine;
+
+   procedure Test_Yield_Loop_Runs_Fresh_Spawn
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused_G : Goroutine_Id;
+   begin
+      --  One worker, busy with a yield-looping spinner: a goroutine
+      --  spawned now lands in the shared Items queue, which the
+      --  worker used to consult only once Local was empty.
+      Reset_Spin_State;
+      Shutdown;
+      Init (Workers => 1);
+      Unused_G := Spawn (Spinner_Body'Access);
+      for Attempt in 1 .. 1_000 loop
+         exit when Spin_Started;
+         delay 0.001;
+      end loop;
+      Assert (Spin_Started, "spinner goroutine did not start");
+
+      Unused_G := Spawn (Release_Body'Access);
+      Await_Spinner ("freshly spawned goroutine");
+      Shutdown;
+   end Test_Yield_Loop_Runs_Fresh_Spawn;
 
 end Scheduler_Suite;

@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Defer;
 with Gada.Core.Process;
@@ -19,6 +20,10 @@ begin
       Gada_Defer_Armed_1 := True;
       Print ("hello");
       New_Line;
+   exception
+      when E : Storage_Error =>
+         Gada.Core.Process.Fatal (E);
+         raise;
    end;
 exception
    when E : others =>

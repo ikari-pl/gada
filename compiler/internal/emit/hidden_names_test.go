@@ -54,10 +54,10 @@ func TestUndeclaredHiddenNames(t *testing.T) {
 	if len(got) != 1 || got[0] != "Gada_V_1_2" {
 		t.Fatalf("undeclaredHiddenNames = %v, want [Gada_V_1_2]", got)
 	}
-	if m := oldHiddenRE.FindStringSubmatch("V : Integer := V_1_1.all;"); m == nil || m[1] != "V_1_1" {
+	if m := oldHiddenRE.FindStringSubmatch("V : Gada.Core.Ints.Int := V_1_1.all;"); m == nil || m[1] != "V_1_1" {
 		t.Fatalf("oldHiddenRE missed V_1_1: %v", m)
 	}
-	if m := oldHiddenRE.FindStringSubmatch("V : Integer := Gada_V_1_1.all; X := Slices_Of_Integer.Len (S);"); m != nil {
+	if m := oldHiddenRE.FindStringSubmatch("V : Gada.Core.Ints.Int := Gada_V_1_1.all; X := Slices_Of_Int.Len (S);"); m != nil {
 		t.Fatalf("oldHiddenRE false positive: %v", m)
 	}
 }

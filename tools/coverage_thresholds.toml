@@ -97,7 +97,7 @@ reason = "Trampoline C-boundary exception arm — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [639, 640, 641, 642, 643, 644, 645]
+lines = [717, 718, 719, 720, 721, 722, 723]
 reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 
 # Spawn's `Make` failure leak guard. Same fault-injection prerequisite
@@ -109,8 +109,19 @@ reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [690, 691, 692]
+lines = [768, 769, 770]
 reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
+
+# Block_Forever's goroutine arm (Go's `select {}` in a goroutine): the
+# goroutine parks and nothing ever unparks it, so it is never reaped
+# and Scheduler.Shutdown would wait for it forever: no AUnit test can
+# run it and still finish. Its main-task arm is covered by
+# deadlock_suite. Rationale:
+# runtime/COVERAGE.md (gada-async-scheduler).
+[[exclude]]
+file = "runtime/src/gada-async-scheduler.adb"
+lines = [977, 978, 979, 980]
+reason = "Block_Forever goroutine arm never returns — see runtime/COVERAGE.md"
 
 # Park_Sender's race-recheck arm: between the caller's
 # Try_Buffered_Send (which already returned Was_Closed = False) and
@@ -128,8 +139,22 @@ reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [452, 453]
+lines = [487, 488]
 reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
+
+# Park_Sender's room-race arm (Stored = True): a receiver on another OS
+# thread drained the buffer (or parked on it) between the caller's
+# failed Try_Buffered_Send and Park_Sender, so Park_Sender stores the
+# value instead of parking beside free space (the lang_range_chan lost
+# wakeup). Same source-line gap as the close-race arm above, so no
+# deterministic test can force it; Channels_Suite.Test_Park_Sender_
+# Race_Does_Not_Strand_Sender crosses the window thousands of times and
+# usually covers it, but not on every run. Two lines.
+# Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
+[[exclude]]
+file = "runtime/src/gada-async-channels-bounded.adb"
+lines = [493, 494]
+reason = "Send Park_Sender room-race recheck — see runtime/COVERAGE.md"
 
 # Park_Receiver's race-recheck arms (Got=True / Closed=True). Mirror of
 # the Send-side race-window exclusion above: between Try_Buffered_
@@ -141,7 +166,7 @@ reason = "Send Park_Sender close-race recheck — see runtime/COVERAGE.md"
 # Rationale: runtime/COVERAGE.md (gada-async-channels-bounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-bounded.adb"
-lines = [531, 532, 533, 536, 537, 538]
+lines = [565, 566, 567, 570, 571, 572]
 reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE.md"
 
 # Channels.Unbounded mirror of the Channels.Bounded Park_Receiver
@@ -153,7 +178,7 @@ reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE
 # Rationale: runtime/COVERAGE.md (gada-async-channels-unbounded).
 [[exclude]]
 file = "runtime/src/gada-async-channels-unbounded.adb"
-lines = [417, 418, 419, 422, 423, 424]
+lines = [409, 410, 411, 414, 415, 416]
 reason = "Receive Park_Receiver send/close-race recheck — see runtime/COVERAGE.md"
 
 # Selector defensive / unreachable lines (line numbers adjusted in
@@ -211,7 +236,7 @@ reason = "Selector defensive/unreachable arms — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-std-strconv.adb"
-lines = [612, 613, 683, 852, 853, 855, 898, 903, 909, 911, 913, 914, 1062, 1085, 1107, 1119]
+lines = [613, 614, 684, 858, 859, 861, 904, 909, 915, 917, 919, 920, 1068, 1091, 1113, 1125]
 reason = "lcov 2.4 zero-hit artifacts (block terminators / declare lines / dead arm / untestable arms) — see runtime/COVERAGE.md"
 
 [[exclude]]
@@ -288,7 +313,7 @@ reason = "end Go_Max_Procs terminator — see runtime/COVERAGE.md"
 
 [[exclude]]
 file = "runtime/src/gada-core-process.adb"
-lines = [22]
+lines = [55]
 reason = "default OS_Exit arm ends the process — see runtime/COVERAGE.md"
 
 # Phase 7 wave 3 (net): Parse_IPv4's `Part < 4 and then Dot = 0` arm is
@@ -336,14 +361,14 @@ reason = "Close_Socket failure arm in Socket_Error handlers — see runtime/COVE
 
 # Phase 7 wave 3 (json, item 2a). Unreachable-by-construction arms:
 # Unescape's `Code > 16#FFFF#` reject (145-146) — four hex digits cap
-# Code at 0xFFFF; Parse_Scalar's Constraint_Error arms on
-# Long_Float'Value (413-414, 425-426) — a syntactically valid JSON
-# number always parses as a float64; Marshal's NaN arm (485-487) —
+# Code at 0xFFFF; Parse_Scalar's Constraint_Error arm on the
+# fractional Long_Float'Value (392-393) — a syntactically valid JSON
+# number always parses as a float64; Marshal's NaN arm (609-611) —
 # no portable way to produce a non-finite Long_Float literal.
 # Rationale: runtime/COVERAGE.md (gada-std-json).
 [[exclude]]
 file = "runtime/src/gada-std-json.adb"
-lines = [145, 146, 392, 393, 404, 405, 606, 607, 608]
+lines = [145, 146, 392, 393, 609, 610, 611]
 reason = "unreachable-by-construction / non-portable arms — see runtime/COVERAGE.md"
 
 # lcov 2.4 no-return-block misattribution on declare/end-case/
@@ -351,7 +376,7 @@ reason = "unreachable-by-construction / non-portable arms — see runtime/COVERA
 # gada-std-net.adb). Rationale: runtime/COVERAGE.md (gada-std-json).
 [[exclude]]
 file = "runtime/src/gada-std-json.adb"
-lines = [153, 220, 228, 264, 310, 411, 477, 638, 665, 689, 711]
+lines = [153, 220, 228, 264, 310, 412, 478, 641, 668, 694, 716]
 reason = "lcov block-terminator artifacts — see runtime/COVERAGE.md"
 
 # Phase 7 wave 3 (net/http). 122/181/229/323/446/558-559: `end X;`/block
@@ -466,3 +491,25 @@ reason = "end Encode terminator — see runtime/COVERAGE.md"
 file = "runtime/src/gada-std-encoding-hex.adb"
 lines = [34]
 reason = "end Encode_To_String terminator — see runtime/COVERAGE.md"
+
+# lcov 2.4 terminator blocks of fully executed subprograms whose last
+# call finalizes/frees controlled data or returns an unconstrained
+# String; restructuring only moved the zero. Rationale:
+# runtime/COVERAGE.md (gada-core-panic / gada-std-errors, Phase 9).
+[[exclude]]
+file = "runtime/src/gada-core-panic.adb"
+lines = [137, 189, 313]
+reason = "end Finalize_State / end Push terminators; Deferred_Raise header (Linux gcov) — see runtime/COVERAGE.md"
+
+[[exclude]]
+file = "runtime/src/gada-std-errors.adb"
+lines = [32]
+reason = "end Image terminator — see runtime/COVERAGE.md"
+
+# Linux gcov (GNAT 14) header line of the Go_Name expression function,
+# which is called by every failed-assertion test. Rationale:
+# runtime/COVERAGE.md (gada-core-panic / gada-std-errors, Phase 9).
+[[exclude]]
+file = "runtime/src/gada-std-any_values.adb"
+lines = [12]
+reason = "Go_Name expression-function header (Linux gcov) — see runtime/COVERAGE.md"

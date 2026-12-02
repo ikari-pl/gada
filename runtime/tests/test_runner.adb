@@ -2,8 +2,11 @@
 --
 --  Builds a single suite (`Gada_Suite`) that aggregates every per-package
 --  test suite shipped in this runtime crate, then dispatches to AUnit's
---  generic `Test_Runner` to drive it. Exit code: 0 if all suites pass,
---  non-zero otherwise (AUnit-defined).
+--  generic `Test_Runner_With_Status` to drive it. Exit code: 0 iff every
+--  registered test passed (no failed assertion, no unexpected error);
+--  1 otherwise. AUnit's plain `Test_Runner` only reports — the process
+--  exited 0 with failed assertions, so `make test` / `make ci` never
+--  went red on an AUnit failure.
 --
 --  Optional command-line argument: a suite-name filter (e.g. "core.io")
 --  forwarded by `tests/run_tests.sh` from `make -C runtime test PKG=...`.
@@ -23,6 +26,7 @@ pragma Warnings (Off, "use of an anonymous access type allocator");
 with Ada.Command_Line;
 with Ada.Text_IO;
 
+with AUnit;
 with AUnit.Run;
 with AUnit.Reporter.Text;
 with AUnit.Test_Suites; use AUnit.Test_Suites;
@@ -37,7 +41,7 @@ with Panic_Suite;
 with Process_Suite;
 with Maps_Suite;
 with Hash_Suite;
-with Bits_Suite;
+with Ints_Suite;
 with UTF8_Suite;
 with Stress_Gc_Suite;
 with Stress_Scheduler_Suite;
@@ -57,6 +61,7 @@ with Runtime_Suite;
 with Sync_Suite;
 with Time_Suite;
 with Errors_Suite;
+with Any_Values_Suite;
 with Strings_Suite;
 with Strconv_Suite;
 with Bytes_Suite;
@@ -77,9 +82,10 @@ with Std_Encoding_Text_Suite;
 procedure Test_Runner is
 
    --  Selected_Pkg captures the optional first command-line arg. The
-   --  builder generic `AUnit.Run.Test_Runner` instantiates a closure
-   --  over `Gada_Suite`, which in turn reads this constant — that's why
-   --  it lives at the procedure scope rather than inside Gada_Suite.
+   --  builder generic `AUnit.Run.Test_Runner_With_Status` instantiates
+   --  a closure over `Gada_Suite`, which in turn reads this constant —
+   --  that's why it lives at the procedure scope rather than inside
+   --  Gada_Suite.
    Selected_Pkg : constant String :=
      (if Ada.Command_Line.Argument_Count >= 1
       then Ada.Command_Line.Argument (1)
@@ -98,7 +104,7 @@ procedure Test_Runner is
       or else Pkg = "core.process"
       or else Pkg = "core.maps"
       or else Pkg = "core.hash"
-      or else Pkg = "core.bits"
+      or else Pkg = "core.ints"
       or else Pkg = "core.utf8"
       or else Pkg = "async.context"
       or else Pkg = "async.scheduler"
@@ -112,6 +118,7 @@ procedure Test_Runner is
       or else Pkg = "reflect.values"
       or else Pkg = "reflect.interfaces"
       or else Pkg = "stdlib.errors"
+      or else Pkg = "stdlib.any_values"
       or else Pkg = "stdlib.strings"
       or else Pkg = "stdlib.strconv"
       or else Pkg = "stdlib.bytes"
@@ -149,8 +156,8 @@ procedure Test_Runner is
 
    function Gada_Suite return Access_Test_Suite;
    --  Aggregator returning every per-package suite shipped in this
-   --  runtime crate. AUnit.Run.Test_Runner is generic over a function
-   --  of exactly this signature.
+   --  runtime crate. AUnit.Run.Test_Runner_With_Status is generic over
+   --  a function of exactly this signature.
 
    function Gada_Suite return Access_Test_Suite is
       Result : constant Access_Test_Suite := New_Suite;
@@ -179,8 +186,8 @@ procedure Test_Runner is
       if Should_Register ("core.hash") then
          Add_Test (Result, new Hash_Suite.Hash_Test);
       end if;
-      if Should_Register ("core.bits") then
-         Add_Test (Result, new Bits_Suite.Bits_Test);
+      if Should_Register ("core.ints") then
+         Add_Test (Result, new Ints_Suite.Ints_Test);
       end if;
       if Should_Register ("core.utf8") then
          Add_Test (Result, new UTF8_Suite.UTF8_Test);
@@ -224,6 +231,9 @@ procedure Test_Runner is
       end if;
       if Should_Register ("stdlib.errors") then
          Add_Test (Result, new Errors_Suite.Errors_Test);
+      end if;
+      if Should_Register ("stdlib.any_values") then
+         Add_Test (Result, new Any_Values_Suite.Any_Values_Test);
       end if;
       if Should_Register ("stdlib.strings") then
          Add_Test (Result, new Strings_Suite.Strings_Test);
@@ -298,7 +308,9 @@ procedure Test_Runner is
       return Result;
    end Gada_Suite;
 
-   procedure Run is new AUnit.Run.Test_Runner (Gada_Suite);
+   function Run is new AUnit.Run.Test_Runner_With_Status (Gada_Suite);
+
+   use type AUnit.Status;
 
    Reporter : AUnit.Reporter.Text.Text_Reporter;
 
@@ -308,7 +320,7 @@ begin
         (Ada.Text_IO.Standard_Error,
          "test_runner: unknown PKG filter '" & Selected_Pkg
          & "'. Known suites: core.io, core.memory, core.slices,"
-         & " core.defer, core.panic, core.maps, core.hash, core.bits,"
+         & " core.defer, core.panic, core.maps, core.hash, core.ints,"
          & " core.utf8,"
          & " async.context, async.scheduler, async.channels.bounded,"
          & " async.channels.unbounded, async.select, async.race,"
@@ -317,5 +329,7 @@ begin
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
       return;
    end if;
-   Run (Reporter);
+   if Run (Reporter) /= AUnit.Success then
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+   end if;
 end Test_Runner;

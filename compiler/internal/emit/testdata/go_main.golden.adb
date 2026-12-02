@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Process;
 with Gada.Async.Scheduler;
 

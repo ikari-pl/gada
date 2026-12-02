@@ -55,6 +55,7 @@
 
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Unchecked_Deallocation;
+with Gada.Core.Process; use Gada.Core.Process;
 
 package body Gada.Async.Channels.Unbounded is
 
@@ -231,6 +232,7 @@ package body Gada.Async.Channels.Unbounded is
 
          --  Empty buffer.
          if Closed_F then
+            V := Default_Element;
             Got := False;
             Closed := True;
             return;
@@ -266,6 +268,7 @@ package body Gada.Async.Channels.Unbounded is
             return;
          end if;
          if Closed_F then
+            V      := Default_Element;
             Got    := False;
             Closed := True;
             return;
@@ -295,9 +298,7 @@ package body Gada.Async.Channels.Unbounded is
             begin
                Receivers.Delete_First;
                R.OK := False;
-               --  R.Value is left at its initialised default — Go's
-               --  zero-value semantics. Element_Type's default is
-               --  whatever the instantiation provides.
+               R.Value := Default_Element;   --  Go's zero value
                Scheduler.Unpark (R.G);
             end;
          end loop;
@@ -344,7 +345,7 @@ package body Gada.Async.Channels.Unbounded is
       C.Ref.State.Send_Or_Handoff (V, Stored, Was_Closed);
       if Was_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Unbounded.Send: channel is closed";
+           with Send_On_Closed;
       end if;
       pragma Assert (Stored, "Send_Or_Handoff returned not-Stored without"
                      & " setting Was_Closed");
@@ -371,16 +372,7 @@ package body Gada.Async.Channels.Unbounded is
       end if;
       if Was_Closed then
          --  Buffer empty + channel closed — Go's zero-value-with-ok-
-         --  False. V is left at the caller's pre-call value because
-         --  Element_Type is an opaque private formal: Ada cannot
-         --  synthesise a "zero" for an arbitrary private type.
-         --  Phase 4's compiler emit will zero V at the call site
-         --  before invoking Receive on a closed-empty channel
-         --  (lowering Go's `v, ok := <-c` semantics — the v binding
-         --  is locally declared and zero-initialised by the Go
-         --  scope).  The runtime's contract is therefore "OK = False
-         --  on closed-empty; V is unmodified."  See
-         --  runtime/COVERAGE.md for the rationale.
+         --  False; Try_Receive already set V to Default_Element.
          OK := False;
          return;
       end if;
@@ -437,12 +429,12 @@ package body Gada.Async.Channels.Unbounded is
    begin
       if C.Ref = null then
          raise Constraint_Error
-           with "Gada.Async.Channels.Unbounded.Close: No_Channel";
+           with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
       if Already_Closed then
          raise Channel_Closed
-           with "Gada.Async.Channels.Unbounded.Close: already closed";
+           with Close_Of_Closed;
       end if;
    end Close;
 

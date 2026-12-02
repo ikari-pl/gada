@@ -1,7 +1,11 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Process;
 with Gada.Async.Scheduler;
 
 procedure Main is
+
+   procedure Worker;
+   procedure Helper;
 
    procedure Worker is
    begin

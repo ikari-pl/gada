@@ -20,12 +20,17 @@ type translator struct {
 	// blankVars numbers the synthetic variables standing in for
 	// package-level `var _ = expr`.
 	blankVars int
+	// varObjs maps each package-level VarDecl to its types.Var, so
+	// the decls can be put in types.Info.InitOrder (blank vars carry
+	// synthetic names, so the name alone does not identify them).
+	varObjs map[*ir.VarDecl]types.Object
 }
 
 // newTranslator builds the context for one file (the driver loads
 // exactly one .go file per package).
 func newTranslator(f *ast.File, info *types.Info) (*translator, error) {
-	tr := &translator{imports: map[string]string{}, info: info}
+	tr := &translator{imports: map[string]string{}, info: info,
+		varObjs: map[*ir.VarDecl]types.Object{}}
 	for _, imp := range f.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
@@ -147,6 +152,7 @@ func (tr *translator) stdlibCall(c *ast.CallExpr) (*ir.Call, bool, error) {
 	}
 	if tr.info != nil {
 		call.ResultTypes = tr.goTypesToIR(tr.info.TypeOf(c))
+		call.ParamTypes = tr.stdlibParamTypes(c.Fun, len(args))
 	}
 	if hmacAlgo != "" {
 		call.ResultTypes = []ir.Type{&ir.NamedType{Name: "Hmac"}}
@@ -211,11 +217,17 @@ func (tr *translator) goTypesToIR(t types.Type) []ir.Type {
 }
 
 func (tr *translator) goOneToIR(t types.Type) ir.Type {
-	switch t := t.(type) {
+	// An alias is the type it denotes (`type U = uint64`).
+	switch t := types.Unalias(t).(type) {
 	case *types.Basic:
 		switch t.Kind() {
 		case types.Int:
 			return &ir.IntType{}
+		case types.Int8, types.Int16, types.Int32, types.Int64,
+			types.Uint, types.Uint16, types.Uint32, types.Uint64,
+			types.Uintptr:
+			// t.Name() is the Go spelling ("int32" for rune too).
+			return &ir.IntType{Kind: types.Typ[t.Kind()].Name()}
 		case types.String:
 			return &ir.StringType{}
 		case types.Bool:
@@ -245,6 +257,10 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		if t.NumMethods() == 1 && t.Method(0).Name() == "Error" {
 			return &ir.ErrorType{}
 		}
+		// `any` / `interface{}`: the value recover() returns.
+		if t.Empty() {
+			return &ir.AnyType{}
+		}
 	case *types.Chan:
 		if elem := tr.goOneToIR(t.Elem()); elem != nil {
 			return &ir.ChanType{Elem: elem}
@@ -267,4 +283,32 @@ func (tr *translator) goOneToIR(t types.Type) ir.Type {
 		return &ir.NamedType{Name: t.Obj().Name()}
 	}
 	return nil
+}
+
+// stdlibParamTypes resolves the Go type of the parameter each of n
+// arguments binds to, from the callee's signature (a variadic tail
+// repeats its element type). Arguments the translator rewrote keep
+// their position, so index i is argument i. nil when fun has no
+// signature in *types.Info.
+func (tr *translator) stdlibParamTypes(fun ast.Expr, n int) []ir.Type {
+	sig, ok := tr.info.TypeOf(fun).(*types.Signature)
+	if !ok {
+		return nil
+	}
+	params := sig.Params()
+	out := make([]ir.Type, n)
+	for i := 0; i < n && params.Len() > 0; i++ {
+		j := i
+		if j >= params.Len() {
+			j = params.Len() - 1
+		}
+		t := params.At(j).Type()
+		if sig.Variadic() && j == params.Len()-1 {
+			if sl, ok := t.(*types.Slice); ok {
+				t = sl.Elem()
+			}
+		}
+		out[i] = tr.goOneToIR(t)
+	}
+	return out
 }

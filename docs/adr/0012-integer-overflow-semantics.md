@@ -277,3 +277,65 @@ big-endian targets were not built; float-to-integer conversion
 (Go truncates and leaves out-of-range results implementation-defined;
 Ada rounds and range-checks) is not settled here and needs its own
 helper and decision when `float32` lands in the same roadmap item.
+
+## Implementation notes (2026-12-01)
+
+Recorded as the Phase 9 numeric-types sub-items landed; they refine
+how the decision is realised, they do not change it.
+
+- `Gada.Core.Ints` is not `Pure`: a child of a non-Pure parent cannot
+  be, and `Gada.Core` has `Elaborate_Body` (the same limit
+  `Gada.Core.Hash` documents). The unit has no body and no
+  elaboration code, so the Ravenscar/light-runtime property holds.
+- `Int` derives from a visible word-sized base `Word_Int`, so the
+  overriding `/` and `rem` reach the predefined operators through a
+  conversion exactly as the fixed-width kinds do through
+  `Interfaces.Integer_N`.
+- The truncating conversion to a signed kind is emitted as
+  `To_<Kind> (U<Kind>'Mod (X))` and to an unsigned kind as
+  `<Kind>'Mod (X)`: `'Mod` accepts any integer operand, so one
+  `To_<Kind>` per signed kind replaces a function per (source,
+  target) pair. Every conversion takes this form; the
+  value-preserving plain conversion of decision 4 is an optimisation
+  not yet applied.
+- A literal equal to a signed kind's minimum is spelled
+  `(-(N-1) - 1)`: the overridden unary minus is not static, so `-N`
+  would range-check `N` in the kind and raise.
+- Runtime boundaries (decision 6): stdlib calls carry each argument's
+  Go parameter type (`ir.Call.ParamTypes`); a Go `int` argument is
+  converted to `Integer`, an `int` out-result is received in an
+  `Integer` temporary, and a single integer result of any kind is
+  value-converted to its `Gada.Core.Ints` type. The conversion to
+  `Integer` is right for indices, lengths and counts, where its range
+  check is Go's own panic, and wrong for a port that carries an int
+  *value*: `strconv.Itoa`/`Atoi` therefore take `Gada.Core.Ints.Int`
+  itself (`emit.intValuePorts`), and a struct's integer fields marshal
+  to JSON through `Long_Long_Integer`/`Uint64` encoders and unmarshal
+  numbers above `int64` (a `K_Uint` token) into unsigned fields.
+- `byte`/`uint8` stays Ada `Character` for now (it is `[]byte`'s
+  storage element); its arithmetic runs in `Uint8` and converts at
+  each end, and an integer constant go/types types as a byte
+  (`var b byte = 250`, `b == 3`) is `Character'Val (N)`. Moving the
+  scalar to `Uint8` is its own roadmap sub-item.
+- A shift count carries its Go type (`ir.BinOp.CountType`): a byte
+  count is `Character'Pos (N)`, an integer count is
+  `Natural (T'Min (N, 64))`. Every count at or past the width shifts as
+  64 does, so the cap keeps a count above `Natural'Last` from raising
+  where Go yields 0 or the sign fill; a negative count still raises in
+  the conversion, Go's panic.
+- SPARK posture, still unproved (no `gnatprove` on the development
+  host): `/` and `rem` on every signed kind carry `Pre => R /= 0`, so
+  a division by zero is the caller's proof obligation rather than an
+  unprovable check inside the unit (no GADA build enables assertions,
+  so the aspect changes nothing at run time). `Word_Int` is visible
+  only so `Int`'s operators can reach the predefined ones; its own
+  operators check, so nothing should compute in it.
+  `Gada.Core.UTF8.Encode_Rune` returns an unconstrained `String`, which
+  needs the secondary stack: the light runtimes provide one, but a
+  zero-footprint profile without it would need a fixed-size buffer
+  form.
+- Counting loops avoid `End - 1`: `for i := range n` iterates
+  `1 .. n` and `for i := a; i < n; i++` is guarded by `a < n`
+  unless `n` is a literal that cannot be its kind's minimum, since the
+  wrapping `-` would turn an empty loop into a near-endless one (an
+  unsigned `n` of 0, or a signed `n` of `T'First`).

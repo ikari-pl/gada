@@ -2,6 +2,7 @@
 
 with AUnit.Assertions; use AUnit.Assertions;
 
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.UTF8; use Gada.Core.UTF8;
 
 package body UTF8_Suite is
@@ -22,6 +23,9 @@ package body UTF8_Suite is
       Register_Routine
         (T, Test_Truncated'Access,
          "a sequence cut short by the end of the string is U+FFFD/1");
+      Register_Routine
+        (T, Test_Encode'Access,
+         "Encode_Rune: 1- to 4-byte forms, U+FFFD for non-runes");
       Register_Routine
         (T, Test_Offset_Base'Access,
          "decoding honours a String whose 'First is not 1");
@@ -114,5 +118,32 @@ package body UTF8_Suite is
       Check (Full (3 .. 3), 3, Rune_Error, 1, "cut by the slice bound");
       Check (Full (5 .. 5), 5, Character'Pos ('z'), 1, "last byte");
    end Test_Offset_Base;
+
+   --  Expected bytes are Go's []byte(string(r)) for each r.
+   procedure Test_Encode (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      function B (Codes : String) return String is (Codes);
+      FFFD : constant String :=
+        [Character'Val (16#EF#), Character'Val (16#BF#),
+         Character'Val (16#BD#)];
+   begin
+      Assert (Encode_Rune (Int64'(65)) = "A", "'A'");
+      Assert (Encode_Rune (Int64'(16#E9#)) =
+                B ([Character'Val (16#C3#), Character'Val (16#A9#)]),
+              "U+00E9");
+      Assert (Encode_Rune (Int64'(16#20AC#)) =
+                B ([Character'Val (16#E2#), Character'Val (16#82#),
+                    Character'Val (16#AC#)]),
+              "U+20AC");
+      Assert (Encode_Rune (Int64'(16#1_F600#)) =
+                B ([Character'Val (16#F0#), Character'Val (16#9F#),
+                    Character'Val (16#98#), Character'Val (16#80#)]),
+              "U+1F600");
+      Assert (Encode_Rune (Int64'(-1)) = FFFD, "negative is not a rune");
+      Assert (Encode_Rune (Int64'(16#D800#)) = FFFD, "surrogate");
+      Assert (Encode_Rune (Int64'(16#11_0000#)) = FFFD, "past U+10FFFF");
+      Assert (Encode_Rune (Uint64'(97)) = "a", "unsigned 'a'");
+      Assert (Encode_Rune (Uint64'Last) = FFFD, "huge unsigned");
+   end Test_Encode;
 
 end UTF8_Suite;

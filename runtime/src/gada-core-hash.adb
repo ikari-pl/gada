@@ -23,6 +23,12 @@ package body Gada.Core.Hash with SPARK_Mode => On is
       return Unsigned_64'Mod (K) * Fibonacci_Constant;
    end Hash_Integer;
 
+   function Hash_Int (K : Gada.Core.Ints.Int) return Unsigned_64 is
+   begin
+      --  Same reduction as Hash_Integer: 'Mod wraps a negative key.
+      return Unsigned_64'Mod (K) * Fibonacci_Constant;
+   end Hash_Int;
+
    function Hash_Boolean (K : Boolean) return Unsigned_64 is
    begin
       return Unsigned_64 (Boolean'Pos (K)) * Fibonacci_Constant;

@@ -3,6 +3,7 @@
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
+with Gada.Core.Ints;
 with Gada.Reflect.Registry;
 with Gada.Reflect.Types;
 with Gada.Reflect.Values;
@@ -171,6 +172,11 @@ package body Json_Suite is
       Assert (To_String (Data) = "1.5", "marshal 1.5");
       Marshal (2.0, Data, Err);
       Assert (To_String (Data) = "2", "marshal 2.0 -> 2");
+      --  The struct-field encoders take Go's widest values.
+      Assert (To_String (Encode_Int (-2 ** 63)) = "-9223372036854775808",
+              "Encode_Int min int64");
+      Assert (To_String (Encode_Uint (Gada.Core.Ints.Uint64'Last)) =
+                "18446744073709551615", "Encode_Uint max uint64");
       --  Reflect-driven path.
       Marshal (Values.Value_Of (Int_Id, 9), Data, Err);
       Assert (Err = Errors.No_Error and then To_String (Data) = "9",
@@ -214,6 +220,25 @@ package body Json_Suite is
       Unmarshal (To_Bytes ("99999999999999999999"), F, Err);
       Assert (Err = Errors.No_Error and then F = 1.0e20,
               "unmarshal big int into float: " & Err_Text (Err));
+      --  Above int64 but within uint64: a K_Uint token (a uint64 field
+      --  takes it exactly); a float64 target still accepts it.
+      Unmarshal (To_Bytes ("18446744073709551615"), F, Err);
+      Assert (Err = Errors.No_Error and then F = 2.0 ** 64,
+              "unmarshal max uint64 into float: " & Err_Text (Err));
+      declare
+         use type Gada.Core.Ints.Uint64;
+         M  : Member_Vectors.Vector;
+         OK : Boolean;
+      begin
+         Parse_Object ("{""u"":18446744073709551615," &
+                       """f"":-9223372036854775809}", M, OK);
+         Assert (OK and then Member_Vectors.Element (M, 1).Val.Kind = K_Uint
+                 and then Member_Vectors.Element (M, 1).Val.U =
+                   Gada.Core.Ints.Uint64'Last,
+                 "max uint64 parses as K_Uint");
+         Assert (Member_Vectors.Element (M, 2).Val.Kind = K_Float,
+                 "below int64 is a float");
+      end;
       Unmarshal (To_Bytes ("""a\u0041b\n"""), S, Err);
       Assert (Err = Errors.No_Error
               and then To_String (S) = "aAb" & Character'Val (10),

@@ -1,7 +1,11 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
 with Gada.Core.Process;
 
 procedure Main is
+
+   procedure Say;
+   function Greet (Prefix : String) return String;
 
    procedure Say is
    begin

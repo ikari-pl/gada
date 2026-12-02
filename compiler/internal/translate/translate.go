@@ -23,6 +23,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -72,6 +73,7 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 		}
 	}
 
+	initFuncs := 0
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.GenDecl:
@@ -102,6 +104,9 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 					if err != nil {
 						return nil, err
 					}
+					if td == nil {
+						continue // an alias: no type of its own
+					}
 					irFile.Decls = append(irFile.Decls, td)
 				}
 			}
@@ -110,14 +115,56 @@ func File(f *ast.File, info *types.Info) (*ir.Package, error) {
 			if err != nil {
 				return nil, err
 			}
+			if d.Recv == nil && d.Name.Name == "init" {
+				// A package may declare any number of init funcs; none
+				// can be named by user code, so each gets a hidden
+				// name the emitter calls at program start.
+				initFuncs++
+				fn.Name = ir.InitFuncName(initFuncs)
+			}
 			irFile.Decls = append(irFile.Decls, fn)
 		default:
 			return nil, fmt.Errorf("translate: unsupported top-level decl %T", d)
 		}
 	}
 
+	tr.sortVarsByInitOrder(irFile.Decls)
 	pkg.Files = []*ir.File{irFile}
 	return pkg, nil
+}
+
+// sortVarsByInitOrder reorders the initialised package-level VarDecls
+// in decls (in place, within the slots they already occupy) into Go's
+// initialisation order, types.Info.InitOrder, which resolves
+// dependencies through the functions an initialiser calls (`var b =
+// f(); var a = 1` with f reading a initialises a first). Vars without
+// an initialiser stay put: their zero value depends on nothing. The
+// emitter declares and initialises package vars in IR order, so this
+// order is the program's.
+func (tr *translator) sortVarsByInitOrder(decls []ir.Decl) {
+	if tr.info == nil {
+		return
+	}
+	rank := map[types.Object]int{}
+	for i, in := range tr.info.InitOrder {
+		for _, v := range in.Lhs {
+			rank[v] = i
+		}
+	}
+	var slots []int
+	var vars []*ir.VarDecl
+	for i, d := range decls {
+		if vd, ok := d.(*ir.VarDecl); ok && vd.Value != nil {
+			slots = append(slots, i)
+			vars = append(vars, vd)
+		}
+	}
+	sort.SliceStable(vars, func(i, j int) bool {
+		return rank[tr.varObjs[vars[i]]] < rank[tr.varObjs[vars[j]]]
+	})
+	for k, i := range slots {
+		decls[i] = vars[k]
+	}
 }
 
 // transPkgVars lowers a package-level `var` declaration to one
@@ -152,6 +199,7 @@ func (tr *translator) transPkgVars(d *ast.GenDecl) ([]*ir.VarDecl, error) {
 				return nil, fmt.Errorf("translate: package-level var %s: unsupported type %s", name.Name, obj.Type())
 			}
 			vd := &ir.VarDecl{Name: goName, Type: t}
+			tr.varObjs[vd] = obj
 			if len(vs.Values) != 0 {
 				v, err := tr.transExpr(vs.Values[i])
 				if err != nil {
@@ -216,14 +264,14 @@ func (tr *translator) transReceiver(fl *ast.FieldList) (*ir.Receiver, error) {
 	}
 	switch t := field.Type.(type) {
 	case *ast.Ident:
-		recv.Type = t.Name
+		recv.Type = tr.unaliasTypeName(t)
 	case *ast.StarExpr:
 		id, ok := t.X.(*ast.Ident)
 		if !ok {
 			return nil, fmt.Errorf(
 				"translate: unsupported pointer receiver type %T", t.X)
 		}
-		recv.Type = id.Name
+		recv.Type = tr.unaliasTypeName(id)
 		recv.Pointer = true
 	default:
 		return nil, fmt.Errorf("translate: unsupported receiver type %T", field.Type)
@@ -267,11 +315,17 @@ func (tr *translator) transFieldList(fl *ast.FieldList) ([]*ir.Param, error) {
 // float64) are handled by transType's explicit cases and are absent
 // here; every other predeclared type name is listed.
 var unsupportedBuiltinType = map[string]bool{
-	"int8": true, "int16": true, "int32": true, "int64": true,
-	"uint": true, "uint8": true, "uint16": true, "uint32": true,
-	"uint64": true, "uintptr": true, "rune": true,
 	"float32": true, "complex64": true, "complex128": true,
 	"any": true, "comparable": true,
+}
+
+// sizedIntKinds are the Go integer type names other than int and
+// byte/uint8, each its own Gada.Core.Ints type (ADR-0012); rune is
+// int32's alias.
+var sizedIntKinds = map[string]string{
+	"int8": "int8", "int16": "int16", "int32": "int32", "rune": "int32",
+	"int64": "int64", "uint": "uint", "uint16": "uint16",
+	"uint32": "uint32", "uint64": "uint64", "uintptr": "uintptr",
 }
 
 func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
@@ -291,6 +345,9 @@ func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
 		case "error":
 			return &ir.ErrorType{}, nil
 		default:
+			if k, ok := sizedIntKinds[t.Name]; ok {
+				return &ir.IntType{Kind: k}, nil
+			}
 			// A Go *predeclared* type GADA does not support (the wider
 			// numerics, complex, byte/rune, error, any) is rejected here —
 			// it is a builtin, not a user type. Any other identifier names
@@ -302,6 +359,16 @@ func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
 			// error, not here.
 			if unsupportedBuiltinType[t.Name] {
 				return nil, fmt.Errorf("translate: unsupported type %q", t.Name)
+			}
+			// An alias (`type U = uint64`) denotes the very type it
+			// names: lower its target, not the alias name.
+			if tr.info != nil {
+				if tn, ok := tr.info.Uses[t].(*types.TypeName); ok && tn.IsAlias() {
+					if it := tr.goOneToIR(tn.Type()); it != nil {
+						return it, nil
+					}
+					return nil, fmt.Errorf("translate: alias %s: unsupported target type %s", t.Name, types.Unalias(tn.Type()))
+				}
 			}
 			return &ir.NamedType{Name: t.Name}, nil
 		}
@@ -434,11 +501,43 @@ func (tr *translator) transStructType(t *ast.StructType) (ir.Type, error) {
 // work; an unsupported underlying (interface, func, …) rejects there
 // with a clear "unsupported type" error rather than dropping silently.
 func (tr *translator) transTypeDecl(spec *ast.TypeSpec) (*ir.TypeDecl, error) {
+	if spec.Assign.IsValid() {
+		// An alias declares no new type: every use of the alias
+		// lowers to its target (transType, goOneToIR), so nothing is
+		// emitted for the declaration. Its target must still lower.
+		if _, err := tr.transType(spec.Type); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	underlying, err := tr.transType(spec.Type)
 	if err != nil {
 		return nil, err
 	}
+	if kind, ok := definedIntKind(underlying); ok {
+		// The emitter has no Ada type for a defined integer type: its
+		// uses would take Go int's (a constant initialiser declares
+		// a Gada.Core.Ints.Int that wraps at the wrong width) or fail
+		// elsewhere. Reject it here, loudly, until defined integer
+		// types are lowered.
+		return nil, fmt.Errorf("translate: type %s %s: a defined type over %s is not supported yet, only over int (roadmap/09-language-completeness.md, numeric-types item, defined integer types)",
+			spec.Name.Name, kind, kind)
+	}
 	return &ir.TypeDecl{Name: spec.Name.Name, Underlying: underlying}, nil
+}
+
+// definedIntKind reports the Go spelling of an integer underlying type
+// other than int (the sized and unsigned kinds, byte/uint8).
+func definedIntKind(t ir.Type) (string, bool) {
+	switch t := t.(type) {
+	case *ir.IntType:
+		if t.Kind != "" {
+			return t.Kind, true
+		}
+	case *ir.ByteType:
+		return "byte", true
+	}
+	return "", false
 }
 
 // builtinNames is the closed set of Go predeclared functions Phase 2's
@@ -546,10 +645,13 @@ func (tr *translator) transDeclStmt(s *ast.DeclStmt) (ir.Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Types carries the declared type: `var u uint = 3` folds its
+		// RHS to a bare literal, which alone would read as int.
 		return &ir.Assign{
 			LHS:    []ir.Expr{&ir.Ident{Name: vs.Names[0].Name}},
 			Define: true,
 			RHS:    []ir.Expr{rhs},
+			Types:  tr.defineTypes([]ast.Expr{vs.Names[0]}),
 		}, nil
 	}
 	if len(vs.Names) != 1 {
@@ -614,8 +716,12 @@ func (tr *translator) rangeXType(x ast.Expr) ir.Type {
 	}
 	if b, ok := t.Underlying().(*types.Basic); ok {
 		switch {
-		case b.Kind() == types.UntypedInt, b.Kind() == types.Int:
+		case b.Kind() == types.UntypedInt:
 			return &ir.IntType{}
+		case b.Info()&types.IsInteger != 0:
+			// A defined type over an integer (`type Num int`) ranges
+			// as its underlying kind.
+			return tr.goOneToIR(b)
 		case b.Info()&types.IsString != 0:
 			return &ir.StringType{}
 		}
@@ -1007,7 +1113,11 @@ func (tr *translator) transAssign(s *ast.AssignStmt) (*ir.Assign, error) {
 		if err != nil {
 			return nil, err
 		}
-		return tr.selfOpAssign(s.Lhs[0], op, rhs)
+		a, err := tr.selfOpAssign(s.Lhs[0], op, rhs)
+		if err == nil && (op == "<<" || op == ">>") {
+			a.RHS[0].(*ir.BinOp).CountType = tr.typeOf(s.Rhs[0])
+		}
+		return a, err
 	}
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		return nil, fmt.Errorf("translate: unsupported assign token %s", s.Tok)
@@ -1248,7 +1358,41 @@ func (tr *translator) tryBuiltinCall(c *ast.CallExpr) (*ir.BuiltinCall, bool, er
 	if err != nil {
 		return nil, false, err
 	}
+	if id.Name == "panic" && len(args) == 1 {
+		// panic's parameter is `any`: the argument converts to it.
+		args[0] = tr.boxAny(c.Args[0], args[0])
+	}
 	return &ir.BuiltinCall{Name: id.Name, Args: args}, true, nil
+}
+
+// boxAny wraps x, the translation of e, in the implicit conversion to
+// `any` (*ir.Convert to AnyType) that Go applies where a value of a
+// concrete type — or an error value — meets the empty interface: a
+// panic argument, a comparison with an `any` operand. An `any`
+// operand stays as is, and so does untyped nil (the emitter knows nil
+// against `any`). Without type info x is returned unchanged.
+func (tr *translator) boxAny(e ast.Expr, x ir.Expr) ir.Expr {
+	if tr.info == nil {
+		return x
+	}
+	t := tr.info.TypeOf(e)
+	if t == nil || isUntypedNil(t) || isEmptyInterface(t) {
+		return x
+	}
+	return &ir.Convert{X: x, To: &ir.AnyType{}, From: tr.goOneToIR(t)}
+}
+
+// isEmptyInterface reports whether t is Go's `any` / `interface{}`
+// (not a named type over it, which keeps its own name).
+func isEmptyInterface(t types.Type) bool {
+	it, ok := types.Unalias(t).(*types.Interface)
+	return ok && it.Empty()
+}
+
+// isUntypedNil reports whether t is the type of the predeclared nil.
+func isUntypedNil(t types.Type) bool {
+	b, ok := t.(*types.Basic)
+	return ok && b.Kind() == types.UntypedNil
 }
 
 // transTypeAssert lowers a Go type assertion `x.(T)` to an *ir.TypeAssert.
@@ -1443,6 +1587,11 @@ func (tr *translator) transExpr(e ast.Expr) (ir.Expr, error) {
 				return &ir.BuiltinCall{Name: "bytes", Args: args}, nil
 			}
 		}
+		if cv, ok, err := tr.tryNumericConvert(e); err != nil {
+			return nil, err
+		} else if ok {
+			return cv, nil
+		}
 		// Phase 3 channel-emit sub-item (b): `make (chan T, N)` and
 		// `make (chan T)` are intercepted *before* tryBuiltinCall
 		// because their first argument is a type expression, not an
@@ -1542,10 +1691,27 @@ func (tr *translator) transCompositeLit(c *ast.CompositeLit) (ir.Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ir.StructLit{TypeName: ct.Name, Fields: fields}, nil
+		return &ir.StructLit{TypeName: tr.unaliasTypeName(ct), Fields: fields}, nil
 	default:
 		return nil, fmt.Errorf("translate: only []T, map[K]V and named-struct composite literals are supported in Phase 4 (got %T)", c.Type)
 	}
+}
+
+// unaliasTypeName returns the name of the defined type id denotes:
+// the identifier itself, unless it names an alias (`type PT = Point`)
+// of a defined type, whose name (Point) is what the emitter declared.
+func (tr *translator) unaliasTypeName(id *ast.Ident) string {
+	if tr.info == nil {
+		return id.Name
+	}
+	tn, ok := tr.info.Uses[id].(*types.TypeName)
+	if !ok || !tn.IsAlias() {
+		return id.Name
+	}
+	if n, ok := types.Unalias(tn.Type()).(*types.Named); ok {
+		return n.Obj().Name()
+	}
+	return id.Name
 }
 
 // transStructFields lifts a struct composite literal's element list into
@@ -1664,6 +1830,9 @@ func (tr *translator) transSlice(e *ast.SliceExpr) (*ir.SliceExpr, error) {
 // emitter — treats them as literal values.
 func (tr *translator) transIdent(i *ast.Ident) ir.Expr {
 	if lit := tr.constLit(i); lit != nil {
+		if lit.Kind == ir.LitInt {
+			return tr.byteContext(i, lit)
+		}
 		return lit
 	}
 	switch i.Name {
@@ -1741,7 +1910,13 @@ func (tr *translator) foldConst(e ast.Expr) *ir.Lit {
 	}
 	switch b.Kind() {
 	case types.Int, types.UntypedInt, types.Float64, types.UntypedFloat,
-		types.Bool, types.UntypedBool, types.String, types.UntypedString:
+		types.Bool, types.UntypedBool, types.String, types.UntypedString,
+		types.Int8, types.Int16, types.Int32, types.Int64,
+		types.Uint, types.Uint16, types.Uint32, types.Uint64,
+		types.Uintptr, types.UntypedRune:
+		// Typed constants of every Gada.Core.Ints kind fold too: the
+		// value is exact and in range for its kind (go/types checked),
+		// and the use site's type gives the literal its Ada type.
 		return constValueLit(tv.Value, tv.Type)
 	}
 	return nil
@@ -1763,10 +1938,27 @@ func constValueLit(v constant.Value, t types.Type) *ir.Lit {
 		if isFloat {
 			return &ir.Lit{Kind: ir.LitFloat, Value: v.ExactString() + ".0"}
 		}
-		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString()}
+		return &ir.Lit{Kind: ir.LitInt, Value: v.ExactString(), Type: sizedConstKind(t)}
 	case constant.Float:
 		f, _ := constant.Float64Val(v)
 		return &ir.Lit{Kind: ir.LitFloat, Value: adaFloat(f)}
+	}
+	return nil
+}
+
+// sizedConstKind is the IR kind of a constant typed as one of the
+// sized or unsigned integer kinds (nil for int, byte, untyped and
+// defined types: their literals take Go int's or the context's type).
+func sizedConstKind(t types.Type) ir.Type {
+	b, ok := types.Unalias(t).(*types.Basic)
+	if !ok {
+		return nil
+	}
+	switch b.Kind() {
+	case types.Int8, types.Int16, types.Int32, types.Int64,
+		types.Uint, types.Uint16, types.Uint32, types.Uint64,
+		types.Uintptr:
+		return &ir.IntType{Kind: types.Typ[b.Kind()].Name()}
 	}
 	return nil
 }
@@ -1793,10 +1985,43 @@ func (tr *translator) transBasicLit(b *ast.BasicLit) (ir.Expr, error) {
 		k = ir.LitString
 	case token.FLOAT:
 		k = ir.LitFloat
+	case token.CHAR:
+		return tr.transCharLit(b)
 	default:
 		return nil, fmt.Errorf("translate: unsupported literal kind %s", b.Kind)
 	}
-	return &ir.Lit{Kind: k, Value: b.Value}, nil
+	lit := &ir.Lit{Kind: k, Value: b.Value}
+	if k == ir.LitInt {
+		return tr.byteContext(b, lit), nil
+	}
+	return lit, nil
+}
+
+// byteContext wraps an integer literal that go/types types as a byte
+// (`var b byte = 250`, `b == 10`) in a byte conversion: a byte is an
+// Ada Character, so the bare literal would not fit it.
+func (tr *translator) byteContext(e ast.Expr, lit *ir.Lit) ir.Expr {
+	if _, isByte := tr.typeOf(e).(*ir.ByteType); isByte {
+		return &ir.Convert{X: lit, To: &ir.ByteType{}, From: &ir.IntType{}}
+	}
+	return lit
+}
+
+// transCharLit lowers a rune literal ('x', '\n', 'é', '\u00e9') to its
+// code point as an integer literal: a rune is an int32 value, and the
+// use site's type gives the literal its Ada type. Where go/types says
+// the literal is a byte (`r.ReadString('\n')`, `b == 'a'`), it is
+// wrapped in a byte conversion, since a byte is an Ada Character.
+func (tr *translator) transCharLit(b *ast.BasicLit) (ir.Expr, error) {
+	r, _, tail, err := strconv.UnquoteChar(b.Value[1:len(b.Value)-1], '\'')
+	if err == nil && tail != "" {
+		err = fmt.Errorf("more than one character")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("translate: bad rune literal %s: %w", b.Value, err)
+	}
+	lit := &ir.Lit{Kind: ir.LitInt, Value: strconv.Itoa(int(r))}
+	return tr.byteContext(b, lit), nil
 }
 
 func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
@@ -1808,7 +2033,20 @@ func (tr *translator) transBinary(b *ast.BinaryExpr) (*ir.BinOp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}, nil
+	if (b.Op == token.EQL || b.Op == token.NEQ) && tr.info != nil {
+		// Comparing an `any` with a concrete value converts the value
+		// to `any` (Go spec, comparison operators).
+		if isEmptyInterface(tr.info.TypeOf(b.X)) {
+			y = tr.boxAny(b.Y, y)
+		} else if isEmptyInterface(tr.info.TypeOf(b.Y)) {
+			x = tr.boxAny(b.X, x)
+		}
+	}
+	op := &ir.BinOp{Op: b.Op.String(), X: x, Y: y, Type: tr.typeOf(b)}
+	if b.Op == token.SHL || b.Op == token.SHR {
+		op.CountType = tr.typeOf(b.Y)
+	}
+	return op, nil
 }
 
 // transUnary returns *ir.ChanRecv for the channel-receive form
@@ -1842,4 +2080,41 @@ func (tr *translator) transSelector(sel *ast.SelectorExpr) (*ir.Selector, error)
 		return nil, err
 	}
 	return &ir.Selector{X: x, Sel: sel.Sel.Name}, nil
+}
+
+// tryNumericConvert lowers a Go conversion `T(x)` whose T is an
+// integer kind, byte or float64 to *ir.Convert (ADR-0012 decision 4).
+// A constant conversion never reaches here: foldConst has already
+// folded it to a literal. ok=false for anything else (a call, or a
+// conversion to a string, slice or named type).
+func (tr *translator) tryNumericConvert(c *ast.CallExpr) (*ir.Convert, bool, error) {
+	if tr.info == nil || len(c.Args) != 1 {
+		return nil, false, nil
+	}
+	tv, ok := tr.info.Types[c.Fun]
+	if !ok || !tv.IsType() {
+		return nil, false, nil
+	}
+	if _, basic := types.Unalias(tv.Type).(*types.Basic); !basic {
+		return nil, false, nil
+	}
+	to := tr.goOneToIR(tv.Type)
+	switch to.(type) {
+	case *ir.IntType, *ir.ByteType, *ir.Float64Type:
+	case *ir.StringType:
+		// string(r) of an integer encodes the rune; string([]byte)
+		// stays the "string" builtin.
+		switch tr.typeOf(c.Args[0]).(type) {
+		case *ir.IntType, *ir.ByteType:
+		default:
+			return nil, false, nil
+		}
+	default:
+		return nil, false, nil
+	}
+	x, err := tr.transExpr(c.Args[0])
+	if err != nil {
+		return nil, false, err
+	}
+	return &ir.Convert{X: x, To: to, From: tr.typeOf(c.Args[0])}, true, nil
 }

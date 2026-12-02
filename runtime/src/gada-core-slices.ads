@@ -104,14 +104,17 @@ package Gada.Core.Slices is
    --  Element access (1-based; Ada convention).
    --  Go is 0-based externally; the compiler-emit layer (Phase 2
    --  item 6) translates `s[i]` to `Element (s, i + 1)`.
+   --
+   --  Index is an Integer, not a Positive: a negative Go index must
+   --  reach the body, which raises Constraint_Error with Go's text
+   --  ("index out of range [-1]", "index out of range [3] with length
+   --  3") rather than Ada's anonymous range check.
    ---------------------------------------------------------------
 
-   function Element (S : Slice; Index : Positive) return Element_Type
-     with Pre => Index <= Len (S);
+   function Element (S : Slice; Index : Integer) return Element_Type;
 
    procedure Set_Element
-     (S : Slice; Index : Positive; Value : Element_Type)
-     with Pre => Index <= Len (S);
+     (S : Slice; Index : Integer; Value : Element_Type);
 
    ---------------------------------------------------------------
    --  Append.
@@ -137,15 +140,18 @@ package Gada.Core.Slices is
    --  (Low - 1), preserving "tail" capacity so further in-place
    --  appends remain possible — same semantics Go uses.
    --
-   --  Bounds: Low and High are 1-based; High = Len (S) + 1 is
-   --  the legal "one past the end" sentinel (yields an empty
-   --  slice if equal to Low).
+   --  Bounds: Low and High are 1-based (Go's low + 1, high + 1).
+   --  Go's rule is 0 <= low <= high <= cap (S): High may reach
+   --  Cap (S) + 1, past the length. Out-of-range bounds raise
+   --  Constraint_Error with Go's text, checked in Go's order:
+   --  "slice bounds out of range [:h] with capacity c", then
+   --  "slice bounds out of range [l:h]" (negative bounds drop the
+   --  missing half: "[:-1]", "[-1:]").
    ---------------------------------------------------------------
 
    function Slice_Of
-     (S : Slice; Low, High : Positive) return Slice
-     with Pre  => Low <= High and then High <= Len (S) + 1,
-          Post => Len (Slice_Of'Result) = High - Low;
+     (S : Slice; Low, High : Integer) return Slice
+     with Post => Len (Slice_Of'Result) = High - Low;
 
    ---------------------------------------------------------------
    --  Compute_Next_Capacity — Go's runtime/slice.go growslice

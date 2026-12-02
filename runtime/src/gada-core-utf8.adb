@@ -55,4 +55,33 @@ package body Gada.Core.UTF8 with SPARK_Mode => On is
       Width := Need;
    end Decode_Rune;
 
+   function Encode_Rune (R : Gada.Core.Ints.Int64) return String is
+      C : constant Natural :=
+        (if R in 0 .. 16#D7FF# | 16#E000# .. 16#10_FFFF#
+         then Natural (R) else Rune_Error);
+   begin
+      if C < 16#80# then
+         return [Character'Val (C)];
+      elsif C < 16#800# then
+         return [Character'Val (16#C0# + C / 64),
+                 Character'Val (16#80# + C mod 64)];
+      elsif C < 16#1_0000# then
+         return [Character'Val (16#E0# + C / 4096),
+                 Character'Val (16#80# + C / 64 mod 64),
+                 Character'Val (16#80# + C mod 64)];
+      else
+         return [Character'Val (16#F0# + C / 262_144),
+                 Character'Val (16#80# + C / 4096 mod 64),
+                 Character'Val (16#80# + C / 64 mod 64),
+                 Character'Val (16#80# + C mod 64)];
+      end if;
+   end Encode_Rune;
+
+   function Encode_Rune (R : Gada.Core.Ints.Uint64) return String is
+      use type Gada.Core.Ints.Uint64;
+   begin
+      return Encode_Rune
+        (Gada.Core.Ints.Int64 (Gada.Core.Ints.Uint64'Min (R, 16#11_0000#)));
+   end Encode_Rune;
+
 end Gada.Core.UTF8;

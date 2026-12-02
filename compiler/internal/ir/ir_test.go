@@ -46,6 +46,7 @@ func TestNodeKind(t *testing.T) {
 		{"StringType", &StringType{}, "StringType"},
 		{"BoolType", &BoolType{}, "BoolType"},
 		{"Float64Type", &Float64Type{}, "Float64Type"},
+		{"AnyType", &AnyType{}, "AnyType"},
 		{"NamedType", &NamedType{}, "NamedType"},
 		{"SliceType", &SliceType{}, "SliceType"},
 		{"SliceLit", &SliceLit{}, "SliceLit"},
@@ -127,6 +128,7 @@ func TestSealedInterfaces(t *testing.T) {
 	var _ Type = &StringType{}
 	var _ Type = &BoolType{}
 	var _ Type = &Float64Type{}
+	var _ Type = &AnyType{}
 	var _ Type = &NamedType{}
 	var _ Type = &SliceType{}
 	var _ Type = &MapType{}
@@ -796,6 +798,26 @@ func TestDeferStmtArgTypesRoundTrip(t *testing.T) {
 	}
 	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"DeferStmt","call":{"kind":"Call","fun":{"kind":"Ident","name":"f"}},"argTypes":[{"kind":"Nope"}]}`)); err == nil {
 		t.Fatal("bad arg type accepted")
+	}
+}
+
+// TestAnyTypeRoundTrip: the empty-interface type (the value of
+// recover() / a panic) survives JSON.
+func TestAnyTypeRoundTrip(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(&DeferStmt{
+		Call:     &Call{Fun: &Ident{Name: "f"}, Args: []Expr{&Ident{Name: "r"}}},
+		ArgTypes: []Type{&AnyType{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.(*DeferStmt).ArgTypes[0].(*AnyType); !ok {
+		t.Fatalf("got %#v", out.(*DeferStmt).ArgTypes[0])
 	}
 }
 
@@ -1551,4 +1573,79 @@ func TestRoundTripRedeclaredDefine(t *testing.T) {
 		}},
 	}
 	roundTrip(t, pkg)
+}
+
+// TestCallParamTypesRoundTrip: the per-argument parameter types a
+// stdlib call carries survive JSON, nil entries included, and a bad
+// entry is rejected.
+func TestCallParamTypesRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &Call{
+		Fun:        &Selector{X: &Ident{Name: "strings"}, Sel: "Repeat"},
+		Args:       []Expr{&Ident{Name: "s"}, &Ident{Name: "n"}},
+		ParamTypes: []Type{nil, &IntType{}},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.(*Call)
+	if len(c.ParamTypes) != 2 || c.ParamTypes[0] != nil {
+		t.Fatalf("got %#v", c.ParamTypes)
+	}
+	if _, ok := c.ParamTypes[1].(*IntType); !ok {
+		t.Fatalf("got %#v", c.ParamTypes[1])
+	}
+	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"Call","fun":{"kind":"Ident","name":"f"},"paramTypes":[{"kind":"Nope"}]}`)); err == nil {
+		t.Fatal("bad param type accepted")
+	}
+}
+
+// TestConvertAndIntKindRoundTrip: a Convert and a sized IntType survive
+// JSON; plain int keeps the payload-free envelope; a Convert missing
+// its operand or target, or carrying a bad type, is rejected.
+func TestConvertAndIntKindRoundTrip(t *testing.T) {
+	t.Parallel()
+	in := &Convert{X: &Ident{Name: "x"}, To: &IntType{Kind: "int8"}, From: &IntType{}}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"intKind":"int8"`) || !strings.Contains(string(b), `"from":{"kind":"IntType"}`) {
+		t.Fatalf("marshal = %s", b)
+	}
+	out, err := unmarshalExpr(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.(*Convert)
+	if c.To.(*IntType).Kind != "int8" || c.From.(*IntType).Kind != "" || c.X.(*Ident).Name != "x" {
+		t.Fatalf("got %#v", c)
+	}
+	if c.NodeKind() != "Convert" {
+		t.Fatal(c.NodeKind())
+	}
+	noFrom, err := unmarshalExpr(json.RawMessage(`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"Float64Type"}}`))
+	if err != nil || noFrom.(*Convert).From != nil {
+		t.Fatalf("no from: %#v, %v", noFrom, err)
+	}
+	for _, bad := range []string{
+		`{"kind":"Convert","to":{"kind":"IntType"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"}}`,
+		`{"kind":"Convert","x":{"kind":"Nope"},"to":{"kind":"IntType"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"Nope"}}`,
+		`{"kind":"Convert","x":{"kind":"Ident","name":"x"},"to":{"kind":"IntType"},"from":{"kind":"Nope"}}`,
+		`{"kind":"Convert","x":5}`,
+	} {
+		if _, err := unmarshalExpr(json.RawMessage(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, err := unmarshalType(json.RawMessage(`{"kind":"IntType","intKind":5}`)); err == nil {
+		t.Error("accepted a non-string intKind")
+	}
 }

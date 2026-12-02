@@ -5,6 +5,7 @@
 --  `tests/test_runner.adb` (tracked in `docs/imperfections.md`).
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Core.Slices;
@@ -79,6 +80,12 @@ package body Slices_Suite is
       Register_Routine
         (T, Test_From_Array_Independent_Of_Source'Access,
          "From_Array does not retain caller's array by reference");
+      Register_Routine
+        (T, Test_Index_Past_Length'Access,
+         "An index past the length raises Go's index panic text");
+      Register_Routine
+        (T, Test_Slice_Of_Bounds'Access,
+         "Slice_Of checks Go's bounds against the capacity");
    end Register_Tests;
 
    ---------------------------------------------------------------
@@ -331,5 +338,83 @@ package body Slices_Suite is
       Assert (Int_Slices.Element (S, 3) = 3,
               "S[3] should retain the original value, not follow Items");
    end Test_From_Array_Independent_Of_Source;
+
+   procedure Test_Index_Past_Length
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      --  Length 3 inside capacity 10: index 4 (Go's s[3]) is inside the
+      --  backing but not the slice.
+      S    : constant Int_Slices.Slice :=
+        Int_Slices.Make_Slice (Length => 3, Capacity => 10);
+      Want : constant String := "index out of range [3] with length 3";
+   begin
+      begin
+         Assert (Int_Slices.Element (S, 4) = 0, "Element must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                    "Element: " & Ada.Exceptions.Exception_Message (E));
+      end;
+      begin
+         Int_Slices.Set_Element (S, 4, 1);
+         Assert (False, "Set_Element must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                    "Set_Element: " & Ada.Exceptions.Exception_Message (E));
+      end;
+      --  A negative index (Go's s[-1] through a variable).
+      begin
+         Assert (Int_Slices.Element (S, 0) = 0, "Element (0) must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E)
+                    = "index out of range [-1]",
+                    "negative: " & Ada.Exceptions.Exception_Message (E));
+      end;
+   end Test_Index_Past_Length;
+
+   procedure Test_Slice_Of_Bounds
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      --  Length 3 inside capacity 5.
+      S : constant Int_Slices.Slice :=
+        Int_Slices.Make_Slice (Length => 3, Capacity => 5);
+      V : Int_Slices.Slice;
+
+      --  Slice_Of (S, Low, High) must raise Go's Want.
+      procedure Expect (Low, High : Integer; Want : String);
+      procedure Expect (Low, High : Integer; Want : String) is
+      begin
+         V := Int_Slices.Slice_Of (S, Low, High);
+         Assert (False, "Slice_Of must raise " & Want);
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E) = Want,
+                    "want " & Want & ", got "
+                    & Ada.Exceptions.Exception_Message (E));
+      end Expect;
+   begin
+      --  Go: s[1:5] reaches past the length into the capacity.
+      V := Int_Slices.Slice_Of (S, 2, 6);
+      Assert (Int_Slices.Len (V) = 4 and then Int_Slices.Cap (V) = 4,
+              "s[1:5] within capacity");
+      Expect (2, 8, "slice bounds out of range [:7] with capacity 5");
+      Expect (3, 2, "slice bounds out of range [2:1]");
+      Expect (0, 2, "slice bounds out of range [-1:]");
+      Expect (1, 0, "slice bounds out of range [:-1]");
+      --  The empty slice is checked too: nil[0:1] panics.
+      begin
+         V := Int_Slices.Slice_Of (Int_Slices.Empty, 1, 2);
+         Assert (False, "Empty[0:1] must raise");
+      exception
+         when E : Constraint_Error =>
+            Assert (Ada.Exceptions.Exception_Message (E)
+                    = "slice bounds out of range [:1] with capacity 0",
+                    "empty: " & Ada.Exceptions.Exception_Message (E));
+      end;
+   end Test_Slice_Of_Bounds;
 
 end Slices_Suite;

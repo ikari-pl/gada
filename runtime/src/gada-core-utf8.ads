@@ -14,7 +14,14 @@
 --      cut short by the end of S — yields Rune_Error (U+FFFD) with
 --      Width 1, so the next step resumes at the following byte.
 --
+--  Encode_Rune is the other direction, Go's `string(r)` for an
+--  integer r: the UTF-8 bytes of the code point, or of U+FFFD for a
+--  value that is not a valid rune (negative, a surrogate, or above
+--  U+10FFFF), as unicode/utf8.EncodeRune.
+--
 --  SPARK posture: `SPARK_Mode => On`. Pure, no globals, no heap.
+
+with Gada.Core.Ints;
 
 package Gada.Core.UTF8 with SPARK_Mode => On is
 
@@ -27,5 +34,13 @@ package Gada.Core.UTF8 with SPARK_Mode => On is
       Width : out Positive)
      with Pre  => Pos in S'Range,
           Post => Width <= 4 and then Width <= S'Last - Pos + 1;
+
+   function Encode_Rune (R : Gada.Core.Ints.Int64) return String
+     with Post => Encode_Rune'Result'Length in 1 .. 4;
+
+   --  The unsigned form, for `string(u)` with an unsigned u: a value
+   --  past Int64'Last is not a rune either.
+   function Encode_Rune (R : Gada.Core.Ints.Uint64) return String
+     with Post => Encode_Rune'Result'Length in 1 .. 4;
 
 end Gada.Core.UTF8;

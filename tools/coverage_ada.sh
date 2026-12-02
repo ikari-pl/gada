@@ -124,11 +124,22 @@ if [[ "$(uname)" == "Darwin" ]]; then
 fi
 
 # --- run the instrumented harness -------------------------------------------
-# AUnit's exit code is 0 iff every assertion passed. .gcda files materialize
-# in obj/ and tests/obj/ as the binary executes.
+# The runner exits 0 iff every assertion passed (Test_Runner_With_Status).
+# .gcda files materialize in obj/ and tests/obj/ as the binary executes.
+# A failed assertion does not stop the coverage capture: `make test` is
+# the gate for test results (it runs before coverage in `make ci`), and
+# coverage of a run with one failed assertion is still the honest
+# measurement. Failing here as well would only make a flaky test fail
+# CI twice and leave no coverage artefact to diagnose it with. The
+# failure is reported loudly so it is not missed when this runs alone.
 echo
 echo "=== running instrumented test harness ==="
-"$BIN"
+RUN_STATUS=0
+"$BIN" || RUN_STATUS=$?
+if [[ "$RUN_STATUS" -ne 0 ]]; then
+    echo "coverage_ada.sh: WARNING: test harness exited $RUN_STATUS" \
+         "(failed assertions above); coverage is still captured." >&2
+fi
 
 # --- capture coverage -------------------------------------------------------
 # Resolve gcov from the Alire toolchain so its format matches the .gcno
@@ -175,4 +186,9 @@ lcov --quiet \
 
 echo
 echo "=== lcov --summary $LCOV_OUT ==="
-lcov --summary "$LCOV_OUT"
+# Same consistency waivers as capture/extract: lcov 2.x flags an Ada
+# expression function whose function record is hit but whose case
+# expression lines carry no counts (gada-std-any_values.adb Go_Name on
+# Linux gcov) and would otherwise abort the summary.
+lcov --summary "$LCOV_OUT" \
+     --ignore-errors inconsistent,inconsistent

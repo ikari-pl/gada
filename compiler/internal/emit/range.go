@@ -311,8 +311,9 @@ func (e *emitter) emitRangeMap(s *ir.RangeStmt, mt *ir.MapType) {
 		e.fail(err)
 		return
 	}
-	kAda, _ := mapKeyBaseName(mt.Key)
-	vAda, _ := mapValueBaseName(mt.Value)
+	kBase, _ := mapKeyBaseName(mt.Key)
+	vBase, _ := mapValueBaseName(mt.Value)
+	kAda, vAda := adaOfBase(kBase), adaOfBase(vBase)
 	m := e.emitExpr(s.X)
 	e.rangeCounter++
 	cur := fmt.Sprintf("Gada_Cursor_%d", e.rangeCounter)
@@ -372,6 +373,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 	idx := fmt.Sprintf("Gada_Index_%d", n)
 	length := pkg + ".Len (" + rv + ")"
 	elem := pkg + ".Element (" + rv + ", " + idx + " + 1)"
+	key := adaInt + " (" + idx + ")"
 	var vAda string
 	switch st.Elem.(type) {
 	case *ir.StringType:
@@ -398,7 +400,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 	e.println(f.head() + "for " + idx + " in 0 .. " + length + " - 1 loop")
 	e.indent++
 	e.emitIteration(s, []iterVar{
-		{s.KeyName, &ir.IntType{}, "Integer", idx},
+		{s.KeyName, &ir.IntType{}, adaInt, key},
 		{s.ValueName, st.Elem, vAda, elem},
 	})
 	e.emitContinueLabel(f)
@@ -409,7 +411,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 }
 
 // emitRangeString walks a string by UTF-8 rune: k is the byte offset
-// of each rune, v the rune (an Integer until the rune type lands — the
+// of each rune, v the rune (a Gada.Core.Ints.Int32 — the
 // numeric-types item), and a malformed byte yields U+FFFD with width 1
 // (Gada.Core.UTF8.Decode_Rune):
 //
@@ -427,6 +429,7 @@ func (e *emitter) emitRangeSlice(s *ir.RangeStmt, st *ir.SliceType) {
 //	   end loop;
 //	end;
 func (e *emitter) emitRangeString(s *ir.RangeStmt) {
+	runeAda := intsUnit + ".Int32" // Go rune
 	x := e.emitExpr(s.X)
 	e.rangeCounter++
 	n := e.rangeCounter
@@ -449,8 +452,8 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 	e.indent++
 	e.println("Gada.Core.UTF8.Decode_Rune (" + str + ", " + str + "'First + " + off + ", " + r + ", " + w + ");")
 	e.emitIteration(s, []iterVar{
-		{s.KeyName, &ir.IntType{}, "Integer", off},
-		{s.ValueName, &ir.IntType{}, "Integer", r},
+		{s.KeyName, &ir.IntType{}, adaInt, adaInt + " (" + off + ")"},
+		{s.ValueName, &ir.IntType{Kind: "int32"}, runeAda, runeAda + " (" + r + ")"},
 	})
 	e.emitContinueLabel(f)
 	e.println(off + " := " + off + " + " + w + ";")
@@ -464,10 +467,10 @@ func (e *emitter) emitRangeString(s *ir.RangeStmt) {
 // and i runs 0 .. n-1 (no iterations when n <= 0).
 //
 //	declare
-//	   Count_N : constant Integer := <x>;
+//	   Count_N : constant <x's integer type> := <x>;
 //	begin
-//	   for Index_N in 0 .. Count_N - 1 loop
-//	      <iteration: i := Index_N>
+//	   for Index_N in 1 .. Count_N loop
+//	      <iteration: i := Index_N - 1>
 //	   end loop;
 //	end;
 func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
@@ -484,13 +487,21 @@ func (e *emitter) emitRangeInt(s *ir.RangeStmt) {
 	defer e.closeLoop()
 	e.println("declare")
 	e.indent++
-	e.println(cnt + " : constant Integer := " + x + ";")
+	cntType, err := e.typeName(s.XType)
+	if err != nil {
+		e.fail(err)
+		return
+	}
+	e.println(cnt + " : constant " + cntType + " := " + x + ";")
 	e.indent--
 	e.println("begin")
 	e.indent++
-	e.println(f.head() + "for " + idx + " in 0 .. " + cnt + " - 1 loop")
+	// 1 .. Count, not 0 .. Count - 1: with Go's wrapping operators
+	// `Count - 1` would wrap for an unsigned count of 0 (and for
+	// MinInt), turning an empty loop into a huge one.
+	e.println(f.head() + "for " + idx + " in 1 .. " + cnt + " loop")
 	e.indent++
-	e.emitIteration(s, []iterVar{{s.KeyName, &ir.IntType{}, "Integer", idx}})
+	e.emitIteration(s, []iterVar{{s.KeyName, s.XType, cntType, idx + " - 1"}})
 	e.emitContinueLabel(f)
 	e.indent--
 	e.println(f.end())

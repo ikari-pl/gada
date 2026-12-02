@@ -79,12 +79,12 @@ func TestJsonStructMarshalUnmarshal(t *testing.T) {
 		"procedure Json_Unmarshal_Point",
 		"Json_Marshal_Point (P, B, Err);",
 		"Json_Unmarshal_Point (B, Q, Err);",
-		"Gada.Std.Json.Encode_Int (V.X)",
+		"Gada.Std.Json.Encode_Int (Long_Long_Integer (V.X))",
 		"Gada.Std.Json.Encode_Bool (V.On)",
 		"Gada.Std.Json.Encode_Float (V.R)",
 		"Gada.Std.Json.Parse_Object",
 		`To_String (Mem.Key) = "X"`,
-		"V.X := Integer (Mem.Val.I);",
+		"V.X := Gada.Core.Ints.Int (Mem.Val.I);",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -261,4 +261,40 @@ func TestJsonStructWalkArms(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
+}
+
+// TestJsonIntFieldsEncodeWide pins the encoders a struct's integer
+// fields use: signed kinds go through Long_Long_Integer and unsigned
+// ones through Uint64, so no Go integer value raises (Go int is 64
+// bits; a uint64 can exceed Long_Long_Integer).
+func TestJsonIntFieldsEncodeWide(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+import (
+	"encoding/json"
+	"fmt"
+)
+type Rec struct {
+	Big   int
+	Small int8
+	U     uint64
+}
+func main() {
+	b, err := json.Marshal(Rec{Big: 1 << 40, Small: 5, U: 1<<64 - 1})
+	var q Rec
+	err = json.Unmarshal(b, &q)
+	fmt.Println(string(b), err == nil)
+}`)
+	wantInOrder(t, out,
+		"when Gada.Std.Json.K_Int =>",
+		"V.U := Gada.Core.Ints.Uint64 (Mem.Val.I);",
+		"when Gada.Std.Json.K_Uint =>",
+		"V.U := Gada.Core.Ints.Uint64 (Mem.Val.U);")
+	if strings.Contains(out, "V.Small := Gada.Core.Ints.Int8 (Mem.Val.U)") {
+		t.Error("a signed field must not take a K_Uint number")
+	}
+	wantInOrder(t, out,
+		"Gada.Std.Json.Encode_Int (Long_Long_Integer (V.Big))",
+		"Gada.Std.Json.Encode_Int (Long_Long_Integer (V.Small))",
+		"Gada.Std.Json.Encode_Uint (Gada.Core.Ints.Uint64 (V.U))")
 }

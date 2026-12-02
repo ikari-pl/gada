@@ -79,7 +79,8 @@ generic
    --  for their Element_Type (0 for Integer, False for Boolean, "" /
    --  Null_Unbounded_String for strings, etc.).
    Default_Element : Element_Type;
-   with package Bnd is new Gada.Async.Channels.Bounded (Element_Type);
+   with package Bnd is new Gada.Async.Channels.Bounded
+     (Element_Type, Default_Element);
 package Gada.Async.Selector is
 
    type Op_Kind is

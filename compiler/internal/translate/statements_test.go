@@ -348,6 +348,31 @@ func TestConstValueLitEdgeCases(t *testing.T) {
 	}
 }
 
+// TestSizedConstKind pins which folded constants carry their kind: the
+// sized and unsigned integer kinds do; int, byte, untyped constants and
+// defined types do not (their literal takes Go int's or the context's
+// type).
+func TestSizedConstKind(t *testing.T) {
+	t.Parallel()
+	if k, ok := sizedConstKind(types.Typ[types.Uint64]).(*ir.IntType); !ok || k.Kind != "uint64" {
+		t.Errorf("uint64: got %#v", k)
+	}
+	if k, ok := sizedConstKind(types.Universe.Lookup("rune").Type()).(*ir.IntType); !ok || k.Kind != "int32" {
+		t.Errorf("rune: got %#v", k)
+	}
+	named := types.NewNamed(types.NewTypeName(token.NoPos, nil, "D", nil), types.Typ[types.Int64], nil)
+	for _, typ := range []types.Type{types.Typ[types.Int], types.Typ[types.Uint8],
+		types.Typ[types.UntypedInt], types.Typ[types.Float64], named} {
+		if k := sizedConstKind(typ); k != nil {
+			t.Errorf("%v: got %#v, want nil", typ, k)
+		}
+	}
+	lit := constValueLit(constant.MakeUint64(1<<64-1), types.Typ[types.Uint64])
+	if k, ok := lit.Type.(*ir.IntType); !ok || k.Kind != "uint64" || lit.Value != "18446744073709551615" {
+		t.Errorf("uint64 max: got %#v", lit)
+	}
+}
+
 func TestPkgVarsTranslated(t *testing.T) {
 	t.Parallel()
 	f := typedFile(t, `package p
@@ -560,5 +585,41 @@ func f(x int) {
 	}
 	if b := body[1].(*ir.DeferStmt); len(b.ArgTypes) != 1 {
 		t.Errorf("builtin defer: %#v", b.ArgTypes)
+	}
+}
+
+// TestByteContextAndShiftCountType pins the two pieces of type context
+// the emitter needs for bytes and shifts: an integer constant go/types
+// types as a byte is wrapped in a byte conversion (a byte is an Ada
+// Character), and a shift records its count's Go type, also through a
+// compound `<<=`.
+func TestByteContextAndShiftCountType(t *testing.T) {
+	t.Parallel()
+	f := typedFile(t, `package p
+const k byte = 7
+func f(x int, c byte) {
+	var b byte = 250
+	b = k
+	_ = x << c
+	x >>= c
+	_ = b
+}`)
+	body := f.Decls[0].(*ir.Function).Body
+	for i := 0; i < 2; i++ {
+		cv, ok := body[i].(*ir.Assign).RHS[0].(*ir.Convert)
+		if !ok {
+			t.Fatalf("stmt %d: RHS %T, want *ir.Convert", i, body[i].(*ir.Assign).RHS[0])
+		}
+		if _, toByte := cv.To.(*ir.ByteType); !toByte {
+			t.Errorf("stmt %d: converts to %T", i, cv.To)
+		}
+	}
+	shl := body[2].(*ir.Assign).RHS[0].(*ir.BinOp)
+	if _, ok := shl.CountType.(*ir.ByteType); !ok {
+		t.Errorf("x << c: CountType %#v, want byte", shl.CountType)
+	}
+	shr := body[3].(*ir.Assign).RHS[0].(*ir.BinOp)
+	if _, ok := shr.CountType.(*ir.ByteType); !ok || shr.Op != ">>" {
+		t.Errorf("x >>= c: %#v, want a >> with a byte count type", shr)
 	}
 }

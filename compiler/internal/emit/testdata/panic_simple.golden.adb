@@ -1,19 +1,19 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Panic;
+with Gada.Std.Any_Values;
 
 package body P is
 
-   package Panic_Of_Integer is new Gada.Core.Panic
-     (Payload_Type => Integer,
-      Default      => 0);
+   package Panic_Of_Any is new Gada.Core.Panic
+     (Payload_Type       => Gada.Std.Any_Values.Any_Value,
+      Default            => Gada.Std.Any_Values.Nil_Value,
+      Image              => Gada.Std.Any_Values.Image,
+      From_Runtime_Error => Gada.Std.Any_Values.From_Runtime_Error);
 
    procedure F is
    begin
-      Panic_Of_Integer.Do_Panic (42);
-   exception
-      when Panic_Of_Integer.Panicking =>
-         if Panic_Of_Integer.Is_Panicking then
-            raise;
-         end if;
+      Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any
+            (Gada.Core.Ints.Int'(42)));
    end F;
 
 end P;

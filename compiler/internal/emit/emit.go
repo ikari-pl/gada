@@ -6964,9 +6964,12 @@ func translateBinOp(goOp string) string {
 	case "!=":
 		return "/="
 	case "&&":
-		return "and"
+		// Go && and || short-circuit: the right operand is evaluated
+		// only when the left one does not decide the result. Ada's
+		// plain `and` / `or` evaluate both sides (in either order).
+		return "and then"
 	case "||":
-		return "or"
+		return "or else"
 	case "%":
 		// Go's % truncates toward zero (the result takes the sign of
 		// the dividend): that is Ada's `rem`, not `mod`.

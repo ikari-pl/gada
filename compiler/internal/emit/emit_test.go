@@ -633,7 +633,7 @@ func TestBinaryOpTranslation(t *testing.T) {
 		{"+", "A + B"}, {"-", "A - B"}, {"*", "A * B"}, {"/", "A / B"},
 		{"<", "A < B"}, {">", "A > B"}, {"<=", "A <= B"}, {">=", "A >= B"},
 		{"==", "A = B"}, {"!=", "A /= B"},
-		{"&&", "A and B"}, {"||", "A or B"},
+		{"&&", "A and then B"}, {"||", "A or else B"},
 		{"%", "A rem B"},
 	}
 	for _, tc := range cases {

@@ -44,7 +44,7 @@ package body P is
       if Err /= null then
          Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any ("read failed"));
       end if;
-      if (N > 0) and (Ada.Strings.Unbounded.To_String (W2) /= "") then
+      if (N > 0) and then (Ada.Strings.Unbounded.To_String (W2) /= "") then
          Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any ("nonempty"));
       end if;
    end F;

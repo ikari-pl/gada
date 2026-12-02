@@ -188,7 +188,7 @@ type emitter struct {
 	loopCounter          int                     // file-wide numbering of emitted Go loops (Loop_N / Continue_N)
 	loopStack            []*loopFrame            // enclosing Go loops (nil: a select or type switch) for break/continue
 	selectCounter        int                     // file-wide 1..N numbering for each emitted select site; suffixes Gada_Sel_Cases_<n> / Gada_Sel_Idx_<n> / Gada_V_<n>_<i> / Gada_OK_<n>_<i> to keep nested selects from shadowing each other's locals (Ada would shadow legally, but unique names keep gprbuild diagnostics actionable).
-	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoClosuresAndDecl` (closure name) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
+	goIndex              map[*ir.GoStmt]int      // file-wide 1..N numbering of every GoStmt; populated once before any subprogram emits and consulted by both `emitGoEntryDecls` (entry-point names) and `emitStmt`'s GoStmt arm (Spawn target). Storing the index on the AST-node identity rather than on a per-subprogram counter is the only design that survives future function literals — a nested anonymous closure that itself contains go-stmts cannot corrupt an enclosing subprogram's numbering because each *ir.GoStmt pointer carries its own pre-assigned index.
 	funcByName           map[string]*ir.Function // file-wide name → top-level Function decl, so a `go f(x, y)` site can resolve f's parameter names + declared types to build the matching Go_Closure_<n> record and unpack it into correctly-named locals. Populated alongside collectSliceElems.
 	structByName         map[string]*ir.StructType
 	localTypeNames       map[string]bool              // file-wide type name → its struct definition, so emitStructLit can consult the declared field set: an Ada record aggregate must supply a value for every component (RM 4.3.1), so a literal that omits fields, names a non-struct type, or has a single positional field needs the declared fields to lower correctly (or to be rejected loudly). Populated alongside funcByName.
@@ -223,6 +223,12 @@ type emitter struct {
 	bodyExit             string                       // non-empty: the loop label a `return` leaves so a single named result is read after the deferred calls ran
 	resultAlias          map[string]string            // named result -> its reserved alias, for results an inner declaration hides (resultalias.go)
 	err                  error
+
+	// Goroutine entry points are hoisted out of the spawning frame
+	// (emitGoEntryDecls); these place each go statement's scaffolding.
+	goOrder []*ir.GoStmt                // every GoStmt in goIndex order, for emitting the hoisted spawn scaffolding (emitGoEntryDecls / emitGoEntryBodies)
+	goOwner map[*ir.GoStmt]*ir.Function // the top-level function (or method) whose body, or a function literal inside it, holds the GoStmt; selects the compilation unit whose outermost declarative region gets its scaffolding
+	walkFn  *ir.Function                // the top-level function the pre-walk is in (goOwner's source)
 }
 
 // pendingChanRecv pairs a `v := <-c` (sub-item d) or `v, ok := <-c`
@@ -287,6 +293,7 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		chanIdentTypes:      map[string]ir.Type{},
 		selectorElems:       map[string]ir.Type{},
 		goIndex:             map[*ir.GoStmt]int{},
+		goOwner:             map[*ir.GoStmt]*ir.Function{},
 		funcByName:          map[string]*ir.Function{},
 		forwards:            map[*ir.Call][]string{},
 		structByName:        map[string]*ir.StructType{},
@@ -430,7 +437,11 @@ func (e *emitter) collectSliceElems() {
 		// Index every top-level function by name so a `go f(args)` site
 		// can recover f's parameter names + types to shape the per-spawn
 		// closure record (see emitGoClosureWithArgs).
-		e.funcByName[fn.Name] = fn
+		// A method never displaces a plain function of the same name
+		// (Go allows both; only the function is callable by name).
+		if prev := e.funcByName[fn.Name]; prev == nil || prev.Receiver != nil {
+			e.funcByName[fn.Name] = fn
+		}
 		for _, p := range fn.Params {
 			e.recordTypeInTree(p.Type)
 			// Chan-typed parameters become file-wide chanIdentTypes
@@ -463,7 +474,9 @@ func (e *emitter) collectSliceElems() {
 				e.chanIdentTypes[id.Name] = mc.Elem
 			}
 		}
+		e.walkFn = fn
 		e.walkStmts(fn.Body)
+		e.walkFn = nil
 	}
 	// A runtime error in a goroutine is a Go panic: while its deferred
 	// calls run, main must not end the program first (one of them may
@@ -870,7 +883,11 @@ func (e *emitter) walkStmt(s ir.Stmt) {
 		// pointer rather than by counting again — closure names stay tied
 		// to AST identity even if a future function-literal pass walks the
 		// tree in a different order.
-		e.goIndex[s] = len(e.goIndex) + 1
+		if _, seen := e.goIndex[s]; !seen {
+			e.goIndex[s] = len(e.goIndex) + 1
+			e.goOrder = append(e.goOrder, s)
+			e.goOwner[s] = e.walkFn
+		}
 		e.walkStmt(s.Call)
 	case *ir.ChanSend:
 		// The chan operand's element type is what triggers the
@@ -2188,12 +2205,16 @@ func (e *emitter) emitMainUnits(withs []string) {
 			e.emitJSONMarshalers()
 			e.println("")
 		}
+		// Goroutine entry points of the go statements in these bodies
+		// live at library level, outside any frame (emitGoEntryDecls).
+		typesEnts := e.emitGoEntryDecls(e.gosOf(l.others...))
 		for i, fn := range l.others {
 			if i > 0 {
 				e.println("")
 			}
 			e.emitSubprogram(fn)
 		}
+		e.emitGoEntryBodies(typesEnts)
 		e.indent--
 		e.println("")
 		e.println("begin")
@@ -2278,7 +2299,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	if wrapDecls {
 		mainDecls, mainGos = nil, nil
 	}
-	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0 || mainFrame
+	hasDeclSection := hasTypes || hasInst || (nestedTypes && (len(others) > 0 || len(e.globals) > 0)) || len(mainDecls) > 0 || (len(mainDefers) > 0 && !mainDefersInsideWrapper) || len(mainGos) > 0 || mainFrame || len(e.gosOf(main)) > 0
 
 	e.println("procedure Main is")
 	if hasDeclSection {
@@ -2337,6 +2358,15 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.emitGlobalVars()
 		e.println("")
 	}
+	// Goroutine entry points live in Main's own declarative region,
+	// never in the spawning function's (emitGoEntryDecls): every go
+	// statement of the file in the nested layout, main's own in the
+	// interface layout (Main_Types' body holds the others').
+	hoistedGos := e.gosOf(main)
+	if nestedTypes {
+		hoistedGos = e.gosOf(append(append([]*ir.Function{}, others...), main)...)
+	}
+	hoistedEnts := e.emitGoEntryDecls(hoistedGos)
 	if nestedTypes {
 		e.emitForwardSpecs(others)
 		for i, fn := range others {
@@ -2346,6 +2376,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			e.emitSubprogram(fn)
 		}
 	}
+	e.emitGoEntryBodies(hoistedEnts)
 	if nestedTypes && len(others) > 0 && len(mainDecls) > 0 {
 		e.println("")
 	}
@@ -2378,7 +2409,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.emitDeferClosuresAndBlocks(mainDefers)
 	}
 	if len(mainGos) > 0 {
-		e.emitGoClosuresAndDecl(mainGos)
+		e.emitGoSpawnSlot()
 	}
 	e.indent--
 
@@ -2438,7 +2469,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 			e.emitVarDecl(a)
 		}
 		if len(headGos) > 0 {
-			e.emitGoClosuresAndDecl(headGos)
+			e.emitGoSpawnSlot()
 		}
 		e.indent--
 		e.println("begin")
@@ -2656,6 +2687,9 @@ func (e *emitter) emitPackageBody() {
 		e.emitGlobalVars()
 		e.println("")
 	}
+	// Goroutine entry points live at library level, outside any frame
+	// (emitGoEntryDecls).
+	pkgEnts := e.emitGoEntryDecls(e.gosOf(fns...))
 	e.emitForwardSpecs(fns)
 	for i, fn := range fns {
 		if i > 0 {
@@ -2663,6 +2697,7 @@ func (e *emitter) emitPackageBody() {
 		}
 		e.emitSubprogram(fn)
 	}
+	e.emitGoEntryBodies(pkgEnts)
 	e.indent--
 
 	if hasTypes || hasSlices || hasMaps || hasChans || hasSelectors || len(fns) > 0 {
@@ -3285,7 +3320,7 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.emitDeferClosuresAndBlocks(defers)
 	}
 	if len(gos) > 0 {
-		e.emitGoClosuresAndDecl(gos)
+		e.emitGoSpawnSlot()
 	}
 	e.indent--
 
@@ -3722,29 +3757,88 @@ func bodyHasBuiltin(body []ir.Stmt, match func(string) bool) bool {
 	return false
 }
 
-// emitGoClosuresAndDecl writes the closure procedures for every
-// `go` statement in the enclosing function plus a single shared
-// `Unused_G : Gada.Async.Scheduler.Goroutine_Id;` slot the inline
-// Spawn assignments will target. Spawn returns a handle today; future
-// Park / Unpark wiring will need a real binding, but for unsynchronized
-// fire-and-forget the handle is consumed by Shutdown's reaper. Called
-// from the function's declarative region (or, in the defer + panic
-// layering case, the inner declare scope — same rule as defers).
+// Goroutine spawn scaffolding (`go f(…)`).
 //
-// Closure names come from the file-wide goIndex pre-populated by the
-// walkStmt pre-pass, not from a local index — see goIndex's field
-// comment for why per-AST-node identity beats per-subprogram counters.
-func (e *emitter) emitGoClosuresAndDecl(gos []*ir.GoStmt) {
-	for _, g := range gos {
-		e.emitGoClosure(e.goIndex[g], g)
+// Every go statement gets an entry point the scheduler runs on a fresh
+// coroutine: `Gada_Go_Closure_<n>` for `go f()`, or `Gada_Go_Worker_<n>`
+// plus a heap-snapshotted argument record for `go f(a, b, …)`. The
+// scheduler receives the entry point as an access value, so the entry
+// point must not be a subprogram nested in a frame that can end before
+// the goroutine runs: GNAT represents an access to a nested subprogram
+// by a descriptor (static link + code address; a trampoline on targets
+// without descriptors) stored in the frame of the subprogram's parent.
+// Once that frame returns, the descriptor is overwritten and the
+// scheduler's indirect call jumps through garbage — on x86-64 Linux a
+// SIGSEGV ("runtime: out of memory" / STORAGE_ERROR s-intman.adb) when
+// a helper `func start(c chan int) { go worker(c) }` or an immediately
+// called literal `func() { go worker(c) }()` returns before the
+// goroutine is scheduled (ADR-0013 forbids exactly this access).
+//
+// So the scaffolding is hoisted to the outermost declarative region of
+// the compilation unit that holds the go statement, never into the
+// function containing it:
+//
+//   - a library-level package body (Main_Types in the interface layout,
+//     a non-main package's body): no static link at all;
+//   - `procedure Main` (the nested layout, and main's own go statements
+//     in the interface layout): Main's frame lives until the program
+//     ends — Main never returns while goroutines run, it leaves through
+//     Gada.Core.Process — the same reasoning as the panic instance's
+//     Goroutine_Exit'Unrestricted_Access.
+//
+// This is sound because the scaffolding reads nothing of the spawning
+// frame: the callee must be a top-level function (or a standard-library
+// function, or an argument-less builtin) and the arguments are evaluated
+// at the spawn site and passed by value to Gada_Allocate_Closure_<n>.
+// A go statement whose callee would need the spawning frame (a method
+// value's receiver, a function-typed variable) is rejected at compile
+// time; it needs the closure objects of the "escaping closures" item.
+//
+// The declarations (types and subprogram specs) are emitted before the
+// unit's subprogram bodies, so every spawn site can name them, and the
+// bodies after them, so every callee is already declared.
+
+// goEntry is the resolved shape of one go statement's entry point.
+type goEntry struct {
+	n      int
+	args   bool     // `go f(a, …)`: argument capture through a heap record
+	callee string   // Ada name of f (argument-capture form)
+	names  []string // record components / worker locals, one per parameter
+	types  []string // their Ada types
+	call   ir.Stmt  // `go f()`: the call Gada_Go_Closure_<n> makes
+}
+
+// gosOf returns the go statements, in goIndex order, whose enclosing
+// top-level function is one of fns (go statements inside function
+// literals count for the literal's enclosing function).
+func (e *emitter) gosOf(fns ...*ir.Function) []*ir.GoStmt {
+	in := map[*ir.Function]bool{}
+	for _, fn := range fns {
+		if fn != nil {
+			in[fn] = true
+		}
 	}
+	var out []*ir.GoStmt
+	for _, g := range e.goOrder {
+		if in[e.goOwner[g]] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// emitGoSpawnSlot declares the Goroutine_Id slot the inline Spawn
+// assignments of a subprogram's go statements target. Spawn returns a
+// handle; for fire-and-forget goroutines it is consumed by Shutdown's
+// reaper. A plain object, so it may live in the spawning frame.
+func (e *emitter) emitGoSpawnSlot() {
 	e.println("Gada_Unused_G : Gada.Async.Scheduler.Goroutine_Id;")
 }
 
 // goCallArgCount returns the positional-argument count of a go-stmt's
 // call, across both the user-function (*ir.Call) and builtin
 // (*ir.BuiltinCall) shapes. Zero selects the no-arg closure lowering;
-// non-zero selects argument capture (emitGoClosureWithArgs).
+// non-zero selects argument capture.
 func goCallArgCount(g *ir.GoStmt) int {
 	switch c := g.Call.(type) {
 	case *ir.Call:
@@ -3755,160 +3849,246 @@ func goCallArgCount(g *ir.GoStmt) int {
 	return 0
 }
 
-// emitGoClosure writes the declarative-region scaffolding for one
-// go-statement. n is the 1-based source-order index within the
-// enclosing function.
-//
-//   - `go f()`     → one nested parameterless `procedure Go_Closure_<n>`
-//     that the inline `Spawn (Go_Closure_<n>'Unrestricted_Access)`
-//     hands to the scheduler.
-//   - `go f(x, y)` → the argument-capture machinery (record + helpers
-//   - worker) emitted by emitGoClosureWithArgs.
-func (e *emitter) emitGoClosure(n int, g *ir.GoStmt) {
-	if goCallArgCount(g) > 0 {
-		e.emitGoClosureWithArgs(n, g)
-		return
+// goCalleeText renders a go statement's callee for diagnostics.
+func goCalleeText(x ir.Expr) string {
+	switch x := x.(type) {
+	case *ir.Ident:
+		return x.Name
+	case *ir.Selector:
+		return goCalleeText(x.X) + "." + x.Sel
 	}
-	e.println(fmt.Sprintf("procedure Gada_Go_Closure_%d is", n))
-	e.println("begin")
-	e.indent++
-	switch c := g.Call.(type) {
-	case *ir.Call:
-		e.emitCallStmt(c)
-	case *ir.BuiltinCall:
-		e.emitBuiltinStmt(c)
-	default:
-		e.fail(fmt.Errorf("emit: go holds unexpected stmt %T", g.Call))
-	}
-	e.indent--
-	e.println(fmt.Sprintf("end Gada_Go_Closure_%d;", n))
+	return "a " + x.NodeKind() + " expression"
 }
 
-// emitGoClosureWithArgs lowers `go f(a, b, …)` with Go's snapshot
-// semantics: arguments are evaluated at the spawn site, not when the
-// goroutine starts. An Ada nested-procedure closure that read the
-// enclosing scope at goroutine-execution time would observe mutations
-// made between the `go` statement and the goroutine's first
-// instruction — wrong. Instead we emit, per call-site (keyed by
-// goIndex, deliberately not deduplicated by signature — the simpler
-// shape; dedup is a later perf pass if binary size warrants it):
-//
-//   - `type Go_Closure_<n>` — a record with one component per callee
-//     parameter, named and typed from f's declaration so the unpack
-//     reads naturally;
-//   - an access type plus the two Unchecked_Conversions bridging it to
-//     the scheduler's opaque System.Address payload, and an Unchecked_
-//     Deallocation to reclaim the block;
-//   - `Allocate_Closure_<n>` — snapshots the arguments into a fresh
-//     heap record at the spawn site (called inline in the Spawn);
-//   - `Go_Worker_<n>` — reads the closure back via Closure (Current),
-//     copies each field into a like-named local, frees the heap block
-//     (it is dead once unpacked — no per-spawn leak), then calls f.
-func (e *emitter) emitGoClosureWithArgs(n int, g *ir.GoStmt) {
+// topLevelFunc returns the plain (receiver-less) top-level function
+// named name, if any.
+func (e *emitter) topLevelFunc(name string) (*ir.Function, bool) {
+	fn, ok := e.funcByName[name]
+	if !ok || fn.Receiver != nil {
+		return nil, false
+	}
+	return fn, true
+}
+
+// goEntryOf resolves g's entry point, or fails with a diagnostic when
+// the callee cannot be reached from the outermost declarative region.
+func (e *emitter) goEntryOf(g *ir.GoStmt) (goEntry, bool) {
+	ent := goEntry{n: e.goIndex[g]}
+	if goCallArgCount(g) == 0 {
+		switch c := g.Call.(type) {
+		case *ir.BuiltinCall:
+			ent.call = c
+			return ent, true
+		case *ir.Call:
+			switch f := c.Fun.(type) {
+			case *ir.Ident:
+				// A package-level function (possibly declared in another
+				// file of the package); a package-level variable of
+				// function type would be a function value. Locals are
+				// checked at the spawn site, where they are in scope.
+				if _, isVar := e.globalTypes[f.Name]; !isVar {
+					ent.call = c
+					return ent, true
+				}
+			case *ir.Selector:
+				if id, ok := f.X.(*ir.Ident); ok {
+					if _, std := e.stdlibImports[id.Name]; std {
+						ent.call = c
+						return ent, true
+					}
+				}
+			}
+			e.fail(e.goCalleeError(c.Fun))
+			return ent, false
+		default:
+			e.fail(fmt.Errorf("emit: go holds unexpected stmt %T", g.Call))
+			return ent, false
+		}
+	}
 	call, ok := g.Call.(*ir.Call)
 	if !ok {
 		e.fail(fmt.Errorf("emit: go-statement argument capture supports only direct user-function calls; got %T (a builtin with arguments cannot be a goroutine entry point)", g.Call))
-		return
+		return ent, false
 	}
 	ident, ok := call.Fun.(*ir.Ident)
 	if !ok {
-		e.fail(fmt.Errorf("emit: go-statement callee must be a plain function name for argument capture, got %T", call.Fun))
-		return
+		e.fail(e.goCalleeError(call.Fun))
+		return ent, false
 	}
-	fn, ok := e.funcByName[ident.Name]
+	fn, ok := e.topLevelFunc(ident.Name)
 	if !ok {
 		e.fail(fmt.Errorf("emit: go %s(...) — no top-level function %q in this file to capture arguments for", ident.Name, ident.Name))
-		return
+		return ent, false
 	}
 	if len(call.Args) != len(fn.Params) {
 		e.fail(fmt.Errorf("emit: go %s(...) passes %d argument(s) but %s declares %d parameter(s)", ident.Name, len(call.Args), ident.Name, len(fn.Params)))
-		return
+		return ent, false
 	}
-
-	names := make([]string, len(fn.Params))
-	types := make([]string, len(fn.Params))
+	ent.args = true
+	ent.callee = adaIdent(ident.Name)
+	ent.names = make([]string, len(fn.Params))
+	ent.types = make([]string, len(fn.Params))
 	for i, p := range fn.Params {
 		t, err := e.typeName(p.Type)
 		if err != nil {
 			e.fail(err)
-			return
+			return ent, false
 		}
 		if p.Name == "" {
 			// Unnamed Go parameter (`func f(int)`): synthesize a stable
 			// component name so the record/aggregate/call stay valid Ada
 			// rather than emitting an empty identifier. Positional at the
 			// spawn site, so the synthetic name is never user-visible.
-			names[i] = fmt.Sprintf("Gada_Anon_%d", i+1)
+			ent.names[i] = fmt.Sprintf("Gada_Anon_%d", i+1)
 		} else {
-			names[i] = adaIdent(p.Name)
+			ent.names[i] = adaIdent(p.Name)
 		}
-		types[i] = t
+		ent.types[i] = t
 	}
+	return ent, true
+}
 
-	rec := fmt.Sprintf("Gada_Go_Closure_%d", n)
-	acc := rec + "_Access"
-	// Per-call-site unique pointer-variable name. NOT `Go_C`: a Go
-	// parameter literally named `go_c` capitalises to `Go_C` and would
-	// collide with the pointer in the same scope (Gemini PR #23). The
-	// `_Obj` suffix on the already-unique closure type name keeps it
-	// collision-free against any parameter-derived local.
-	objVar := rec + "_Obj"
+func (e *emitter) goCalleeError(fun ir.Expr) error {
+	return fmt.Errorf("emit: `go %s(…)`: a goroutine's callee must be a top-level function or a standard-library function; a method value or function value as a goroutine entry point needs the spawning frame after it may have returned, which needs closure objects (roadmap/09-language-completeness.md, \"Escaping closures as GC-allocated closure objects\")", goCalleeText(fun))
+}
 
-	// --- per-spawn closure record + access + conversions ---
-	e.println(fmt.Sprintf("type %s is record", rec))
-	e.indent++
-	for i := range names {
-		e.println(fmt.Sprintf("%s : %s;", names[i], types[i]))
+// emitGoEntryDecls writes, at the current (outermost) declarative
+// region, the types and subprogram specs of gos' entry points, and
+// returns the resolved entries for emitGoEntryBodies (none once a go
+// statement is rejected).
+func (e *emitter) emitGoEntryDecls(gos []*ir.GoStmt) []goEntry {
+	var ents []goEntry
+	for _, g := range gos {
+		ent, ok := e.goEntryOf(g)
+		if !ok {
+			return nil
+		}
+		ents = append(ents, ent)
 	}
-	e.indent--
-	e.println("end record;")
-	e.println(fmt.Sprintf("type %s is access %s;", acc, rec))
-	e.println(fmt.Sprintf(
-		"function %s_From_Address is new Ada.Unchecked_Conversion (System.Address, %s);",
-		rec, acc))
-	e.println(fmt.Sprintf(
-		"function Gada_Closure_Addr_%d is new Ada.Unchecked_Conversion (%s, System.Address);",
-		n, acc))
-	e.println(fmt.Sprintf(
-		"procedure %s_Free is new Ada.Unchecked_Deallocation (%s, %s);",
-		rec, rec, acc))
-
-	// --- Allocate_Closure_<n>: snapshot the args at the spawn site ---
-	params := make([]string, len(names))
-	assocs := make([]string, len(names))
-	for i := range names {
-		params[i] = names[i] + " : " + types[i]
-		assocs[i] = names[i] + " => " + names[i]
+	for _, ent := range ents {
+		if !ent.args {
+			e.println(fmt.Sprintf("procedure Gada_Go_Closure_%d;", ent.n))
+			continue
+		}
+		n := ent.n
+		rec := fmt.Sprintf("Gada_Go_Closure_%d", n)
+		acc := rec + "_Access"
+		e.println(fmt.Sprintf("type %s is record", rec))
+		e.indent++
+		for i := range ent.names {
+			e.println(fmt.Sprintf("%s : %s;", ent.names[i], ent.types[i]))
+		}
+		e.indent--
+		e.println("end record;")
+		e.println(fmt.Sprintf("type %s is access %s;", acc, rec))
+		e.println(fmt.Sprintf(
+			"function %s_From_Address is new Ada.Unchecked_Conversion (System.Address, %s);",
+			rec, acc))
+		e.println(fmt.Sprintf(
+			"function Gada_Closure_Addr_%d is new Ada.Unchecked_Conversion (%s, System.Address);",
+			n, acc))
+		e.println(fmt.Sprintf(
+			"procedure %s_Free is new Ada.Unchecked_Deallocation (%s, %s);",
+			rec, rec, acc))
+		e.println(fmt.Sprintf(
+			"function Gada_Allocate_Closure_%d (%s) return System.Address;",
+			n, strings.Join(goParams(ent), "; ")))
+		e.println(fmt.Sprintf("procedure Gada_Go_Worker_%d;", n))
 	}
-	e.println(fmt.Sprintf(
-		"function Gada_Allocate_Closure_%d (%s) return System.Address is",
-		n, strings.Join(params, "; ")))
-	e.println("begin")
-	e.indent++
-	// Allocate + address-convert in one expression — no named local, so
-	// nothing here can collide with a parameter named `go_c` etc.
-	e.println(fmt.Sprintf(
-		"return Gada_Closure_Addr_%d (new %s'(%s));",
-		n, rec, strings.Join(assocs, ", ")))
-	e.indent--
-	e.println(fmt.Sprintf("end Gada_Allocate_Closure_%d;", n))
-
-	// --- Go_Worker_<n>: unpack into locals, free the block, call f ---
-	e.println(fmt.Sprintf("procedure Gada_Go_Worker_%d is", n))
-	e.indent++
-	e.println(fmt.Sprintf(
-		"%s : %s := %s_From_Address (Gada.Async.Scheduler.Closure (Gada.Async.Scheduler.Current));",
-		objVar, acc, rec))
-	for i := range names {
-		e.println(fmt.Sprintf("%s : constant %s := %s.%s;", names[i], types[i], objVar, names[i]))
+	if len(ents) > 0 {
+		e.println("")
 	}
-	e.indent--
-	e.println("begin")
-	e.indent++
-	e.println(fmt.Sprintf("%s_Free (%s);", rec, objVar))
-	e.println(fmt.Sprintf("%s (%s);", adaIdent(ident.Name), strings.Join(names, ", ")))
-	e.indent--
-	e.println(fmt.Sprintf("end Gada_Go_Worker_%d;", n))
+	return ents
+}
+
+func goParams(ent goEntry) []string {
+	params := make([]string, len(ent.names))
+	for i := range ent.names {
+		params[i] = ent.names[i] + " : " + ent.types[i]
+	}
+	return params
+}
+
+// emitGoEntryBodies writes the bodies completing emitGoEntryDecls'
+// specs. `go f(a, b, …)` keeps Go's snapshot semantics: the arguments
+// are evaluated at the spawn site into Gada_Allocate_Closure_<n>, which
+// copies them into a fresh heap record; Gada_Go_Worker_<n> reads the
+// record back via Closure (Current), copies each field into a
+// like-named local, frees the block (dead once unpacked — no per-spawn
+// leak), then calls f. One record per call site, deliberately not
+// deduplicated by signature.
+func (e *emitter) emitGoEntryBodies(ents []goEntry) {
+	// The bodies read nothing of any function's frame; emit them with
+	// package-level visibility only.
+	saved := e.saveFrame()
+	defer e.restoreFrame(saved)
+	e.pendingRecvs, e.pendingAsserts, e.pendingHead = nil, nil, nil
+	e.deferredDecls = map[string]bool{}
+	e.unboundedStrings = copyBools(e.globalUnbounded)
+	e.localTypes = copyTypes(e.globalTypes)
+	e.curFn, e.curPanicFrame, e.curRecoverToken = nil, false, false
+	e.loopStack, e.inMainExitLoop, e.headNames = nil, false, nil
+	e.bodyExit, e.resultAlias = "", nil
+	if len(ents) > 0 {
+		e.println("")
+	}
+	for _, ent := range ents {
+		n := ent.n
+		if !ent.args {
+			e.println(fmt.Sprintf("procedure Gada_Go_Closure_%d is", n))
+			e.println("begin")
+			e.indent++
+			switch c := ent.call.(type) {
+			case *ir.Call:
+				e.emitCallStmt(c)
+			case *ir.BuiltinCall:
+				e.emitBuiltinStmt(c)
+			}
+			e.indent--
+			e.println(fmt.Sprintf("end Gada_Go_Closure_%d;", n))
+			continue
+		}
+		rec := fmt.Sprintf("Gada_Go_Closure_%d", n)
+		acc := rec + "_Access"
+		// Per-call-site unique pointer-variable name. NOT `Go_C`: a Go
+		// parameter literally named `go_c` capitalises to `Go_C` and would
+		// collide with the pointer in the same scope (Gemini PR #23). The
+		// `_Obj` suffix on the already-unique closure type name keeps it
+		// collision-free against any parameter-derived local.
+		objVar := rec + "_Obj"
+		assocs := make([]string, len(ent.names))
+		for i := range ent.names {
+			assocs[i] = ent.names[i] + " => " + ent.names[i]
+		}
+		e.println(fmt.Sprintf(
+			"function Gada_Allocate_Closure_%d (%s) return System.Address is",
+			n, strings.Join(goParams(ent), "; ")))
+		e.println("begin")
+		e.indent++
+		// Allocate + address-convert in one expression — no named local, so
+		// nothing here can collide with a parameter named `go_c` etc.
+		e.println(fmt.Sprintf(
+			"return Gada_Closure_Addr_%d (new %s'(%s));",
+			n, rec, strings.Join(assocs, ", ")))
+		e.indent--
+		e.println(fmt.Sprintf("end Gada_Allocate_Closure_%d;", n))
+
+		e.println(fmt.Sprintf("procedure Gada_Go_Worker_%d is", n))
+		e.indent++
+		e.println(fmt.Sprintf(
+			"%s : %s := %s_From_Address (Gada.Async.Scheduler.Closure (Gada.Async.Scheduler.Current));",
+			objVar, acc, rec))
+		for i := range ent.names {
+			e.println(fmt.Sprintf("%s : constant %s := %s.%s;", ent.names[i], ent.types[i], objVar, ent.names[i]))
+		}
+		e.indent--
+		e.println("begin")
+		e.indent++
+		e.println(fmt.Sprintf("%s_Free (%s);", rec, objVar))
+		e.println(fmt.Sprintf("%s (%s);", ent.callee, strings.Join(ent.names, ", ")))
+		e.indent--
+		e.println(fmt.Sprintf("end Gada_Go_Worker_%d;", n))
+	}
 }
 
 // zeroLiteralOf returns the Ada literal for the zero value of t. Used
@@ -4854,8 +5034,10 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 		// runs: it evaluates the arguments and arms the site.
 		e.emitDeferArm(s)
 	case *ir.GoStmt:
-		// The closure scaffolding was hoisted to the declarative region
-		// by emitSubprogram; the inline Spawn assignment must remain at
+		// The entry-point scaffolding was hoisted to the unit's
+		// outermost declarative region (emitGoEntryDecls: never the
+		// spawning frame, which may end before the goroutine runs); the
+		// inline Spawn assignment must remain at
 		// the original position because Go's `go f(...)` creates the
 		// goroutine *here*, not at scope entry — and, for the with-args
 		// form, the arguments are snapshotted *here* too (Allocate_
@@ -4863,6 +5045,18 @@ func (e *emitter) emitStmt(s ir.Stmt) {
 		// the file-wide goIndex (populated by the walkStmt pre-pass) so
 		// AST-node identity drives the number, not visit order.
 		n := e.goIndex[s]
+		if call, ok := s.Call.(*ir.Call); ok {
+			// The hoisted entry point calls the package-level function
+			// of this name; a variable of the same name (a function
+			// value, which the spawning frame may hold) is not what it
+			// would reach.
+			if id, ok := call.Fun.(*ir.Ident); ok {
+				if _, isVar := e.localTypes[id.Name]; isVar {
+					e.fail(e.goCalleeError(call.Fun))
+					return
+				}
+			}
+		}
 		if call, ok := s.Call.(*ir.Call); ok && len(call.Args) > 0 {
 			args := make([]string, 0, len(call.Args))
 			for _, a := range call.Args {

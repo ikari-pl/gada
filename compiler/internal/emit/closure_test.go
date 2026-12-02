@@ -221,9 +221,16 @@ func main() {
 	// A literal reaching an expression no statement declared it for
 	// (only hand-built IR can) is an internal error, not bad Ada.
 	lit := &ir.FuncLit{Name: ir.FuncLitName(1)}
+	e := newEmitter("main", &ir.File{})
+	if e.emitLitRef(lit); e.err == nil || !strings.Contains(e.err.Error(), "internal error") {
+		t.Errorf("undeclared literal: got %v", e.err)
+	}
+	// A literal as a goroutine's callee (only hand-built IR: the
+	// translator rejects it as escaping) is refused, not lowered to an
+	// entry point that would need the spawning frame.
 	_, err := emitMainErr(&ir.GoStmt{Call: &ir.Call{Fun: lit}})
-	if err == nil || !strings.Contains(err.Error(), "internal error") {
-		t.Errorf("undeclared literal: got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "goroutine's callee must be a top-level function") {
+		t.Errorf("go literal: got %v", err)
 	}
 }
 

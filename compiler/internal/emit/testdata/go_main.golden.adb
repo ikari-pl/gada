@@ -4,10 +4,13 @@ with Gada.Async.Scheduler;
 
 procedure Main is
 
+   procedure Gada_Go_Closure_1;
+
    procedure Worker is
    begin
       null;
    end Worker;
+
    procedure Gada_Go_Closure_1 is
    begin
       Worker;

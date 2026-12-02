@@ -2452,18 +2452,24 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.indent--
 		e.println("begin")
 		e.indent++
-		if headFlag {
-			e.println(mainHeadFlag + " := False;")
-		}
 	}
 
+	var late []*ir.Assign
 	if mainDefersInsideWrapper {
-		e.println("declare")
-		e.indent++
-		e.emitDeferClosuresAndBlocks(mainDefers)
-		e.indent--
-		e.println("begin")
-		e.indent++
+		late, mainBody = e.lateDeferDecls(mainDefers, mainBody)
+	}
+	// The head is over once the late defines, which follow the head's
+	// body initialisers, are elaborated too.
+	if len(late) > 0 {
+		e.drainPending()
+	} else if headFlag {
+		e.println(mainHeadFlag + " := False;")
+	}
+	if mainDefersInsideWrapper {
+		e.openDeferBlock(late, mainDefers)
+	}
+	if len(late) > 0 && headFlag {
+		e.println(mainHeadFlag + " := False;")
 	}
 
 	// Run main's head defines initialised by body statements, as
@@ -3282,6 +3288,10 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.bodyExit = ""
 	}
 	bodyExit := e.bodyExit
+	late, body := e.lateDeferDecls(defers, body)
+	if len(late) > 0 {
+		defersInsideWrapper = true
+	}
 
 	// --- declarative region ---
 	e.indent++
@@ -3321,18 +3331,21 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.println(bodyExit + " : loop")
 		e.indent++
 	}
+	emittedAny := false
+	if len(late) > 0 {
+		// Nothing is deferred yet, so this needs no Defer_Block scope.
+		e.emitResultZeroInits(fn)
+		e.drainPending()
+	}
 	if defersInsideWrapper {
-		e.println("declare")
-		e.indent++
-		e.emitDeferClosuresAndBlocks(defers)
-		e.indent--
-		e.println("begin")
-		e.indent++
+		e.openDeferBlock(late, defers)
 	}
 
 	// Run the head defines initialised by body statements, in source
 	// order, so every later body statement sees Go's at-the-:= values.
-	emittedAny := e.emitResultZeroInits(fn)
+	if len(late) == 0 {
+		emittedAny = e.emitResultZeroInits(fn)
+	}
 	if e.drainPending() {
 		emittedAny = true
 	}
@@ -3439,6 +3452,50 @@ func (e *emitter) resultValue(fn *ir.Function) string {
 		return resultSlot
 	}
 	return zeroLiteralOf(fn.Results[0].Type)
+}
+
+// lateDeferDecls returns the run of defines at the start of body when a
+// deferred call reads one of them, and the rest of body. Such a define
+// could not join the head run (it must wait for a body statement, and Ada
+// cannot declare its variable bare), so the Defer_Blocks go into a block
+// that declares it. With nothing to gain it returns no defines.
+func (e *emitter) lateDeferDecls(defers []*ir.DeferStmt, body []ir.Stmt) ([]*ir.Assign, []ir.Stmt) {
+	missing := false
+	decls, rest := e.splitDecls(body)
+	late := declNames(decls)
+	for _, d := range defers {
+		for _, n := range d.Locals {
+			if e.headNames[n] {
+				continue
+			}
+			if !late[n] {
+				return nil, body // checkDeferLocals reports it
+			}
+			missing = true
+		}
+	}
+	if !missing {
+		return nil, body
+	}
+	return decls, rest
+}
+
+// openDeferBlock opens the block that holds the Defer_Blocks, preceded by
+// the late defines (lateDeferDecls) the deferred calls read.
+func (e *emitter) openDeferBlock(late []*ir.Assign, defers []*ir.DeferStmt) {
+	e.println("declare")
+	e.indent++
+	for _, a := range late {
+		e.recordDefine(a)
+		e.emitVarDecl(a)
+	}
+	for n := range declNames(late) {
+		e.headNames[n] = true
+	}
+	e.emitDeferClosuresAndBlocks(defers)
+	e.indent--
+	e.println("begin")
+	e.indent++
 }
 
 // emitDeferClosuresAndBlocks writes the closure procedures + matching

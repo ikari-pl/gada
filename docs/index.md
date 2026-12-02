@@ -49,7 +49,7 @@ in CI. Everything under *Goals* is not built yet, and says so.
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
 listed below; Phases 9–10 now close them before any new feature work.
-Progress is measured by the Go-vs-GADA conformance corpus: **122 of 179
+Progress is measured by the Go-vs-GADA conformance corpus: **123 of 180
 cases** produce the same stdout and exit code as `go run` (Go 1.27). On
 2026-11-30, 50 of 112 did.
 

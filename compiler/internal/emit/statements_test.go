@@ -1035,12 +1035,20 @@ func main() { println(f(make(chan int, 1))) }
 		"L := List;")
 }
 
-// A deferred literal cannot capture a class-wide variable whose define
-// has to stay behind a body statement: it is rejected, not emitted as a
-// bare class-wide declaration.
-func TestEmitDeferCaptureOfLateInterfaceRejected(t *testing.T) {
+// A deferred literal may capture a class-wide variable whose define has to
+// stay behind a body statement: the Defer_Block goes into the block that
+// declares it, in a function and in main.
+func TestEmitDeferCaptureOfLateInterface(t *testing.T) {
 	t.Parallel()
-	pkg := mustTranslate(t, `package main
+	const body = `{
+	a, b := two()
+	q := mk()
+	defer func() { println(q.area()) }()
+	println(a, b)
+}
+`
+	for name, src := range map[string]string{"f": "func f() " + body + "func main() { f() }\n", "main": "func main() " + body} {
+		pkg := mustTranslate(t, `package main
 
 type shape interface{ area() int }
 type square struct{ side int }
@@ -1049,11 +1057,35 @@ func (s square) area() int { return s.side }
 func mk() shape            { return square{3} }
 func two() (int, int)      { return 1, 2 }
 
+`+src)
+		files, err := PackageFiles(pkg)
+		if err != nil {
+			t.Fatalf("%s: emit: %v", name, err)
+		}
+		file := "main_types.adb"
+		if name == "main" {
+			file = "main.adb"
+		}
+		wantInOrder(t, files[file], "Two (A, B);", "declare", "Q : Shape'Class := Mk;", "Gada_Defer_1 :", "begin")
+	}
+}
+
+// A capture the late run does not declare is still rejected.
+func TestEmitDeferCaptureAfterStatementRejected(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+
+type shape interface{ area() int }
+type square struct{ side int }
+
+func (s square) area() int { return s.side }
+func mk() shape            { return square{3} }
+
 func f() {
-	a, b := two()
+	println(1)
+	println(2)
 	q := mk()
 	defer func() { println(q.area()) }()
-	println(a, b)
 }
 
 func main() { f() }

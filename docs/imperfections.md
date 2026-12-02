@@ -271,6 +271,10 @@ section at the bottom with the resolution commit / PR reference.
 
 ## Resolved
 
+### A `:=` after a channel receive could run before it
+*Where:* `compiler/internal/emit/emit.go` (head-of-scope defines). A run of `:=` becomes an Ada declarative part. A define whose value comes from a statement (channel receive, comma-ok form, multi-value call) is declared bare and initialised at the top of the body, but the defines after it kept their initialisers in the declarative part unless they named a multi-value call's result. `x := <-c; bad := x` read an uninitialised variable, silently, and `a, b := f(); c := g()` ran `g` before `f`. The queued statements also ran grouped by kind (calls, then receives, then assertions), not in source order.
+*Resolved:* 2026-12-02. One queue in source order. After a queued define, a later one is queued too unless its initialiser is made only of literals and zero values. A define that Ada cannot assign later (a Go interface or a limited port type) opens a new block instead. Regression tests: `TestEmitDefinesAfterBodyInitKeepSourceOrder`, `TestEmitInterfaceDefineAfterRecvOpensBlock`, `TestEmitLimitedDefineAfterRecvOpensBlock`, `TestInitOrderFree` and the conformance case `lang_define_after_recv`.
+
 ### Goroutine-stack registration with libgc is not wired
 *Where:* `runtime/src/gada-core-memory.ads`, `gada-async-scheduler.adb`, `gada-async-context.adb`, `compiler/internal/emit/emit.go`. Workers were not registered with libgc, and goroutine stacks and `go f(x)` argument records were not scanned. A slice or map reachable only from a goroutine could be collected while live, and `runtime.GC()` in a goroutine could abort the program ("Collecting from unknown thread").
 *Resolved:* 2026-12-02, as described in ADR-0013, "Collector roots". Regression tests: the collector-root tests in `Memory_Suite`, `Context_Suite` and `Scheduler_Suite`, and the conformance cases `lang_goroutine_gc_roots` and `lang_goroutine_gc_pressure`, both of which failed on macOS before the change.

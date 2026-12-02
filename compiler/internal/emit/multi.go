@@ -464,8 +464,26 @@ func (e *emitter) emitBlankDecl(a *ir.Assign) {
 	}
 	e.discardSeq++
 	name := fmt.Sprintf("Gada_Discard_%d", e.discardSeq)
-	e.println(name + " : constant " + typ + " := " + e.emitExpr(a.RHS[0]) + ";")
-	e.println("pragma Unreferenced (" + name + ");")
+	decl := func() {
+		e.println(name + " : constant " + typ + " := " + e.emitExpr(a.RHS[0]) + ";")
+		e.println("pragma Unreferenced (" + name + ");")
+	}
+	if len(e.pending) == 0 {
+		decl()
+		return
+	}
+	// Evaluate it after the body statements queued before it.
+	e.pending = append(e.pending, func() {
+		e.println("declare")
+		e.indent++
+		decl()
+		e.indent--
+		e.println("begin")
+		e.indent++
+		e.println("null;")
+		e.indent--
+		e.println("end;")
+	})
 }
 
 // temp is a block-local Ada object standing in for one value.

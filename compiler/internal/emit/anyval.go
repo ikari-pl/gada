@@ -417,7 +417,8 @@ func (e *emitter) emitAnyAssertDecl(v, ok string, ta *ir.TypeAssert) {
 	if v == "_" {
 		// `_, ok := x.(T)`: only the test.
 		e.println(adaIdent(ok) + " : Boolean;")
-		e.pendingAsserts = append(e.pendingAsserts, pendingTypeAssert{OKName: ok, X: ta.X, any: &tg})
+		pa := pendingTypeAssert{OKName: ok, X: ta.X, any: &tg}
+		e.pending = append(e.pending, func() { e.emitAnyAssertBlock(pa) })
 		return
 	}
 	decl := adaIdent(v) + " : "
@@ -435,9 +436,8 @@ func (e *emitter) emitAnyAssertDecl(v, ok string, ta *ir.TypeAssert) {
 	}
 	e.println(decl + ";")
 	e.println(adaIdent(ok) + " : Boolean;")
-	e.pendingAsserts = append(e.pendingAsserts, pendingTypeAssert{
-		LHSName: v, OKName: ok, X: ta.X, any: &tg,
-	})
+	pa := pendingTypeAssert{LHSName: v, OKName: ok, X: ta.X, any: &tg}
+	e.pending = append(e.pending, func() { e.emitAnyAssertBlock(pa) })
 }
 
 // emitAnyAssertBlock is the guarded read of a comma-ok assertion on an

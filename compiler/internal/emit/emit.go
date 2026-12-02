@@ -203,8 +203,7 @@ type emitter struct {
 	needsStdBytes        bool                         // a []byte value (os.ReadFile result, string([]byte)) is used → `with Gada.Std.Bytes;`
 	needsStdStrings      bool                         // len(os.Args) lowers through Gada.Std.Strings.String_Vectors
 	needsTimeDurationOps bool                         // Duration arithmetic/unit constant used → `use type Gada.Std.Time.Duration;`
-	pendingHead          []pendingHeadInit            // per-subprogram queue of head-of-body defines whose *initialisation* must run at the top of the body in source order (2-LHS stdlib out-calls, and any := whose RHS references an out-call result — Go evaluates RHS at the := point, but Ada declarative initialisers run before the body, so these are declared bare and initialised in the body). Drained by emitPendingHead at body top. Reset per subprogram.
-	deferredDecls        map[string]bool              // names whose decl initialiser was deferred to the body (out-call targets and anything referencing them).
+	pending              []func()                     // head-of-scope defines whose initialiser is a body statement (channel receives, comma-ok asserts, out-calls, and every later define whose value can depend on when it is evaluated), in source order; drained by drainPending at the top of the body. Saved and reset per scope.
 	unboundedStrings     map[string]bool              // local string vars, declared as Unbounded_String (Ada String objects are bound-constrained; Go strings are variable-length).
 	discardSeq           int                          // numbering for the Discard_N locals that stand in for `_` in stdlib out-call positions (unique per file)
 	curFn                *ir.Function                 // the subprogram being emitted (results drive `return` lowering, multi.go)
@@ -213,8 +212,6 @@ type emitter struct {
 	inMainExitLoop       bool                         // emitting main\'s body inside the Go_Main_Body loop: a bare `return` lowers to `exit Go_Main_Body;` so Exit_Main still runs (ADR-0011)
 	jsonStructOrder      []string                     // Phase 7 item 2b: struct types needing generated Json_Marshal_T/Json_Unmarshal_T, in discovery order
 	jsonStructSeen       map[string]bool              // dedup set for jsonStructOrder
-	pendingRecvs         []pendingChanRecv            // per-subprogram queue of `v := <-c` defines whose body-side `Channels_Of_T.Receive (C, V, Discard_OK)` block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order so the receive happens before any subsequent body statement (matching Go's "RHS evaluates at the := point" semantics). Reset at every emitSubprogram call.
-	pendingAsserts       []pendingTypeAssert          // per-subprogram queue of `v, ok := x.(T)` (comma-ok, item 6b) defines whose body-side membership-test + guarded-conversion block has not yet been emitted. Filled by emitVarDecl, drained at the top of the body by emitSubprogram in source order (same "RHS evaluates at the := point" rule). Reset at every emitSubprogram call.
 	litFuncs             map[*ir.FuncLit]*ir.Function // the nested subprogram of each function literal (closure.go)
 	litDeclared          map[*ir.FuncLit]bool         // literals whose subprogram is declared (closure.go)
 	outerLocals          map[string]ir.Type           // the enclosing function's variable types, for the literal being emitted (closure.go)
@@ -240,26 +237,6 @@ type emitter struct {
 // region (visible to the rest of the body) and Receive emits as a
 // single statement at body level — no inner scope, because the OK
 // flag IS the user's `ok` variable.
-// pendingOutCall pairs a 2-LHS stdlib out-call define
-// (`data, err := os.ReadFile(p)`) with its declared LHS names; the
-// body-side `Gada.Std.OS.Read_File (P, Data, Err);` statement is
-// emitted when the queue drains at the top of the subprogram body.
-type pendingOutCall struct {
-	call *ir.Call
-	lhs  []string
-	post []string // `X := Temp;` copies run after the call (aliasing targets)
-}
-
-// pendingHeadInit is one head-of-body define whose initialisation is
-// deferred to the body (outCall != nil) or a plain `v := rhs` whose
-// RHS references a deferred name (outCall == nil).
-type pendingHeadInit struct {
-	outCall *pendingOutCall
-	lhs     string
-	name    string // Go spelling of lhs, for unboundedStrings lookups
-	rhs     ir.Expr
-}
-
 type pendingChanRecv struct {
 	LHSName string
 	OKName  string
@@ -302,7 +279,6 @@ func newEmitter(pkg string, f *ir.File) *emitter {
 		dispatchMethodNames: map[string]bool{},
 		emptyInterfaceNames: map[string]bool{},
 		stdlibImports:       map[string]string{},
-		deferredDecls:       map[string]bool{},
 		unboundedStrings:    map[string]bool{},
 		globalTypes:         map[string]ir.Type{},
 		globalUnbounded:     map[string]bool{},
@@ -1972,12 +1948,12 @@ func (e *emitter) gatherMain() mainLayout {
 	}
 	var l mainLayout
 	if main != nil {
-		main = hoistDeferCaptures(main, e.readsPackageInit)
+		main = e.hoistDeferCaptures(main, e.readsPackageInit)
 	}
 	l.main = main
 	l.others = others
 	if main != nil {
-		l.decls, l.body = splitDecls(main.Body, e.readsPackageInit)
+		l.decls, l.body = e.splitDecls(main.Body, e.readsPackageInit)
 		l.defers = collectDefers(main.Body)
 		l.gos = collectGoStmts(main.Body)
 		l.usesPanic = bodyUsesPanicOrRecover(main.Body)
@@ -2388,10 +2364,7 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 	if main != nil {
 		// Reset per-main state so leftover queues from a previous
 		// subprogram never bleed in (mirrors emitSubprogram).
-		e.pendingRecvs = nil
-		e.pendingAsserts = nil
-		e.pendingHead = nil
-		e.deferredDecls = map[string]bool{}
+		e.pending = nil
 		e.unboundedStrings = map[string]bool{}
 		e.curFn = main
 		e.populateLocals(main)
@@ -2493,10 +2466,8 @@ func (e *emitter) emitMainProc(l mainLayout, nestedTypes bool) {
 		e.indent++
 	}
 
-	// Drain pending head-of-main `v := <-c` / `v, ok := x.(T)` defines in
-	// source order (all receives, then all assertions — same queues and
-	// order as emitSubprogram) before any main body statement, matching
-	// Go's "RHS evaluates at the := point" semantics.
+	// Run main's head defines initialised by body statements, as
+	// emitSubprogram does.
 	emittedAny := e.drainPending() || globalInitsRan
 	// A `return` in a main that must end via Exit_Main cannot lower to
 	// Ada `return;` — that would leave Main without reaching Exit_Main,
@@ -3066,15 +3037,15 @@ func (e *emitter) emitStdlibOutCallDecl(a *ir.Assign, c *ir.Call) {
 		e.println(decl + ";")
 		lhs = append(lhs, name)
 	}
-	e.pendingHead = append(e.pendingHead,
-		pendingHeadInit{outCall: &pendingOutCall{call: c, lhs: lhs, post: post}})
-	// Key by the *Go* name — refsDeferred matches on ir.Ident.Name,
-	// which is still the un-capitalised Go spelling.
-	for _, l := range a.LHS {
-		if id, ok := l.(*ir.Ident); ok && id.Name != "_" {
-			e.deferredDecls[id.Name] = true
+	e.pending = append(e.pending, func() {
+		if e.emitIOReadAllBody(c, lhs) {
+			return
 		}
-	}
+		e.emitOutCallStmt(c, lhs)
+		for _, p := range post {
+			e.println(p)
+		}
+	})
 }
 
 // emitIOReadAllBody special-cases Phase 7 `body, err := io.ReadAll(r.Body)`
@@ -3118,102 +3089,111 @@ func (e *emitter) emitIOReadAllBody(c *ir.Call, lhs []string) bool {
 	return true
 }
 
-// emitPendingHead drains the pendingHead queue in source order: each
-// 2-LHS out-call define becomes its `Pkg.Member (args…, L1, L2);`
-// statement, each deferred `v := rhs` becomes `V := Rhs;` at the top
-// of the body — preserving Go's "RHS evaluates at the := point" order
-// that Ada declarative initialisers cannot honour for out-call results.
-func (e *emitter) emitPendingHead() {
-	for _, ph := range e.pendingHead {
-		if ph.outCall != nil {
-			po := ph.outCall
-			if e.emitIOReadAllBody(po.call, po.lhs) {
-				continue
+// initOrderFree reports whether x yields the same value whenever it is
+// evaluated and evaluating it has no effect anything can observe. A head
+// define with any other initialiser must not be evaluated in the
+// declarative part once an earlier define of the run is initialised by a
+// body statement: it would run before that statement.
+func initOrderFree(x ir.Expr) bool {
+	all := func(xs ...ir.Expr) bool {
+		for _, s := range xs {
+			if s != nil && !initOrderFree(s) {
+				return false
 			}
-			e.emitOutCallStmt(po.call, po.lhs)
-			for _, p := range po.post {
-				e.println(p)
-			}
-		} else {
-			rhs := e.emitExpr(ph.rhs)
-			if e.unboundedStrings[ph.name] {
-				rhs = "Ada.Strings.Unbounded.To_Unbounded_String (" + rhs + ")"
-			}
-			e.println(ph.lhs + " := " + rhs + ";")
 		}
+		return true
 	}
-	e.pendingHead = nil
-}
-
-// refsDeferred reports whether x mentions any name whose decl
-// initialiser was deferred to the body (out-call targets and their
-// transitive dependents), so the caller can defer this init too.
-func (e *emitter) refsDeferred(x ir.Expr) bool {
 	switch x := x.(type) {
-	case nil:
-		return false
-	case *ir.Ident:
-		return e.deferredDecls[x.Name]
-	case *ir.Lit:
-		return false
+	case *ir.Lit, *ir.ZeroVal, *ir.FuncLit:
+		return true
 	case *ir.BinOp:
-		return e.refsDeferred(x.X) || e.refsDeferred(x.Y)
+		return all(x.X, x.Y)
 	case *ir.UnaryOp:
-		return e.refsDeferred(x.X)
+		return all(x.X)
 	case *ir.Convert:
-		return e.refsDeferred(x.X)
-	case *ir.Selector:
-		return e.refsDeferred(x.X)
+		return all(x.X)
 	case *ir.SliceLit:
-		for _, el := range x.Elems {
-			if e.refsDeferred(el) {
-				return true
-			}
-		}
-		return false
+		return all(x.Elems...)
 	case *ir.MapLit:
 		for _, en := range x.Entries {
-			if e.refsDeferred(en.Key) || e.refsDeferred(en.Value) {
-				return true
+			if !all(en.Key, en.Value) {
+				return false
 			}
 		}
-		return false
+		return true
 	case *ir.StructLit:
-		for _, fv := range x.Fields {
-			if e.refsDeferred(fv.Value) {
-				return true
+		for _, f := range x.Fields {
+			if !all(f.Value) {
+				return false
 			}
 		}
-		return false
+		return true
 	case *ir.MakeChan:
-		return e.refsDeferred(x.Capacity)
+		return all(x.Capacity)
 	case *ir.MakeSlice:
-		return e.refsDeferred(x.Len)
-	case *ir.TypeAssert:
-		return e.refsDeferred(x.X)
-	case *ir.IndexExpr:
-		return e.refsDeferred(x.X) || e.refsDeferred(x.Index)
-	case *ir.SliceExpr:
-		return e.refsDeferred(x.X) || e.refsDeferred(x.Low) || e.refsDeferred(x.High)
-	case *ir.BuiltinCall:
-		for _, a := range x.Args {
-			if e.refsDeferred(a) {
+		return all(x.Len)
+	}
+	return false
+}
+
+// bodyInit reports whether the head define a is declared bare and
+// initialised by a statement at the top of the body: its value comes
+// from an Ada out parameter or a guarded conversion.
+func (e *emitter) bodyInit(a *ir.Assign) bool {
+	if _, ok := isMultiCallAssign(a); ok {
+		return true
+	}
+	for _, x := range a.RHS {
+		switch x := x.(type) {
+		case *ir.ChanRecv:
+			return true
+		case *ir.TypeAssert:
+			if x.CommaOK {
+				return true
+			}
+		case *ir.Call:
+			if e.isJSONUnmarshal(x) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// limitedStdlibTypes are the stdlib ports' limited types a define can
+// have: an Ada object of one cannot be assigned after its declaration.
+var limitedStdlibTypes = map[string]bool{
+	"Gada.Std.Crypto.Hmac.Hmac":  true,
+	"Gada.Std.Crypto.Cipher.GCM": true,
+}
+
+// needsValueAtDecl reports whether the define a must evaluate its
+// initialiser in the variable's declaration: the variable is class-wide
+// (a Go interface) or limited, so it cannot be declared bare and assigned
+// by a body statement.
+func (e *emitter) needsValueAtDecl(a *ir.Assign) bool {
+	if e.bodyInit(a) {
 		return false
-	case *ir.Call:
-		if e.refsDeferred(x.Fun) {
+	}
+	for i, x := range a.RHS {
+		if initOrderFree(x) {
+			continue
+		}
+		t := declaredType(&ir.Assign{Types: a.Types[min(i, len(a.Types)):]})
+		if t == nil {
+			t = e.rhsIRType(x)
+		}
+		if nt, ok := t.(*ir.NamedType); ok && e.interfaceNames[nt.Name] {
 			return true
 		}
-		for _, a := range x.Args {
-			if e.refsDeferred(a) {
+		// The crypto ports' results name the concrete Ada type here,
+		// where Go's declared type is an interface (hash.Hash).
+		if c, ok := x.(*ir.Call); ok && len(c.ResultTypes) == 1 {
+			ada, _ := e.stdlibValueType(nt2Name(c.ResultTypes[0]))
+			if limitedStdlibTypes[ada] {
 				return true
 			}
 		}
-		return false
-	case *ir.ChanRecv:
-		return e.refsDeferred(x.Chan)
 	}
 	return false
 }
@@ -3242,15 +3222,12 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 	// Reset per-subprogram state before populateLocals so leftover
 	// pending receives/assertions from a previous subprogram never
 	// bleed in.
-	e.pendingRecvs = nil
-	e.pendingAsserts = nil
-	e.pendingHead = nil
-	e.deferredDecls = map[string]bool{}
+	e.pending = nil
 	e.unboundedStrings = map[string]bool{}
 	stop := func(a *ir.Assign) bool {
 		return mentionsAny(a.RHS, namedResultSet(fn))
 	}
-	fn = hoistDeferCaptures(fn, stop)
+	fn = e.hoistDeferCaptures(fn, stop)
 	e.curFn = fn
 	e.populateLocals(fn)
 	header, name, ok := e.subpHeader(fn)
@@ -3261,7 +3238,7 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 
 	// A head define reading a named result must run after the result
 	// is zeroed at the top of the body, not in the declarative part.
-	decls, body := splitDecls(fn.Body, stop)
+	decls, body := e.splitDecls(fn.Body, stop)
 	e.headNames = declNames(decls)
 	defers := collectDefers(fn.Body)
 	gos := collectGoStmts(fn.Body)
@@ -3353,18 +3330,8 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.indent++
 	}
 
-	// Drain pending `v := <-c` receives in source order. Each lowers
-	// to a `declare Discard_OK : Boolean; begin
-	// Channels_Of_T.Receive (C, V, Discard_OK); end;` block. The
-	// receive happens before any subsequent body statement so Go's
-	// "RHS evaluates at the := point" semantics hold; the inner
-	// declare scope keeps Discard_OK from colliding across multiple
-	// receive sites and from leaking into the surrounding scope.
-	// Drain deferred head-of-body initialisers (stdlib out-calls and
-	// their dependents) first, in source order, then the receives,
-	// then the comma-ok type assertions (each lowers to `OK := X in
-	// T'Class; if OK then V := T (X); end if;`), so every later body
-	// statement sees Go's at-the-:= values.
+	// Run the head defines initialised by body statements, in source
+	// order, so every later body statement sees Go's at-the-:= values.
 	emittedAny := e.emitResultZeroInits(fn)
 	if e.drainPending() {
 		emittedAny = true
@@ -4031,8 +3998,7 @@ func (e *emitter) emitGoEntryBodies(ents []goEntry) {
 	// package-level visibility only.
 	saved := e.saveFrame()
 	defer e.restoreFrame(saved)
-	e.pendingRecvs, e.pendingAsserts, e.pendingHead = nil, nil, nil
-	e.deferredDecls = map[string]bool{}
+	e.pending = nil
 	e.unboundedStrings = copyBools(e.globalUnbounded)
 	e.localTypes = copyTypes(e.globalTypes)
 	e.curFn, e.curPanicFrame, e.curRecoverToken = nil, false, false
@@ -4304,8 +4270,9 @@ func (e *emitter) emitForwardSpecs(fns []*ir.Function) {
 // front of body and returns them separately. Any `:=` later in the
 // body falls through to emitAssign and is rejected as a Phase 1
 // limitation.
-func splitDecls(body []ir.Stmt, stop ...func(*ir.Assign) bool) ([]*ir.Assign, []ir.Stmt) {
+func (e *emitter) splitDecls(body []ir.Stmt, stop ...func(*ir.Assign) bool) ([]*ir.Assign, []ir.Stmt) {
 	var decls []*ir.Assign
+	bodyInits := false
 	i := 0
 outer:
 	for i < len(body) {
@@ -4332,6 +4299,13 @@ outer:
 		if definesCallLit(a) {
 			break
 		}
+		// Once a define is initialised by a body statement, the later
+		// ones are too (initOrderFree). An object that cannot be starts
+		// a new block after that statement.
+		if bodyInits && e.needsValueAtDecl(a) {
+			break
+		}
+		bodyInits = bodyInits || e.bodyInit(a)
 		decls = append(decls, a)
 		i++
 	}
@@ -4423,11 +4397,9 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 			decl += " := " + init
 		}
 		e.println(decl + ";")
-		e.pendingHead = append(e.pendingHead,
-			pendingHeadInit{outCall: &pendingOutCall{
-				call: c, lhs: []string{adaIdent(id.Name)},
-			}})
-		e.deferredDecls[id.Name] = true
+		e.pending = append(e.pending, func() {
+			e.emitOutCallStmt(c, []string{adaIdent(id.Name)})
+		})
 		return
 	}
 	typ, err := e.inferDeclType(a.RHS[0])
@@ -4489,21 +4461,24 @@ func (e *emitter) emitVarDecl(a *ir.Assign) {
 		}
 		return
 	}
-	// If the RHS reads an out-call result (or anything derived from
-	// one), the value is not available until the body runs — declare
-	// bare and queue the initialiser for the top of the body.
-	if e.refsDeferred(a.RHS[0]) {
+	// An earlier define of this run is initialised by a body statement:
+	// declare this one bare and initialise it after that one, as Go does.
+	if len(e.pending) > 0 && !initOrderFree(a.RHS[0]) {
 		decl := adaIdent(id.Name) + " : " + typ
-		if _, isStr := rhsT.(*ir.StringType); isStr {
+		_, isStr := rhsT.(*ir.StringType)
+		if isStr {
 			decl += ` := Ada.Strings.Unbounded.To_Unbounded_String ("")`
 		} else if init := declInit(rhsT); init != "" {
 			decl += " := " + init
 		}
 		e.println(decl + ";")
-		e.pendingHead = append(e.pendingHead, pendingHeadInit{
-			lhs: adaIdent(id.Name), name: id.Name, rhs: a.RHS[0],
+		e.pending = append(e.pending, func() {
+			rhs := e.emitExpr(a.RHS[0])
+			if isStr {
+				rhs = "Ada.Strings.Unbounded.To_Unbounded_String (" + rhs + ")"
+			}
+			e.println(adaIdent(id.Name) + " := " + rhs + ";")
 		})
-		e.deferredDecls[id.Name] = true
 		return
 	}
 	rhs := e.emitExpr(a.RHS[0])
@@ -4557,12 +4532,13 @@ func (e *emitter) emitChanRecvDecl(a *ir.Assign, cr *ir.ChanRecv) {
 	if cr.CommaOK {
 		e.println(adaIdent(okName) + " : Boolean;")
 	}
-	e.pendingRecvs = append(e.pendingRecvs, pendingChanRecv{
+	pr := pendingChanRecv{
 		LHSName: vID.Name,
 		OKName:  okName,
 		Chan:    cr.Chan,
 		Pkg:     pkg,
-	})
+	}
+	e.pending = append(e.pending, func() { e.emitChanRecvBlock(pr) })
 }
 
 // emitTypeAssertDecl is the declarative-region emit for the comma-ok
@@ -4606,12 +4582,13 @@ func (e *emitter) emitTypeAssertDecl(a *ir.Assign, ta *ir.TypeAssert) {
 	}
 	e.println(adaIdent(vID.Name) + " : " + name + " := " + zero + ";")
 	e.println(adaIdent(okID.Name) + " : Boolean;")
-	e.pendingAsserts = append(e.pendingAsserts, pendingTypeAssert{
+	pa := pendingTypeAssert{
 		LHSName: vID.Name,
 		OKName:  okID.Name,
 		X:       ta.X,
 		Target:  name,
-	})
+	}
+	e.pending = append(e.pending, func() { e.emitTypeAssertBlock(pa) })
 }
 
 // structZeroLit renders the Go zero value of a struct as an Ada
@@ -4856,8 +4833,8 @@ func (e *emitter) emitStmtSeq(stmts []ir.Stmt) bool {
 //
 // Ada evaluates each declaration's initialiser when the block is
 // entered, i.e. after the preceding statements ran: Go's "RHS evaluates
-// at the := point". The head-of-body pending queues are saved and
-// restored around the block so the block drains only its own entries.
+// at the := point". The pending queue is saved and restored
+// around the block so the block drains only its own entries.
 func (e *emitter) emitScopedDefines(stmts []ir.Stmt) {
 	if definesShadow(stmts[0].(*ir.Assign)) {
 		e.emitShadowingDefine(stmts[0].(*ir.Assign), stmts[1:])
@@ -4865,10 +4842,13 @@ func (e *emitter) emitScopedDefines(stmts []ir.Stmt) {
 	}
 	// stmts[0] is always a define, even one holding a forwarded call
 	// (its temps are already in scope): splitDecls would stop at it.
-	decls, rest := splitDecls(stmts[1:])
-	decls = append([]*ir.Assign{stmts[0].(*ir.Assign)}, decls...)
-	savedRecvs, savedAsserts, savedHead := e.pendingRecvs, e.pendingAsserts, e.pendingHead
-	e.pendingRecvs, e.pendingAsserts, e.pendingHead = nil, nil, nil
+	first := stmts[0].(*ir.Assign)
+	decls, rest := e.splitDecls(stmts[1:], func(a *ir.Assign) bool {
+		return e.bodyInit(first) && e.needsValueAtDecl(a)
+	})
+	decls = append([]*ir.Assign{first}, decls...)
+	saved := e.pending
+	e.pending = nil
 	e.println("declare")
 	e.indent++
 	for _, a := range decls {
@@ -4887,25 +4867,18 @@ func (e *emitter) emitScopedDefines(stmts []ir.Stmt) {
 	}
 	e.indent--
 	e.println("end;")
-	e.pendingRecvs, e.pendingAsserts, e.pendingHead = savedRecvs, savedAsserts, savedHead
+	e.pending = saved
 }
 
 // drainPending emits the queued head-of-scope initialisers in source
-// order — out-call statements and their dependents, then channel
-// receives, then comma-ok type assertions — and reports whether it
-// emitted anything.
+// order and reports whether it emitted anything.
 func (e *emitter) drainPending() bool {
-	emitted := len(e.pendingRecvs) > 0 || len(e.pendingAsserts) > 0 ||
-		len(e.pendingHead) > 0
-	e.emitPendingHead()
-	for _, pr := range e.pendingRecvs {
-		e.emitChanRecvBlock(pr)
+	pending := e.pending
+	e.pending = nil
+	for _, emit := range pending {
+		emit()
 	}
-	for _, pa := range e.pendingAsserts {
-		e.emitTypeAssertBlock(pa)
-	}
-	e.pendingRecvs, e.pendingAsserts = nil, nil
-	return emitted
+	return len(pending) > 0
 }
 
 // inferDeclType maps a `:=` RHS to its Ada type name. Phase 1

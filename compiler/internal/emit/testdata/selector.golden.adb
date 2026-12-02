@@ -9,8 +9,8 @@ procedure Main is
 
    procedure Say is
    begin
-      Print ("hi");
-      New_Line;
+      Gada.Core.IO.Print ("hi");
+      Gada.Core.IO.New_Line;
    end Say;
 
    function Greet (Prefix : String) return String is

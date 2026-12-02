@@ -4,8 +4,8 @@ with Gada.Core.Process;
 
 procedure Main is
 begin
-   Print ("hello, GADA");
-   New_Line;
+   Gada.Core.IO.Print ("hello, GADA");
+   Gada.Core.IO.New_Line;
 exception
    when E : others =>
       Gada.Core.Process.Unhandled (E);

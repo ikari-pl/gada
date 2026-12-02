@@ -38,16 +38,16 @@ begin
             Gada.Reflect.Types.Int_Kind);
       Gada.Reflect.Registry.Register_Type (Meta);
    end;
-   Print (P.X);
-   Print (" ");
-   Print (P.Y);
-   New_Line;
-   Print (Q.X);
-   Print (" ");
-   Print (Q.Y);
-   New_Line;
-   Print (T.N);
-   New_Line;
+   Gada.Core.IO.Print (P.X);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (P.Y);
+   Gada.Core.IO.New_Line;
+   Gada.Core.IO.Print (Q.X);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Q.Y);
+   Gada.Core.IO.New_Line;
+   Gada.Core.IO.Print (T.N);
+   Gada.Core.IO.New_Line;
 exception
    when E : others =>
       Gada.Core.Process.Unhandled (E);

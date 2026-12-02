@@ -243,7 +243,12 @@ func (tr *translator) transFunc(fd *ast.FuncDecl) (*ir.Function, error) {
 	}
 	fn.Results = results
 
+	tr.classifyLits(fd.Body)
+	if tr.info != nil {
+		tr.fnStack = append(tr.fnStack, tr.newFnCtx(fd.Body))
+	}
 	body, err := tr.transStmtList(fd.Body.List)
+	tr.fnStack = nil
 	if err != nil {
 		return nil, err
 	}
@@ -423,6 +428,10 @@ func (tr *translator) transType(e ast.Expr) (ir.Type, error) {
 		return tr.transStructType(t)
 	case *ast.InterfaceType:
 		return tr.transInterfaceType(t)
+	case *ast.FuncType:
+		// A func type means func values, which can escape: they need
+		// the closure-object representation (ADR-0013 decision 3).
+		return nil, fmt.Errorf("translate: unsupported type expr %T: func type `%s` (func values are not supported yet; %s)", e, types.ExprString(t), escapingItem)
 	default:
 		return nil, fmt.Errorf("translate: unsupported type expr %T", e)
 	}
@@ -760,7 +769,11 @@ func (tr *translator) transDefer(s *ast.DeferStmt) (*ir.DeferStmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ir.DeferStmt{Call: c, ArgTypes: tr.argTypes(s.Call)}, nil
+	locals, err := tr.deferLocals(s.Call)
+	if err != nil {
+		return nil, err
+	}
+	return &ir.DeferStmt{Call: c, ArgTypes: tr.argTypes(s.Call), Locals: locals}, nil
 }
 
 // argTypes is the IR type of each argument of c (nil without info).
@@ -1520,7 +1533,7 @@ func (tr *translator) transCall(c *ast.CallExpr) (*ir.Call, error) {
 	if err != nil {
 		return nil, err
 	}
-	call := &ir.Call{Fun: fun, Args: args}
+	call := &ir.Call{Fun: fun, Args: args, Lit: tr.boundLitCallee(c.Fun)}
 	// Method calls (e.g. `conn.Read(buf)`) need result types too, so the
 	// emitter can lower `n, err := conn.Read(buf)` as a 2-LHS out-call.
 	// Stdlib package calls get the same treatment via stdlibCall.
@@ -1575,6 +1588,8 @@ func (tr *translator) transExpr(e ast.Expr) (ir.Expr, error) {
 		return tr.transSlice(e)
 	case *ast.TypeAssertExpr:
 		return tr.transTypeAssert(e)
+	case *ast.FuncLit:
+		return tr.transFuncLit(e)
 	case *ast.CallExpr:
 		// Phase 7: `[]byte(s)` conversion — the Fun is the type
 		// expression *ast.ArrayType (byte elem, no length).

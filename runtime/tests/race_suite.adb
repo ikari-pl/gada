@@ -4,11 +4,20 @@
 --
 --  Several tests need two *distinct* Goroutine_Id values. The only
 --  public sources of an id are Scheduler.Current (inside a goroutine)
---  and No_Goroutine (the main task). Capture_Two_Ids spawns two
---  goroutines that each stash their own Current into a file-scope slot;
---  the resulting handles are distinct heap records, so `=` separates
---  them even after the goroutines are reaped (the handle is a pointer
---  value, independent of the goroutine's liveness).
+--  and No_Goroutine (the main task). Capture_Two_Ids runs two
+--  goroutines that each stash their own Current into a file-scope slot.
+--
+--  A Goroutine_Id is the address of the goroutine's heap record, and
+--  the worker frees that record when the goroutine finishes. Two ids
+--  are only guaranteed distinct if both records were live at the same
+--  moment: if A finished and was freed before B's record was
+--  allocated, the allocator may give B the same address and Id_A =
+--  Id_B. Spawning both from the main task does not prevent that (the
+--  worker can run and reap A between the two Spawn calls), so
+--  Capture_A spawns Capture_B itself. A is still running then, its
+--  record cannot be reused, and B gets a different address. The
+--  captured values stay distinct after both are reaped because they
+--  are only compared as stored pointer values.
 --
 --  ## Globals
 --
@@ -85,9 +94,13 @@ package body Race_Suite is
    procedure Capture_B;
    procedure Racing_Writer;
 
+   --  Spawns Capture_B while A is still running, so B's record is
+   --  allocated while A's is live (see "Distinct goroutine identities").
    procedure Capture_A is
+      Unused_B : Gada.Async.Scheduler.Goroutine_Id;
    begin
       Id_A := Gada.Async.Scheduler.Current;
+      Unused_B := Gada.Async.Scheduler.Spawn (Capture_B'Access);
    end Capture_A;
 
    procedure Capture_B is
@@ -121,14 +134,14 @@ package body Race_Suite is
 
    procedure Capture_Two_Ids is
       Unused_A : Gada.Async.Scheduler.Goroutine_Id;
-      Unused_B : Gada.Async.Scheduler.Goroutine_Id;
    begin
       Id_A := Gada.Async.Scheduler.No_Goroutine;
       Id_B := Gada.Async.Scheduler.No_Goroutine;
       Gada.Async.Scheduler.Shutdown;
       Gada.Async.Scheduler.Init (Workers => 1);
+      --  Capture_A spawns Capture_B; Spawn raises In_Flight before A is
+      --  reaped, so the worker does not exit until B has run too.
       Unused_A := Gada.Async.Scheduler.Spawn (Capture_A'Access);
-      Unused_B := Gada.Async.Scheduler.Spawn (Capture_B'Access);
       Gada.Async.Scheduler.Shutdown;  --  blocks until both have run
       Assert (Id_A /= Gada.Async.Scheduler.No_Goroutine
                 and then Id_B /= Gada.Async.Scheduler.No_Goroutine

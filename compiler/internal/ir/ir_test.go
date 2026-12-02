@@ -60,6 +60,7 @@ func TestNodeKind(t *testing.T) {
 		{"Branch", &Branch{}, "Branch"},
 		{"DeferStmt", &DeferStmt{}, "DeferStmt"},
 		{"GoStmt", &GoStmt{}, "GoStmt"},
+		{"FuncLit", &FuncLit{}, "FuncLit"},
 		{"ChanType", &ChanType{}, "ChanType"},
 		{"MakeChan", &MakeChan{}, "MakeChan"},
 		{"ChanSend", &ChanSend{}, "ChanSend"},
@@ -123,6 +124,7 @@ func TestSealedInterfaces(t *testing.T) {
 	var _ Expr = &MakeChan{}
 	var _ Expr = &ChanRecv{}
 	var _ Expr = &TypeAssert{}
+	var _ Expr = &FuncLit{}
 
 	var _ Type = &IntType{}
 	var _ Type = &StringType{}
@@ -798,6 +800,46 @@ func TestDeferStmtArgTypesRoundTrip(t *testing.T) {
 	}
 	if _, err := unmarshalStmt(json.RawMessage(`{"kind":"DeferStmt","call":{"kind":"Call","fun":{"kind":"Ident","name":"f"}},"argTypes":[{"kind":"Nope"}]}`)); err == nil {
 		t.Fatal("bad arg type accepted")
+	}
+}
+
+// TestFuncLitRoundTrip: a function literal (as a deferred callee and as
+// the literal a call through a bound local points at) and a defer's
+// Locals survive JSON; a malformed literal body is rejected.
+func TestFuncLitRoundTrip(t *testing.T) {
+	t.Parallel()
+	lit := &FuncLit{
+		Name:    FuncLitName(1),
+		Params:  []*Param{{Name: "x", Type: &IntType{}}},
+		Results: []*Param{{Type: &IntType{}}},
+		Body:    []Stmt{&Return{Results: []Expr{&Ident{Name: "x"}}}},
+	}
+	in := &DeferStmt{
+		Call:   &Call{Fun: lit, Args: []Expr{&Lit{Kind: LitInt, Value: "1"}}, Lit: &FuncLit{Name: "h"}},
+		Locals: []string{"n"},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := unmarshalStmt(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.(*DeferStmt)
+	c := d.Call.(*Call)
+	got := c.Fun.(*FuncLit)
+	if got.Name != "gada·Lit_1" || len(got.Params) != 1 || len(got.Results) != 1 || len(got.Body) != 1 {
+		t.Fatalf("literal = %#v", got)
+	}
+	if c.Lit == nil || c.Lit.Name != "h" || len(d.Locals) != 1 || d.Locals[0] != "n" {
+		t.Fatalf("call lit %#v, locals %v", c.Lit, d.Locals)
+	}
+	if _, err := unmarshalExpr(json.RawMessage(`{"kind":"FuncLit","body":[{"kind":"Nope"}]}`)); err == nil {
+		t.Fatal("bad literal body accepted")
+	}
+	if _, err := unmarshalExpr(json.RawMessage(`{"kind":"FuncLit","name":1}`)); err == nil {
+		t.Fatal("bad literal name accepted")
 	}
 }
 

@@ -96,8 +96,18 @@ func isConstArg(x ir.Expr) bool {
 // emitDeferSite declares (declarative region) the armed flag and the
 // argument captures of the n-th defer site, then its closure.
 func (e *emitter) emitDeferSite(n int, d *ir.DeferStmt) {
+	if !e.checkDeferLocals(d) {
+		return
+	}
 	site := &deferSite{armed: fmt.Sprintf("Gada_Defer_Armed_%d", n)}
 	e.println(site.armed + " : Boolean := False;")
+	// A deferred function literal is declared with its site, ahead of
+	// the closure that calls it (closure.go).
+	if c, ok := d.Call.(*ir.Call); ok {
+		if fl, ok := c.Fun.(*ir.FuncLit); ok {
+			e.emitLitSubprogram(fl)
+		}
+	}
 	var args []ir.Expr
 	switch c := d.Call.(type) {
 	case *ir.Call:
@@ -200,7 +210,8 @@ func (e *emitter) emitDeferArm(d *ir.DeferStmt) {
 		return
 	}
 	for _, c := range site.captures {
-		e.emitAssign(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: c.goName}}, RHS: []ir.Expr{c.expr}})
+		// Through emitStmt, so a literal the argument calls is declared.
+		e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: c.goName}}, RHS: []ir.Expr{c.expr}})
 	}
 	e.println(site.armed + " := True;")
 }

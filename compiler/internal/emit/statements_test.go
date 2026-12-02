@@ -927,3 +927,22 @@ func main() {
 		t.Fatalf("no panic in the program, yet a recover wrapper was emitted:\n%s", out)
 	}
 }
+
+func TestEmitDiscardedSingleResultCall(t *testing.T) {
+	t.Parallel()
+	// Regression: `f()` as a statement emitted `F;`, which Ada rejects
+	// ("cannot use call to function as a statement"); it lowers like
+	// `_ = f()`.
+	out := mustGoToAda(t, `package main
+func f() int { return 3 }
+func main() {
+	f()
+}`)
+	wantInOrder(t, out,
+		"declare",
+		"Gada_Discard_1 : constant Gada.Core.Ints.Int := F;",
+		"pragma Unreferenced (Gada_Discard_1);",
+		"begin",
+		"null;",
+		"end;")
+}

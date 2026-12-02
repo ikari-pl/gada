@@ -320,6 +320,9 @@ func (e *emitter) calleeRecovers(d ir.Stmt) bool {
 	if !ok {
 		return false
 	}
+	if recovers, isLit := litCalleeRecovers(c); isLit {
+		return recovers
+	}
 	switch f := c.Fun.(type) {
 	case *ir.Ident:
 		return e.recoverFuncs[f.Name]

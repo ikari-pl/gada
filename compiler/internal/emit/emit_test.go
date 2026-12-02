@@ -633,7 +633,7 @@ func TestBinaryOpTranslation(t *testing.T) {
 		{"+", "A + B"}, {"-", "A - B"}, {"*", "A * B"}, {"/", "A / B"},
 		{"<", "A < B"}, {">", "A > B"}, {"<=", "A <= B"}, {">=", "A >= B"},
 		{"==", "A = B"}, {"!=", "A /= B"},
-		{"&&", "A and B"}, {"||", "A or B"},
+		{"&&", "A and then B"}, {"||", "A or else B"},
 		{"%", "A rem B"},
 	}
 	for _, tc := range cases {
@@ -2515,7 +2515,7 @@ func TestDeferPanicEmitErrors(t *testing.T) {
 					Args: []ir.Expr{litInt("5")},
 				}}},
 			}),
-			wantErr: "must be a plain function name",
+			wantErr: "goroutine's callee must be a top-level function",
 		},
 		{
 			// go g(1, 2) but g declares a single parameter.

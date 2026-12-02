@@ -18,8 +18,8 @@ procedure Main is
    begin
       if not Gada.Std.Any_Values."=" (Panic_Of_Any.Recover (Gada_Recover_Token),
             Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int'(0))) then
-         Print ("rescued");
-         New_Line;
+         Gada.Core.IO.Print ("rescued");
+         Gada.Core.IO.New_Line;
       end if;
    end Rescue;
 

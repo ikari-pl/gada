@@ -56,11 +56,13 @@ package Gada.Core.Memory is
    function Allocate_Atomic
      (Size : System.Storage_Elements.Storage_Count) return System.Address;
 
-   --  Allocate Size bytes that the collector scans but never frees:
-   --  pointers stored in the block keep their referents alive until
-   --  Free_Uncollectable releases it. For runtime records that live
-   --  outside the collected heap's reachability but hold collected
-   --  pointers (a spawned goroutine's record and argument block).
+   --  Allocate Size zeroed bytes that the collector scans but never
+   --  frees: pointers stored in the block keep their referents alive
+   --  until Free_Uncollectable releases it. For runtime records that
+   --  live outside the collected heap's reachability but hold collected
+   --  pointers (a spawned goroutine's record and argument block). Unlike
+   --  Allocate it never starts a collection, so any task may call it,
+   --  registered or not. Raises Storage_Error when out of memory.
    function Allocate_Uncollectable
      (Size : System.Storage_Elements.Storage_Count) return System.Address;
 

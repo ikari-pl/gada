@@ -41,9 +41,19 @@
  * OS thread, and both halves run on the same OS thread (libco contexts
  * never migrate, ADR-0007 section 4).
  *
- * The bookkeeping list is likewise only changed under the allocator lock,
- * so the hook - which runs with that lock held and the world stopped -
- * always sees a consistent list.
+ * The bookkeeping lists are likewise only changed under the allocator
+ * lock, so the hook - which runs with that lock held and the world
+ * stopped - always sees consistent lists.
+ *
+ * One more kind of memory is pushed by the same hook:
+ *
+ *   - SCANNED BLOCKS (Gada.Core.Memory.Allocate_Uncollectable): records
+ *     outside the collected heap that hold collected pointers. They are
+ *     malloc blocks on a list, not GC_malloc_uncollectable ones, because
+ *     a libgc allocation may start a collection, and libgc aborts
+ *     ("Collecting from unknown thread") when the allocating thread is
+ *     not registered. Scheduler.Spawn allocates one on whatever task
+ *     calls it.
  *
  * Only the libgc entry points used here are declared, in the narrow
  * binding style of gada-core-memory-libgc.ads, instead of including gc.h
@@ -96,6 +106,16 @@ typedef struct gada_stack {
 /* Every stack that may be parked. Changed only under the allocator lock. */
 static gada_stack *stacks_head = NULL;
 
+/* Every scanned block. Changed only under the allocator lock. */
+typedef struct gada_block {
+    struct gada_block *prev;
+    struct gada_block *next;
+    size_t size;
+    _Alignas(16) char payload[];
+} gada_block;
+
+static gada_block *blocks_head = NULL;
+
 static GC_push_other_roots_proc previous_push = NULL;
 
 /* Per-OS-thread switching state. */
@@ -135,16 +155,20 @@ static void unlink_stack(gada_stack *s)
     s->prev = s->next = NULL;
 }
 
-/* Push every stack nobody is running on. Runs with the allocator lock
-   held and the world stopped. A running stack is scanned by libgc itself
-   through its thread (sp .. the bottom Switch recorded). */
-static void push_parked_stacks(void)
+/* Push every stack nobody is running on and every scanned block. Runs
+   with the allocator lock held and the world stopped. A running stack is
+   scanned by libgc itself through its thread (sp .. the bottom Switch
+   recorded). */
+static void push_roots(void)
 {
     gada_stack *s;
+    gada_block *b;
 
     for (s = stacks_head; s != NULL; s = s->next)
         if (!s->running && s->sp != NULL)
             GC_push_all_eager(s->sp, s->hi);
+    for (b = blocks_head; b != NULL; b = b->next)
+        GC_push_all_eager(b->payload, b->payload + b->size);
     if (previous_push != NULL)
         previous_push();
 }
@@ -159,7 +183,7 @@ static void initialize_once(void)
     GC_allow_register_threads();
     GC_alloc_lock();
     previous_push = GC_get_push_other_roots();
-    GC_set_push_other_roots(push_parked_stacks);
+    GC_set_push_other_roots(push_roots);
     GC_alloc_unlock();
 }
 
@@ -229,6 +253,43 @@ void *gada_gc_stack_allocate(size_t size)
     link_stack(s);
     GC_alloc_unlock();
     return block + GADA_STACK_HDR;
+}
+
+/* Allocate size zeroed bytes that are scanned until released; NULL when
+   out of memory. Safe on any thread, registered or not (the collector
+   must be initialised, so that the lock is on). */
+void *gada_gc_block_allocate(size_t size)
+{
+    gada_block *b = calloc(1, sizeof(gada_block) + size);
+
+    if (b == NULL)
+        return NULL;
+    b->size = size;
+    GC_alloc_lock();
+    b->next = blocks_head;
+    if (blocks_head != NULL)
+        blocks_head->prev = b;
+    blocks_head = b;
+    GC_alloc_unlock();
+    return b->payload;
+}
+
+void gada_gc_block_free(void *payload)
+{
+    gada_block *b;
+
+    if (payload == NULL)
+        return;
+    b = (gada_block *)((char *)payload - offsetof(gada_block, payload));
+    GC_alloc_lock();
+    if (b->prev != NULL)
+        b->prev->next = b->next;
+    else
+        blocks_head = b->next;
+    if (b->next != NULL)
+        b->next->prev = b->prev;
+    GC_alloc_unlock();
+    free(b);
 }
 
 /* Free a stack from gada_gc_stack_allocate. It must not be running. */

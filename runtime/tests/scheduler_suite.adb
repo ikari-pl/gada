@@ -35,6 +35,7 @@ with Gada.Core.Process;
 with System; use type System.Address;
 with System.Address_To_Access_Conversions;
 with System.Atomic_Operations.Integer_Arithmetic;
+with System.Storage_Elements;
 
 package body Scheduler_Suite is
 
@@ -207,6 +208,20 @@ package body Scheduler_Suite is
       Fill (P.Cells, Payload_Refs);
       return Spawn (Payload_Body'Access, Payload_Address (P));
    end Spawn_Payload;
+
+   --  A goroutine that stays alive until Spawned_Release, or Spin_Limit.
+   Spawned_Release : Boolean := False with Atomic;
+
+   procedure Spawned_Body;
+   procedure Spawned_Body is
+      use type Ada.Real_Time.Time;
+      Deadline : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Spin_Limit;
+   begin
+      while not Spawned_Release and then Ada.Real_Time.Clock < Deadline loop
+         Gada.Async.Scheduler.Yield;
+      end loop;
+   end Spawned_Body;
 
    --  Stress: each goroutine builds a linked list of collected nodes
    --  held only by its own stack, yielding (so its stack is parked) and
@@ -809,6 +824,10 @@ package body Scheduler_Suite is
         (T, Test_Pending_Spawn_Payload_Is_Scanned'Access,
          "cells only in a not-yet-started goroutine's payload survive a"
          & " collection");
+      Register_Routine
+        (T, Test_Spawn_From_Plain_Task_Under_Collection'Access,
+         "Spawn from a task libgc does not know is safe while the main"
+         & " task collects");
       Register_Routine
         (T, Test_Worker_Allocation_Stress_Under_Collection'Access,
          "goroutines on 4 workers build collected lists intact while"
@@ -1623,6 +1642,85 @@ package body Scheduler_Suite is
               & Kept'Image & ", intact" & Payload_Intact'Image
               & " of" & N_Cells'Image);
    end Test_Pending_Spawn_Payload_Is_Scanned;
+
+   --  Spawning must not allocate from libgc, which could start a
+   --  collection on the spawning thread and abort the process
+   --  ("Collecting from unknown thread") when that thread is not
+   --  registered.
+   procedure Test_Spawn_From_Plain_Task_Under_Collection
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use type System.Storage_Elements.Storage_Count;
+      Quiet_Spawns  : constant := 100;
+      Batches       : constant := 4;
+      Batch_Spawns  : constant := 1_000;
+      Finished      : Boolean := False with Atomic;
+      Was_Known     : Boolean := True;
+      Garbage       : System.Address;
+      pragma Unreferenced (Garbage);
+      Before, After : System.Storage_Elements.Storage_Count;
+
+      procedure Spawn_Spinners (N : Positive);
+      procedure Spawn_Spinners (N : Positive) is
+      begin
+         for I in 1 .. N loop
+            declare
+               G : constant Goroutine_Id := Spawn (Spawned_Body'Access);
+               pragma Unreferenced (G);
+            begin
+               null;
+            end;
+         end loop;
+      end Spawn_Spinners;
+
+      task Spawner is
+         entry Quiet;
+         entry Go;
+      end Spawner;
+
+      task body Spawner is
+      begin
+         accept Quiet do
+            Was_Known := Gada.Core.Memory.Is_Thread_Registered;
+            Spawn_Spinners (Quiet_Spawns);
+         end Quiet;
+         accept Go;
+         for Batch in 1 .. Batches loop
+            Spawned_Release := False;
+            Spawn_Spinners (Batch_Spawns);
+            Spawned_Release := True;
+            while Live_Goroutines > 0 loop
+               delay 0.001;
+            end loop;
+         end loop;
+         Finished := True;
+      exception
+         when others =>
+            Spawned_Release := True;
+            Finished := True;
+            raise;
+      end Spawner;
+   begin
+      Spawned_Release := False;
+      Init (Workers => 4);
+      Before := Gada.Core.Memory.Total_Bytes_Allocated;
+      Spawner.Quiet;
+      After := Gada.Core.Memory.Total_Bytes_Allocated;
+      Spawned_Release := True;
+      Spawner.Go;
+      while not Finished loop
+         for I in 1 .. 100 loop
+            Garbage := Gada.Core.Memory.Allocate (100);
+         end loop;
+      end loop;
+      Shutdown;
+      Assert (not Was_Known and then After = Before,
+              "Spawn from a plain task allocated"
+              & System.Storage_Elements.Storage_Count'Image (After - Before)
+              & " bytes from libgc (task registered: "
+              & Was_Known'Image & ")");
+   end Test_Spawn_From_Plain_Task_Under_Collection;
 
    procedure Test_Worker_Allocation_Stress_Under_Collection
      (T : in out AUnit.Test_Cases.Test_Case'Class)

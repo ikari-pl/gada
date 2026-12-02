@@ -51,13 +51,20 @@ package body Gada.Core.Memory is
    function Allocate_Uncollectable
      (Size : System.Storage_Elements.Storage_Count) return System.Address
    is
+      Block : System.Address;
    begin
-      return Libgc.GC_Malloc_Uncollectable (Interfaces.C.size_t (Size));
+      Initialize;
+      Block := Libgc.Gada_Block_Allocate (Interfaces.C.size_t (Size));
+      if System."=" (Block, System.Null_Address) then
+         raise Storage_Error
+           with "Gada.Core.Memory.Allocate_Uncollectable: out of memory";
+      end if;
+      return Block;
    end Allocate_Uncollectable;
 
    procedure Free_Uncollectable (Addr : System.Address) is
    begin
-      Libgc.GC_Free (Addr);
+      Libgc.Gada_Block_Free (Addr);
    end Free_Uncollectable;
 
    procedure Collect is

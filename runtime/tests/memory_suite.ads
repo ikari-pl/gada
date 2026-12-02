@@ -41,6 +41,8 @@ package Memory_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Scanned_Pool_Rejects_Overalignment
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Uncollectable_Stays_Out_Of_Libgc
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Registered_Task_Stack_Is_Scanned
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 

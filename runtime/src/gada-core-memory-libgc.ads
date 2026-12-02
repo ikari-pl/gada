@@ -63,16 +63,6 @@ private package Gada.Core.Memory.Libgc is
    function GC_Get_Total_Bytes return Interfaces.C.size_t;
    pragma Import (C, GC_Get_Total_Bytes, "GC_get_total_bytes");
 
-   --  Allocate Size bytes that are scanned like GC_Malloc's but never
-   --  collected: the block is a root until GC_Free releases it.
-   function GC_Malloc_Uncollectable
-     (Size : Interfaces.C.size_t) return System.Address;
-   pragma Import (C, GC_Malloc_Uncollectable, "GC_malloc_uncollectable");
-
-   --  Release a block explicitly (here: an uncollectable one).
-   procedure GC_Free (Addr : System.Address);
-   pragma Import (C, GC_Free, "GC_free");
-
    --  Clear the pointer stored at Link when Obj (the base address of a
    --  GC object) is collected. Link must not itself keep Obj alive, so
    --  it lives in pointer-free (atomic) memory. Returns GC_SUCCESS (0)
@@ -109,6 +99,15 @@ private package Gada.Core.Memory.Libgc is
    function Gada_Thread_Is_Registered return Interfaces.C.int;
    pragma Import
      (C, Gada_Thread_Is_Registered, "gada_gc_thread_is_registered");
+
+   --  malloc blocks the collector scans until they are freed. Unlike
+   --  GC_malloc_uncollectable, allocating one cannot start a collection,
+   --  so it is safe on a thread the collector does not know.
+   function Gada_Block_Allocate
+     (Size : Interfaces.C.size_t) return System.Address;
+   pragma Import (C, Gada_Block_Allocate, "gada_gc_block_allocate");
+   procedure Gada_Block_Free (Addr : System.Address);
+   pragma Import (C, Gada_Block_Free, "gada_gc_block_free");
 
    --  Coroutine stacks the collector scans while they are parked.
    function Gada_Stack_Allocate

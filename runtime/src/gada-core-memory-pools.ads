@@ -1,5 +1,5 @@
---  Gada.Core.Memory.Pools — an Ada storage pool over the collector's
---  uncollectable allocation.
+--  Gada.Core.Memory.Pools — an Ada storage pool over
+--  Gada.Core.Memory.Allocate_Uncollectable.
 --
 --  Blocks from Scanned are scanned for pointers like collected memory
 --  but never collected: each is a root until Unchecked_Deallocation
@@ -20,8 +20,7 @@ package Gada.Core.Memory.Pools is
    type Uncollectable_Pool is
      new System.Storage_Pools.Root_Storage_Pool with null record;
 
-   --  Raises Storage_Error for an alignment above the collector's
-   --  granule (Max_Alignment).
+   --  Raises Storage_Error for an alignment above Max_Alignment.
    overriding procedure Allocate
      (Pool                     : in out Uncollectable_Pool;
       Storage_Address          : out System.Address;
@@ -34,12 +33,12 @@ package Gada.Core.Memory.Pools is
       Size_In_Storage_Elements : System.Storage_Elements.Storage_Count;
       Alignment                : System.Storage_Elements.Storage_Count);
 
-   --  Unbounded: the pool grows with the collector's heap.
+   --  Unbounded: the blocks come from malloc.
    overriding function Storage_Size
      (Pool : Uncollectable_Pool)
       return System.Storage_Elements.Storage_Count;
 
-   --  libgc returns blocks aligned to its granule, two words on every
+   --  Allocate_Uncollectable returns blocks aligned to two words on every
    --  hosted v1 target.
    Max_Alignment : constant System.Storage_Elements.Storage_Count :=
      System.Storage_Elements."*"

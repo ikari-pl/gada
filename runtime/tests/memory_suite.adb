@@ -267,6 +267,55 @@ package body Memory_Suite is
          & " Storage_Error, not return a misaligned block");
    end Test_Scanned_Pool_Rejects_Overalignment;
 
+   --  With the runtime's header added, more than PTRDIFF_MAX: malloc
+   --  refuses it without asking the kernel for the pages (an emulated
+   --  Linux, Rosetta, kills a process that asks for 2 ** 60 bytes).
+   Too_Big : constant System.Storage_Elements.Storage_Count :=
+     System.Storage_Elements.Storage_Count'Last;
+
+   --  A libgc allocation may start a collection, which aborts on a thread
+   --  libgc does not know; Scheduler.Spawn makes one of these on any task.
+   procedure Test_Uncollectable_Stays_Out_Of_Libgc
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Before : System.Storage_Elements.Storage_Count;
+      After  : System.Storage_Elements.Storage_Count;
+      Blocks : Addr_Array;
+      Raised : Boolean := False;
+   begin
+      Gada.Core.Memory.Initialize;
+      Before := Gada.Core.Memory.Total_Bytes_Allocated;
+      for B of Blocks loop
+         B := Gada.Core.Memory.Allocate_Uncollectable (10_000);
+      end loop;
+      After := Gada.Core.Memory.Total_Bytes_Allocated;
+      --  Not in allocation order: middle, head and tail of the list.
+      for I in reverse Blocks'Range loop
+         if I mod 2 = 0 then
+            Gada.Core.Memory.Free_Uncollectable (Blocks (I));
+         end if;
+      end loop;
+      for I in Blocks'Range loop
+         if I mod 2 = 1 then
+            Gada.Core.Memory.Free_Uncollectable (Blocks (I));
+         end if;
+      end loop;
+      Gada.Core.Memory.Collect;
+      begin
+         Blocks (1) := Gada.Core.Memory.Allocate_Uncollectable (Too_Big);
+      exception
+         when Storage_Error =>
+            Raised := True;
+      end;
+      AUnit.Assertions.Assert
+        (After = Before,
+         "Allocate_Uncollectable allocated from libgc:" & Before'Image
+         & " then" & After'Image & " bytes");
+      AUnit.Assertions.Assert
+        (Raised, "an impossible size must raise Storage_Error");
+   end Test_Uncollectable_Stays_Out_Of_Libgc;
+
    --  A plain Ada task that registers itself, keeps N_Cells cells only
    --  on its own stack, and waits at Release while the main task
    --  collects. Results come back through Release's out parameters, so
@@ -350,6 +399,9 @@ package body Memory_Suite is
       Register_Routine
         (T, Test_Scanned_Pool_Rejects_Overalignment'Access,
          "Pools.Scanned raises Storage_Error above its alignment");
+      Register_Routine
+        (T, Test_Uncollectable_Stays_Out_Of_Libgc'Access,
+         "Allocate_Uncollectable never enters libgc's allocator");
       Register_Routine
         (T, Test_Registered_Task_Stack_Is_Scanned'Access,
          "a registered task's stack is a root; registration round-trips");

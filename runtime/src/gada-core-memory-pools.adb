@@ -15,7 +15,7 @@ package body Gada.Core.Memory.Pools is
       if Alignment > Max_Alignment then
          raise Storage_Error
            with "Gada.Core.Memory.Pools: alignment" & Alignment'Image
-                & " exceeds the collector's" & Max_Alignment'Image;
+                & " exceeds the pool's" & Max_Alignment'Image;
       end if;
       Storage_Address := Allocate_Uncollectable (Size_In_Storage_Elements);
    end Allocate;

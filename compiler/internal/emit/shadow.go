@@ -142,8 +142,8 @@ func (e *emitter) emitShadowingDefine(a *ir.Assign, rest []ir.Stmt) {
 			}
 		}
 	}()
-	savedRecvs, savedAsserts, savedHead := e.pendingRecvs, e.pendingAsserts, e.pendingHead
-	e.pendingRecvs, e.pendingAsserts, e.pendingHead = nil, nil, nil
+	savedPending := e.pending
+	e.pending = nil
 	e.println("declare")
 	e.indent++
 	e.recordDefine(&renamed)
@@ -176,5 +176,5 @@ func (e *emitter) emitShadowingDefine(a *ir.Assign, rest []ir.Stmt) {
 	e.println("end;")
 	e.indent--
 	e.println("end;")
-	e.pendingRecvs, e.pendingAsserts, e.pendingHead = savedRecvs, savedAsserts, savedHead
+	e.pending = savedPending
 }

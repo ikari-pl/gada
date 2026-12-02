@@ -31,6 +31,7 @@ with AUnit.Run;
 with AUnit.Reporter.Text;
 with AUnit.Test_Suites; use AUnit.Test_Suites;
 
+with Prestart_Suite;
 with IO_Suite;
 with Bufio_Suite;
 with Fmt_Suite;
@@ -106,6 +107,7 @@ procedure Test_Runner is
       or else Pkg = "core.hash"
       or else Pkg = "core.ints"
       or else Pkg = "core.utf8"
+      or else Pkg = "async.prestart"
       or else Pkg = "async.context"
       or else Pkg = "async.scheduler"
       or else Pkg = "async.channels.bounded"
@@ -162,6 +164,10 @@ procedure Test_Runner is
    function Gada_Suite return Access_Test_Suite is
       Result : constant Access_Test_Suite := New_Suite;
    begin
+      --  First: it needs a process whose collector has not started.
+      if Should_Register ("async.prestart") then
+         Add_Test (Result, new Prestart_Suite.Prestart_Test);
+      end if;
       if Should_Register ("core.io") then
          Add_Test (Result, new IO_Suite.IO_Test);
       end if;

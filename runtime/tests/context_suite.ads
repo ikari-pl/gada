@@ -36,6 +36,18 @@ package Context_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Free_Null_Context
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   --  Collector roots on the main thread's contexts (roadmap/09,
+   --  sub-item "Collector roots for goroutines").
+   procedure Test_Parked_Context_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Collect_On_A_Context_Scans_Both_Stacks
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Register_Only_Pointers_Are_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Switch_On_Unregistered_Thread
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Switch_Attaches_Foreign_Registered_Thread
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Entry_Returns_Tail_Yields
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 

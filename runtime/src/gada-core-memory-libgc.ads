@@ -14,21 +14,16 @@
 --  via pkg-config; see docs/adr/0005-libgc-binding-via-pkgconfig.md.
 --
 --  Bindings are intentionally narrow: only the libgc entry points
---  the v1 GADA runtime currently consumes. Adding more (finalizer
---  registration, alternate roots for libco coroutine stacks,
---  per-thread registration) is a follow-on task as Phase 2 +
---  Phase 3 work them in.
+--  the v1 GADA runtime currently consumes. Thread registration and
+--  coroutine-stack roots go through the small C layer in
+--  `gada_core_memory_roots.c` (bound at the end of this package),
+--  which owns the switch protocol described there and in
+--  docs/adr/0013-closure-representation.md, "Collector roots".
 
 with Interfaces.C;
 with System;
 
 private package Gada.Core.Memory.Libgc is
-
-   --  Initialize the collector. Must be called once at runtime
-   --  startup, before any allocation. libgc's `GC_init` is
-   --  documented as idempotent — a second call is a no-op.
-   procedure GC_Init;
-   pragma Import (C, GC_Init, "GC_init");
 
    --  Allocate Size bytes of GC-traced memory. The returned
    --  region is conservatively scanned: pointers it contains
@@ -67,5 +62,77 @@ private package Gada.Core.Memory.Libgc is
    --  This is the bench-harness primitive for "B/op" reporting.
    function GC_Get_Total_Bytes return Interfaces.C.size_t;
    pragma Import (C, GC_Get_Total_Bytes, "GC_get_total_bytes");
+
+   --  Clear the pointer stored at Link when Obj (the base address of a
+   --  GC object) is collected. Link must not itself keep Obj alive, so
+   --  it lives in pointer-free (atomic) memory. Returns GC_SUCCESS (0)
+   --  on success.
+   function GC_General_Register_Disappearing_Link
+     (Link : System.Address;
+      Obj  : System.Address) return Interfaces.C.int;
+   pragma Import
+     (C, GC_General_Register_Disappearing_Link,
+      "GC_general_register_disappearing_link");
+
+   --  The allocator lock (not reentrant). Held by the collector for a
+   --  whole collection, so reading a disappearing link under it cannot
+   --  race the collector clearing it.
+   procedure GC_Alloc_Lock;
+   pragma Import (C, GC_Alloc_Lock, "GC_alloc_lock");
+   procedure GC_Alloc_Unlock;
+   pragma Import (C, GC_Alloc_Unlock, "GC_alloc_unlock");
+
+   --  ## gada_core_memory_roots.c
+
+   --  GC_init + GC_allow_register_threads + the parked-stack root
+   --  hook, once per process (pthread_once). Call from the main thread.
+   --  Here and below, Secondary is the calling task's current secondary
+   --  stack (Gada.Core.Memory.Secondary_Stack).
+   procedure Gada_Initialize (Secondary : System.Address);
+   pragma Import (C, Gada_Initialize, "gada_gc_initialize");
+
+   --  GC_register_my_thread / GC_unregister_my_thread for the calling
+   --  thread, plus its entry in the scanned-stack list.
+   procedure Gada_Register_Thread (Secondary : System.Address);
+   pragma Import (C, Gada_Register_Thread, "gada_gc_register_thread");
+   procedure Gada_Unregister_Thread;
+   pragma Import (C, Gada_Unregister_Thread, "gada_gc_unregister_thread");
+
+   function Gada_Thread_Is_Registered return Interfaces.C.int;
+   pragma Import
+     (C, Gada_Thread_Is_Registered, "gada_gc_thread_is_registered");
+
+   --  malloc blocks the collector scans until they are freed. Unlike
+   --  GC_malloc_uncollectable, allocating one cannot start a collection,
+   --  so it is safe on a thread the collector does not know.
+   function Gada_Block_Allocate
+     (Size : Interfaces.C.size_t) return System.Address;
+   pragma Import (C, Gada_Block_Allocate, "gada_gc_block_allocate");
+   procedure Gada_Block_Free (Addr : System.Address);
+   pragma Import (C, Gada_Block_Free, "gada_gc_block_free");
+
+   --  Coroutine stacks the collector scans while they are parked, each
+   --  with its secondary stack (fresh, Secondary_Size bytes).
+   function Gada_Stack_Allocate
+     (Size           : Interfaces.C.size_t;
+      Secondary      : System.Address;
+      Secondary_Size : Interfaces.C.size_t) return System.Address;
+   pragma Import (C, Gada_Stack_Allocate, "gada_gc_stack_allocate");
+   function Gada_Stack_Secondary (Low : System.Address) return System.Address;
+   pragma Import (C, Gada_Stack_Secondary, "gada_gc_stack_secondary");
+   procedure Gada_Stack_Free (Low : System.Address);
+   pragma Import (C, Gada_Stack_Free, "gada_gc_stack_free");
+   procedure Gada_Stack_Entered;
+   pragma Import (C, Gada_Stack_Entered, "gada_gc_stack_entered");
+
+   type Switch_Proc is access procedure (Target : System.Address)
+     with Convention => C;
+
+   procedure Gada_Switch
+     (From      : System.Address;
+      To        : System.Address;
+      Do_Switch : Switch_Proc;
+      Secondary : System.Address);
+   pragma Import (C, Gada_Switch, "gada_gc_switch");
 
 end Gada.Core.Memory.Libgc;

@@ -167,27 +167,46 @@ func TestStringSliceVectorBuiltinsRejected(t *testing.T) {
 	}
 }
 
-// TestRefsDeferred pins the transitive deferral detection.
-func TestRefsDeferred(t *testing.T) {
+// TestInitOrderFree pins which head-define initialisers may stay in the
+// declarative part after a define initialised by a body statement.
+func TestInitOrderFree(t *testing.T) {
 	t.Parallel()
-	e := newEmitter("p", &ir.File{})
-	e.deferredDecls = map[string]bool{"data": true}
-	if !e.refsDeferred(idn("data")) {
-		t.Error("direct ident should be deferred")
+	lit := litInt("1")
+	build := func(x ir.Expr) []ir.Expr {
+		return []ir.Expr{
+			x,
+			&ir.BinOp{Op: "+", X: lit, Y: x},
+			&ir.UnaryOp{Op: "-", X: x},
+			&ir.Convert{To: &ir.Float64Type{}, X: x},
+			&ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit, x}},
+			&ir.MapLit{Key: &ir.IntType{}, Value: &ir.IntType{}, Entries: []*ir.MapEntry{{Key: lit, Value: x}}},
+			&ir.StructLit{TypeName: "S", Fields: []*ir.StructLitField{{Name: "F", Value: x}}},
+			&ir.MakeChan{Elem: &ir.IntType{}, Capacity: x},
+			&ir.MakeSlice{Elem: &ir.IntType{}, Len: x},
+		}
 	}
-	if !e.refsDeferred(&ir.BinOp{Op: "+", X: idn("n"), Y: idn("data")}) {
-		t.Error("nested binop should be deferred")
+	for i, x := range build(lit) {
+		if !initOrderFree(x) {
+			t.Errorf("literal %d (%T): want order-free", i, x)
+		}
 	}
-	if !e.refsDeferred(&ir.Call{Fun: idn("f"), Args: []ir.Expr{
-		&ir.IndexExpr{X: idn("data"), Index: litInt("0")},
-	}}) {
-		t.Error("call arg referencing deferred should defer")
+	for i, x := range build(idn("d")) {
+		if initOrderFree(x) {
+			t.Errorf("variable %d (%T): want not order-free", i, x)
+		}
 	}
-	if e.refsDeferred(&ir.BinOp{Op: "+", X: idn("n"), Y: litInt("1")}) {
-		t.Error("no deferred names → not deferred")
+	for _, x := range []ir.Expr{&ir.ZeroVal{Type: &ir.IntType{}}, &ir.FuncLit{}, &ir.MakeChan{Elem: &ir.IntType{}}} {
+		if !initOrderFree(x) {
+			t.Errorf("%T: want order-free", x)
+		}
 	}
-	if e.refsDeferred(nil) {
-		t.Error("nil expr → not deferred")
+	for _, x := range []ir.Expr{
+		&ir.Call{Fun: idn("f")}, &ir.ChanRecv{Chan: idn("c")},
+		&ir.IndexExpr{X: idn("s"), Index: lit}, &ir.BuiltinCall{Name: "len"},
+	} {
+		if initOrderFree(x) {
+			t.Errorf("%T: want not order-free", x)
+		}
 	}
 }
 
@@ -207,8 +226,8 @@ func TestErrorTypeName(t *testing.T) {
 }
 
 // TestStdlibEdgeBranches covers the remaining error/edge arms of the
-// new emit paths: out-call with a non-ident LHS, refsDeferred over all
-// node kinds, sliceElemForExpr on non-idents, and append of an unknown
+// new emit paths: out-call with a non-ident LHS,
+// sliceElemForExpr on non-idents, and append of an unknown
 // slice type.
 func TestStdlibEdgeBranches(t *testing.T) {
 	t.Parallel()
@@ -235,27 +254,7 @@ func TestStdlibEdgeBranches(t *testing.T) {
 		t.Fatalf("non-ident out-call LHS: err = %v", err)
 	}
 
-	// refsDeferred over every node kind.
 	e := newEmitter("p", &ir.File{})
-	e.deferredDecls = map[string]bool{"d": true}
-	deep := []ir.Expr{
-		&ir.UnaryOp{Op: "-", X: idn("d")},
-		&ir.Selector{X: idn("d"), Sel: "F"},
-		&ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{idn("d")}},
-		&ir.MapLit{Key: &ir.IntType{}, Value: &ir.IntType{}, Entries: []*ir.MapEntry{
-			{Key: litInt("1"), Value: idn("d")},
-		}},
-		&ir.StructLit{TypeName: "S", Fields: []*ir.StructLitField{{Name: "F", Value: idn("d")}}},
-		&ir.MakeChan{Elem: &ir.IntType{}, Capacity: idn("d")},
-		&ir.TypeAssert{X: idn("d"), Type: &ir.IntType{}},
-		&ir.SliceExpr{X: idn("d"), Low: litInt("0"), High: idn("d")},
-		&ir.ChanRecv{Chan: idn("d")},
-	}
-	for i, x := range deep {
-		if !e.refsDeferred(x) {
-			t.Errorf("refsDeferred(deep[%d] %T) = false, want true", i, x)
-		}
-	}
 
 	// sliceElemForExpr: non-ident and non-slice misses.
 	if _, ok := e.sliceElemForExpr(litInt("1")); ok {
@@ -767,7 +766,8 @@ func TestNetDialAndMethodCalls(t *testing.T) {
 		"Conn.all.Read (Buf, N, Err2);",
 		"Conn.all.Write (Buf);",
 		"Conn.all.Close;",
-		"Ip : Gada.Std.Net.IP := Gada.Std.Net.Parse_IP (\"127.0.0.1\");",
+		"Ip : Gada.Std.Net.IP;",
+		"Ip := Gada.Std.Net.Parse_IP (\"127.0.0.1\");",
 		"Gada.Std.Net.Parse_IP (\"127.0.0.1\")",
 		"Ip.To_String",
 	} {
@@ -1250,7 +1250,8 @@ func TestHTTPServerLowering(t *testing.T) {
 		"Gada.Std.Http.Handle_Func (\"/echo\", Echo'Access);",
 		"W.all.Write (B, Gada_N, Gada_Err);",
 		"W.all.Write (B, N, Err2);",
-		"Err : Gada.Std.Errors.Error_Access := Gada.Std.Http.Listen_And_Serve (\"127.0.0.1:18099\");",
+		// after the Write above it, not in the declarative part
+		"W.all.Write (B, N, Err2); Err := Gada.Std.Http.Listen_And_Serve (\"127.0.0.1:18099\");",
 		"with Gada.Std.Http;",
 	} {
 		if !strings.Contains(out, want) {

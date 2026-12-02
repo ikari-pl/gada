@@ -105,11 +105,13 @@
 --  for CPU count introspection, and Ada.Containers for the queues.
 
 with Ada.Containers.Doubly_Linked_Lists;
+with Ada.Finalization;
 with Ada.Unchecked_Deallocation;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
 with Gada.Async.Context;
+with Gada.Core.Memory;
 with Gada.Core.Process;
 use type System.Address;
 
@@ -178,6 +180,9 @@ package body Gada.Async.Scheduler is
       --  it. Null_Address for no-arg spawns. The body owns the pointed-
       --  at block's lifetime (the generated Go_Worker frees it after
       --  unpacking), so the scheduler does not reclaim it on reap.
+      --  Records come from the collector's scanned pool (see the spec),
+      --  so a collected payload stays alive while the goroutine waits
+      --  to start.
       Local_Storage       : System.Address := System.Null_Address;
       Local_Storage_Final : Storage_Finalizer := null;
       --  Opaque per-goroutine slot + its reclaimer (see the spec's
@@ -539,7 +544,38 @@ package body Gada.Async.Scheduler is
 
    task type Worker_Task (Idx : Active_Worker_Index);
 
+   --  ## Collector registration of worker threads
+   --
+   --  Goroutines allocate collected memory (slices, maps) and keep
+   --  pointers to it on their stacks, all on worker threads. libgc
+   --  stops and scans only threads registered with it, and GNAT creates
+   --  task threads with plain pthread_create, which libgc does not
+   --  intercept — so each worker registers itself for as long as it
+   --  runs. A controlled guard, so the thread is unregistered however
+   --  the task body ends: libgc would otherwise go on trying to stop a
+   --  thread that no longer exists.
+   type Collector_Registration is
+     new Ada.Finalization.Limited_Controlled with null record;
+
+   overriding procedure Initialize (R : in out Collector_Registration);
+   overriding procedure Finalize (R : in out Collector_Registration);
+
+   overriding procedure Initialize (R : in out Collector_Registration) is
+      pragma Unreferenced (R);
+   begin
+      Gada.Core.Memory.Register_Thread;
+   end Initialize;
+
+   overriding procedure Finalize (R : in out Collector_Registration) is
+      pragma Unreferenced (R);
+   begin
+      Gada.Core.Memory.Unregister_Thread;
+   end Finalize;
+
    task body Worker_Task is
+      Registration : Collector_Registration;
+      pragma Unreferenced (Registration);
+
       --  Worker-local SPSC list of YIELDED goroutines bound to this
       --  worker. Same OS thread is both producer (YIELDED case-arm
       --  below) and consumer (loop top); no protected lock needed.
@@ -691,6 +727,10 @@ package body Gada.Async.Scheduler is
          raise Program_Error
            with "Gada.Async.Scheduler.Init called twice without Shutdown";
       end if;
+      --  The collector must be initialised, with thread registration
+      --  enabled, before the first worker registers (and from the main
+      --  thread, which this is); see Collector_Registration.
+      Gada.Core.Memory.Initialize;
       Run_Queue.Reset_Lifecycle;
       Run_Queue.Set_Initialised (True);
       The_Workers := new Worker_Array (1 .. Effective_Workers);
@@ -735,17 +775,17 @@ package body Gada.Async.Scheduler is
      (Body_Proc : Goroutine_Body;
       Closure   : System.Address) return Goroutine_Id
    is
-      G : Goroutine_Access := new Goroutine_Record;
+      G : Goroutine_Access;
    begin
-      --  Both failure paths below — Init not called, or libco's
-      --  co_create raising Storage_Error inside Make — would otherwise
-      --  leak the just-allocated Goroutine_Record. Free it explicitly
+      --  Check Init before allocating: the record's pool initialises the
+      --  collector, which must not happen on a task that may end. Make
+      --  failing below would leak the record, so it is freed there
       --  before re-raising.
       if not Run_Queue.Is_Initialised then
-         Free_Goroutine (G);
          raise Program_Error
            with "Gada.Async.Scheduler.Spawn called before Init";
       end if;
+      G := new Goroutine_Record;
       G.Body_Proc     := Body_Proc;
       G.Spawn_Closure := Closure;
       G.State         := READY;

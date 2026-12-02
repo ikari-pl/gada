@@ -15,6 +15,7 @@ with Ada.Strings;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Gada.Async.Scheduler;
+with Gada.Core.Memory;
 with Gada.Std.Bytes; use Gada.Std.Bytes;
 with Gada.Std.Errors;
 with Gada.Std.Net; use Gada.Std.Net;
@@ -78,6 +79,9 @@ package body Net_Suite is
       Register_Routine (T, Test_IP_Nil_Equal'Access, "IP nil/Equal");
       Register_Routine (T, Test_Lookup_Host'Access, "LookupHost");
       Register_Routine (T, Test_TCP_Echo'Access, "TCP echo round-trip");
+      Register_Routine
+        (T, Test_Blocked_Calls_Survive_Collections'Access,
+         "accept and read blocked on a worker survive collections");
       Register_Routine (T, Test_TCP_Errors'Access, "TCP error paths");
       Register_Routine (T, Test_UDP'Access, "UDP packet round-trip");
       Register_Routine (T, Test_Listen_Errors'Access, "Listen error paths");
@@ -85,6 +89,78 @@ package body Net_Suite is
 
    overriding function Name (T : Net_Test) return AUnit.Message_String is
      (AUnit.Format ("Gada.Std.Net suite (PKG=stdlib.net)"));
+
+   --  On Linux libgc stops a registered thread with a signal; a blocked
+   --  accept(2) or recv(2) must be restarted, not fail with EINTR.
+   Blocked_Got : Natural := 0;
+   pragma Volatile (Blocked_Got);
+   Blocked_Failed : Boolean := False;
+   pragma Volatile (Blocked_Failed);
+   Blocked_Accepted : Boolean := False;
+   pragma Volatile (Blocked_Accepted);
+
+   procedure Blocked_Server is
+      C   : Conn;
+      Err : Errors.Error_Access;
+      Buf : Byte_Slice := Pad (8);
+      N   : Natural := 0;
+   begin
+      The_Listener.all.Accept_K (C, Err);
+      Blocked_Failed := Err /= null;
+      Blocked_Accepted := True;
+      if not Blocked_Failed then
+         C.all.Read (Buf, N, Err);
+         Blocked_Failed := Err /= null;
+         Blocked_Got := N;
+         C.all.Close;
+      end if;
+   end Blocked_Server;
+
+   procedure Test_Blocked_Calls_Survive_Collections
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      L   : Listener;
+      C   : Conn;
+      Err : Errors.Error_Access;
+      N   : Natural;
+      G   : Scheduler.Goroutine_Id;
+      pragma Unreferenced (G);
+
+      procedure Collect_A_While is
+      begin
+         for I in 1 .. 20 loop
+            delay 0.005;
+            Gada.Core.Memory.Collect;
+         end loop;
+      end Collect_A_While;
+   begin
+      Listen ("tcp", "127.0.0.1:0", L, Err);
+      Assert (Err = null, "listen: " & Err_Text (Err));
+      The_Listener := L;
+      declare
+         Addr : constant String := L.all.Addr;
+      begin
+         Scheduler.Init (Workers => 1);
+         G := Scheduler.Spawn (Blocked_Server'Access);
+         Collect_A_While;
+         Dial ("tcp", Addr, C, Err);
+         Assert (Err = null, "dial: " & Err_Text (Err));
+      end;
+      for I in 1 .. 1000 loop
+         exit when Blocked_Accepted;
+         delay 0.005;
+      end loop;
+      Collect_A_While;
+      C.all.Write (To_Bytes ("hello"), N, Err);
+      Assert (Err = null and then N = 5, "write: " & Err_Text (Err));
+      Scheduler.Shutdown;
+      C.all.Close;
+      L.all.Close;
+      Assert (not Blocked_Failed and then Blocked_Got = 5,
+              "blocked accept/read across collections: got"
+              & Blocked_Got'Image);
+   end Test_Blocked_Calls_Survive_Collections;
 
    procedure Test_Parse_IP_V4 (T : in out AUnit.Test_Cases.Test_Case'Class)
    is

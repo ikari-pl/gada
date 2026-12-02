@@ -44,10 +44,7 @@ import (
 // subpFrame is the per-subprogram emitter state that emitting a nested
 // literal must not disturb.
 type subpFrame struct {
-	pendingRecvs     []pendingChanRecv
-	pendingAsserts   []pendingTypeAssert
-	pendingHead      []pendingHeadInit
-	deferredDecls    map[string]bool
+	pending          []func()
 	unboundedStrings map[string]bool
 	localTypes       map[string]ir.Type
 	curFn            *ir.Function
@@ -62,10 +59,7 @@ type subpFrame struct {
 
 func (e *emitter) saveFrame() subpFrame {
 	return subpFrame{
-		pendingRecvs:     e.pendingRecvs,
-		pendingAsserts:   e.pendingAsserts,
-		pendingHead:      e.pendingHead,
-		deferredDecls:    e.deferredDecls,
+		pending:          e.pending,
 		unboundedStrings: e.unboundedStrings,
 		localTypes:       e.localTypes,
 		curFn:            e.curFn,
@@ -80,10 +74,7 @@ func (e *emitter) saveFrame() subpFrame {
 }
 
 func (e *emitter) restoreFrame(f subpFrame) {
-	e.pendingRecvs = f.pendingRecvs
-	e.pendingAsserts = f.pendingAsserts
-	e.pendingHead = f.pendingHead
-	e.deferredDecls = f.deferredDecls
+	e.pending = f.pending
 	e.unboundedStrings = f.unboundedStrings
 	e.localTypes = f.localTypes
 	e.curFn = f.curFn
@@ -454,8 +445,8 @@ func mentionsDeep(stmts []ir.Stmt, name string) bool {
 // hide); such a variable, or a define of another shape, stays where it
 // is and checkDeferLocals rejects the deferred call. stop is the head
 // run's extra stop predicate (splitDecls).
-func hoistDeferCaptures(fn *ir.Function, stop ...func(*ir.Assign) bool) *ir.Function {
-	decls, _ := splitDecls(fn.Body, stop...)
+func (e *emitter) hoistDeferCaptures(fn *ir.Function, stop ...func(*ir.Assign) bool) *ir.Function {
+	decls, _ := e.splitDecls(fn.Body, stop...)
 	head := declNames(decls)
 	var need []string
 	seen := map[string]bool{}
@@ -483,6 +474,11 @@ func hoistDeferCaptures(fn *ir.Function, stop ...func(*ir.Assign) bool) *ir.Func
 			}
 			t := declaredType(a)
 			if _, lit := a.RHS[0].(*ir.FuncLit); lit || t == nil || mentionsDeep(body[:i], n) {
+				break
+			}
+			// Ada cannot declare a class-wide or limited object bare
+			// and assign it later.
+			if nt, ok := t.(*ir.NamedType); ok && e.interfaceNames[nt.Name] || e.needsValueAtDecl(a) {
 				break
 			}
 			front = append(front, &ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: n}}, Define: true,

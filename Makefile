@@ -250,6 +250,12 @@ example:
 conformance:
 	$(ROOT)/tools/conformance.sh $(CASE)
 
+# `conformance-retry-test` — regression test for the harness's re-run
+# rule: a racing Go passes, a deterministic mismatch still fails.
+.PHONY: conformance-retry-test
+conformance-retry-test:
+	$(ROOT)/tools/conformance_retry_test.sh
+
 # `ci` is the gate every PR must pass. Order matters: lint first (cheap,
 # fails fast on style nits), then test (catches functional regressions),
 # then coverage + gate (catches under-tested code), then roadmap consistency

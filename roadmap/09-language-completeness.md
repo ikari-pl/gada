@@ -422,8 +422,8 @@ a numbered phase.
         clauses and `select` cases, are rejected and logged in
         `docs/imperfections.md`.
 
-  - [ ] **Collector roots for goroutines**
-        *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-async-cothreads*`, `runtime/src/gada-core-memory*`, `runtime/tests/`
+  - [x] **Collector roots for goroutines**
+        *Files:* `runtime/src/gada-async-{scheduler,context}.*`, `runtime/src/gada-core-memory*`, `runtime/src/gada_core_memory_roots.c`, `runtime/tests/`
         *Verify:* `make test` (new collector-root tests in the scheduler and memory suites) and `make coverage-gate`
         *Done when:* scheduler worker threads register with libgc.
         Cothread stacks are scanned, and the live stack is reported to
@@ -433,6 +433,20 @@ a numbered phase.
         not-yet-started goroutine, forces `GC_gcollect`, and checks that
         it survives. This is the precondition in ADR-0013 decision 8,
         and it must land before escaping closures.
+
+  - [ ] **Context switches on different workers do not serialise**
+        *Files:* `runtime/src/gada_core_memory_roots.c`, `runtime/src/gada-async-context.*`, `runtime/bench/scheduler_bench.adb`
+        *Verify:* `make -C runtime bench | awk '/Scheduler_Yield-/ {a=$3} /Scheduler_Yield_8W-/ {b=$3} END {print a, b; exit !(b > 0 && b <= a)}'`
+        and `make test`
+        *Done when:* independent goroutines on different workers no
+        longer wait for each other on every switch, and the
+        collector-root tests still pass on macOS and Linux. Today the
+        switch holds libgc's allocator lock and `Switch_To` goes through
+        one protected object (`docs/imperfections.md`, "Context switches
+        on different workers serialise"). A candidate is a per-worker
+        flag or lock that the collector waits on before it stops the
+        world. This is throughput only; it does not block the closures
+        items.
 
   - [ ] **Escaping closures as GC-allocated closure objects**
         *Files:* `runtime/src/gada-core-funcs.*`, `runtime/src/gada-async-scheduler.*`, `compiler/internal/{translate,emit}`, cases `lang_closure_escape`, `lang_go_closure`, `lang_goroutine_closure`, `lang_closure_loopvar`, `lang_closure_string_capture`
@@ -749,7 +763,7 @@ a numbered phase.
         the corpus yet: the KNOWN_FAILURES ratchet needs a stable
         result. The same recursion in main runs on the process stack and
         passes. Order: first a guard page below every goroutine stack
-        (an mmap-based `LIBCO_MALLOC`/`LIBCO_FREE` pair with a
+        (an mmap-based stack in `gada_core_memory_roots.c` with a
         `PROT_NONE` low page, as libco's OpenBSD path already maps its
         stacks; check libgc root registration for the stacks), which
         makes overflow deterministic and lets the case join

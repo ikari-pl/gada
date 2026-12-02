@@ -2023,9 +2023,8 @@ func TestEmitTypeSwitchDefaultArmVar(t *testing.T) {
 	}
 }
 
-// TestCommaOKAssertDrainOrder pins the head-of-body queue drain order:
-// all pending comma-ok receives first, then all pending comma-ok
-// assertions, each in source order — before any body statement.
+// TestCommaOKAssertDrainOrder pins that head-of-body comma-ok receives
+// and assertions run in source order, before any body statement.
 func TestCommaOKAssertDrainOrder(t *testing.T) {
 	t.Parallel()
 	speaker := &ir.TypeDecl{Name: "Speaker", Underlying: &ir.InterfaceType{Methods: []*ir.MethodSig{{Name: "Speak"}}}}
@@ -2039,8 +2038,7 @@ func TestCommaOKAssertDrainOrder(t *testing.T) {
 				{Name: "s", Type: &ir.NamedType{Name: "Speaker"}},
 			},
 			Body: []ir.Stmt{
-				// Source order: assert, recv, assert — the drain must
-				// still emit the receive first, then both assertions.
+				// Source order: assert, recv, assert.
 				&ir.Assign{Define: true, LHS: []ir.Expr{idn("d"), idn("ok1")},
 					RHS: []ir.Expr{&ir.TypeAssert{X: idn("s"), Type: &ir.NamedType{Name: "Dog"}, CommaOK: true}}},
 				&ir.Assign{Define: true, LHS: []ir.Expr{idn("v"), idn("ok2")},
@@ -2061,8 +2059,8 @@ func TestCommaOKAssertDrainOrder(t *testing.T) {
 	if recv < 0 || assert1 < 0 || assert2 < 0 {
 		t.Fatalf("missing drain statements, got:\n%s", got)
 	}
-	if recv >= assert1 || assert1 >= assert2 {
-		t.Fatalf("drain order = recv@%d assert1@%d assert2@%d, want recv < assert1 < assert2:\n%s", recv, assert1, assert2, got)
+	if assert1 >= recv || recv >= assert2 {
+		t.Fatalf("drain order = recv@%d assert1@%d assert2@%d, want assert1 < recv < assert2:\n%s", recv, assert1, assert2, got)
 	}
 }
 

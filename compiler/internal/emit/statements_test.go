@@ -946,3 +946,204 @@ func main() {
 		"null;",
 		"end;")
 }
+
+// A define after one initialised by a body statement (receive, comma-ok,
+// out-call) must run after it, not in the declarative part.
+func TestEmitDefinesAfterBodyInitKeepSourceOrder(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+
+func pair() (int, int) { return 1, 2 }
+func one() int         { return 1 }
+
+func f(c chan int, d chan int) int {
+	x := <-c
+	bad := x
+	k := 7
+	n, ok := <-d
+	a, b := pair()
+	_, p := one(), one()
+	if ok {
+		return bad + k + n + a + b + p
+	}
+	return 0
+}
+
+func main() { println(f(make(chan int, 1), make(chan int, 1))) }
+`)
+	wantInOrder(t, out,
+		"Bad : Gada.Core.Ints.Int;",
+		"K : Gada.Core.Ints.Int := 7;",
+		"P : Gada.Core.Ints.Int;",
+		"begin",
+		"Receive (C, X, Gada_Discard_OK);",
+		"Bad := X;",
+		"Receive (D, N, Ok);",
+		"Pair (A, B);",
+		": constant Gada.Core.Ints.Int := One;",
+		"P := One;",
+		"if Ok then")
+}
+
+// A queued initialiser reads the outer variable, not one a later define
+// of the same Go block shadows it with, at the head of a body and inside
+// one.
+func TestEmitDefineShadowingQueuedReadOpensBlock(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"", "c <- 1\n"} {
+		out := mustGoToAda(t, `package main
+
+var n = 5
+
+func f(c chan int) int {
+	`+prefix+`x := <-c
+	y := n
+	n := 100
+	return x + y + n
+}
+
+func main() { println(f(make(chan int, 2))) }
+`)
+		wantInOrder(t, out, "Receive (C, X, Gada_Discard_OK);", "Y := N;", "declare", "N : Gada.Core.Ints.Int := 100;")
+	}
+}
+
+// Queued string and slice defines are declared with their zero value and
+// assigned after the receive.
+func TestEmitQueuedStringAndSliceDefines(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+
+func name() string { return "a" }
+func list() []int  { return []int{1} }
+
+func f(c chan int) int {
+	x := <-c
+	s := name()
+	l := list()
+	println(s)
+	return x + l[0]
+}
+
+func main() { println(f(make(chan int, 1))) }
+`)
+	wantInOrder(t, out,
+		`S : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
+		"begin",
+		"Receive (C, X, Gada_Discard_OK);",
+		"S := Ada.Strings.Unbounded.To_Unbounded_String (Name);",
+		"L := List;")
+}
+
+// A deferred literal may capture a class-wide variable whose define has to
+// stay behind a body statement: the Defer_Block goes into the block that
+// declares it, in a function and in main.
+func TestEmitDeferCaptureOfLateInterface(t *testing.T) {
+	t.Parallel()
+	const body = `{
+	a, b := two()
+	q := mk()
+	defer func() { println(q.area()) }()
+	println(a, b)
+}
+`
+	for name, src := range map[string]string{"f": "func f() " + body + "func main() { f() }\n", "main": "func main() " + body} {
+		pkg := mustTranslate(t, `package main
+
+type shape interface{ area() int }
+type square struct{ side int }
+
+func (s square) area() int { return s.side }
+func mk() shape            { return square{3} }
+func two() (int, int)      { return 1, 2 }
+
+`+src)
+		files, err := PackageFiles(pkg)
+		if err != nil {
+			t.Fatalf("%s: emit: %v", name, err)
+		}
+		file := "main_types.adb"
+		if name == "main" {
+			file = "main.adb"
+		}
+		wantInOrder(t, files[file], "Two (A, B);", "declare", "Q : Shape'Class := Mk;", "Gada_Defer_1 :", "begin")
+	}
+}
+
+// A capture the late run does not declare is still rejected.
+func TestEmitDeferCaptureAfterStatementRejected(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+
+type shape interface{ area() int }
+type square struct{ side int }
+
+func (s square) area() int { return s.side }
+func mk() shape            { return square{3} }
+
+func f() {
+	println(1)
+	println(2)
+	q := mk()
+	defer func() { println(q.area()) }()
+}
+
+func main() { f() }
+`)
+	if _, err := PackageFiles(pkg); err == nil || !strings.Contains(err.Error(), "a deferred call reads `q`") {
+		t.Fatalf("want the deferred-capture diagnostic, got %v", err)
+	}
+}
+
+// A class-wide object cannot be declared without its value, so the
+// define opens a block after the receive, at the head of a body and
+// inside one.
+func TestEmitInterfaceDefineAfterRecvOpensBlock(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"", "c <- 1\n"} {
+		pkg := mustTranslate(t, `package main
+
+type shape interface{ area() int }
+type square struct{ side int }
+
+func (s square) area() int { return s.side }
+func mk(n int) shape       { return square{n} }
+
+func f(c chan int) int {
+	`+prefix+`x := <-c
+	s := mk(x)
+	return s.area()
+}
+
+func main() { println(f(make(chan int, 1))) }
+`)
+		files, err := PackageFiles(pkg)
+		if err != nil {
+			t.Fatalf("emit: %v", err)
+		}
+		wantInOrder(t, files["main_types.adb"], "Receive (C, X, Gada_Discard_OK);", "declare", "S : Shape'Class := Mk (X);")
+	}
+}
+
+// The stdlib ports' limited types cannot be assigned either.
+func TestEmitLimitedDefineAfterRecvOpensBlock(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+)
+
+func main() {
+	c := make(chan int, 1)
+	c <- 1
+	x := <-c
+	key := []byte("k")
+	mac := hmac.New(sha256.New, key)
+	mac.Write(key)
+	println(x)
+}
+`)
+	wantInOrder(t, out, "Key := ", "declare", "Mac : Gada.Std.Crypto.Hmac.Hmac := Gada.Std.Crypto.Hmac.New_K")
+}

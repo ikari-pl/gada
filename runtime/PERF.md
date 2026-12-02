@@ -95,6 +95,43 @@ bench`. The B/op column reports 0 across all three rows because
 benchstat-format `B/op` column is computed from `GC_get_total_bytes`
 deltas which exclude that pool — see Phase 2 ledger note above.
 
+### Collector-aware context switch (2026-12-02)
+
+Every switch now takes libgc's allocator lock (ADR-0013, "Collector
+roots") and restores the goroutine's secondary stack. `make -C runtime
+bench` on the dev host, with other load on the machine:
+`Scheduler_Yield` 281 ns, `Scheduler_Yield_8W` 1028 ns
+(32 goroutines on 8 workers, wall time over all yields).
+
+Scaling, from a throwaway program: W workers, four goroutines each,
+300,000 yields per goroutine, best of three. Values are wall time divided
+by all yields, so perfect scaling would divide the first column by W.
+"Before" is 2ab32f3, which had no collector roots. The Linux numbers are
+from an emulated amd64 container.
+
+| ns per yield | 1 worker | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| macOS arm64, before | 196 | 256 | 481 | 537 |
+| macOS arm64, after | 279 | 384 | 696 | 958 |
+| Linux amd64, before | 277 | 356 | 514 | 675 |
+| Linux amd64, after | 368 | 550 | 1005 | 1504 |
+
+Spawning and collecting, same host, one `make -C runtime bench` run each
+(load average 6 to 10, so treat differences under about 10% as noise).
+"Before" is a939dd8, which has no collector roots.
+
+| ns per operation | before | after |
+|---|---:|---:|
+| `Scheduler_Spawn_1W` (spawn to reap, 1 worker) | 3214 | 4513 |
+| `Scheduler_Spawn_NW` (one worker per CPU) | 8510 | 9246 |
+| `Scheduler_GC_10K_Parked` (one collection, 10,000 parked goroutines) | - | 7,525,793 |
+
+Yields did not scale with workers before either: `Context.Switch_To` goes
+through one protected object. The allocator lock is a second
+process-wide lock on the same path. Tracked in
+`roadmap/09-language-completeness.md`, "Context switches on different
+workers do not serialise".
+
 ## How to add a row
 
 1. Implement the unit under test in `runtime/src/`.

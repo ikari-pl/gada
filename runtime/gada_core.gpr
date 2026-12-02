@@ -115,12 +115,9 @@ library project Gada_Core is
       --     docs/incidents/2026-05-03-scheduler-3b-multi-worker-race
       --     (the second-pass diagnosis under "TLS replacement found
       --     the C-side LIBCO_MP issue").
-      --  Coverage switches do not propagate to C — gcov works on
-      --     C too, but the gada_core coverage gate scopes only
-      --     runtime/src/*.{adb,ads} (tools/coverage_thresholds.toml),
-      --     so libco's lines do not enter the denominator. Keeping
-      --     the C side opt'd-in to coverage instrumentation would
-      --     just add noise.
+      --  Coverage switches go to GADA's own C file only (below), never
+      --     to vendored libco: it is upstream code, and its lines stay
+      --     out of the coverage gate's denominator.
       --  -Dthread_local=__thread overrides settings.h's lookup logic.
       --     Settings.h's C11 branch does `#include <threads.h>`, which
       --     doesn't exist on macOS (Apple's libc never shipped the C11
@@ -133,6 +130,13 @@ library project Gada_Core is
                      "-DLIBCO_MP",
                      "-Dthread_local=__thread");
       for Default_Switches ("C") use C_Switches;
+      case Build_Mode is
+         when "normal" =>
+            null;
+         when "coverage" =>
+            for Switches ("gada_core_memory_roots.c") use
+              C_Switches & ("-fprofile-arcs", "-ftest-coverage");
+      end case;
    end Compiler;
 
    --  No `package Linker` here.

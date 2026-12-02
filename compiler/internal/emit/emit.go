@@ -5466,6 +5466,17 @@ func (e *emitter) emitCallStmt(c *ir.Call) {
 		e.emitDiscardedMultiCall(c)
 		return
 	}
+	if len(c.ResultTypes) == 1 {
+		// A user single-result call whose result is discarded (`f()`
+		// as a statement): f is an Ada function, which Ada cannot
+		// call as a statement, so it lowers like `_ = f()`.
+		e.emitBlankAssign(&ir.Assign{
+			LHS:   []ir.Expr{&ir.Ident{Name: "_"}},
+			RHS:   []ir.Expr{c},
+			Types: c.ResultTypes,
+		})
+		return
+	}
 	fun := e.emitExpr(c.Fun)
 	args := make([]string, 0, len(c.Args))
 	for _, a := range c.Args {

@@ -65,4 +65,11 @@ package Gada.Core.Memory.Stacks is
    --  the secondary stack of Low, the stack entered, current.
    procedure Entered (Low : System.Address);
 
+   --  The entry point Make stored for the coroutine on stack Low.
+   procedure Set_Entry (Low, Entry_Point : System.Address);
+   function Entry_Of (Low : System.Address) return System.Address;
+
+   --  The handle of the stack that first switched to Low.
+   function Exit_Of (Low : System.Address) return System.Address;
+
 end Gada.Core.Memory.Stacks;

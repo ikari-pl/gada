@@ -86,4 +86,7 @@ package Scheduler_Suite is
    procedure Test_Worker_Allocation_Stress_Under_Collection
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 
+   procedure Test_Collections_During_Switches
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+
 end Scheduler_Suite;

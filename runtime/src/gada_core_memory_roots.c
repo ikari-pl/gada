@@ -68,6 +68,7 @@
  */
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -87,7 +88,9 @@ extern int GC_register_my_thread(const struct GC_stack_base *);
 extern int GC_unregister_my_thread(void);
 extern int GC_thread_is_registered(void);
 extern void *GC_get_my_stackbottom(struct GC_stack_base *);
-extern void GC_set_stackbottom(void *, const struct GC_stack_base *);
+typedef void (*GC_sp_corrector_proc)(void **, void *);
+extern void GC_set_sp_corrector(GC_sp_corrector_proc);
+extern GC_sp_corrector_proc GC_get_sp_corrector(void);
 extern void GC_alloc_lock(void);
 extern void GC_alloc_unlock(void);
 extern void GC_push_all_eager(void *, void *);
@@ -122,8 +125,10 @@ typedef struct gada_stack {
     char *hi;    /* cold end (stacks grow down on every v1 target) */
     void *sp;    /* stack pointer saved when it was switched away from;
                     NULL while it has never run */
-    int running; /* 1 while some thread executes on it */
     ss_stack *secondary; /* its secondary stack */
+    void *entry;   /* a coroutine's entry, until it takes it */
+    void *exit_to; /* the libco handle first switched from into it */
+    int running;   /* set during a collection: a stopped thread is on it */
 } gada_stack;
 
 /* A coroutine stack is one malloc block: this header, then the stack
@@ -148,21 +153,26 @@ static gada_block *blocks_head = NULL;
 static GC_push_other_roots_proc previous_push = NULL;
 
 /* Per-OS-thread switching state. */
-typedef struct {
+typedef struct gada_thread_state {
+    struct gada_thread_state *prev_thread;
+    struct gada_thread_state *next_thread;
+    pthread_t id;
+    void *live_sp;     /* during a collection: where the thread stopped */
+    gada_stack *live;  /* and the coroutine stack that lies in, or NULL */
+    gada_stack *leaving; /* the stack the latest switch came from */
     int registered;    /* thread is registered with the collector and its
                           own stack is in stacks_head */
-    void *gc_handle;   /* GC_get_my_stackbottom's handle, for
-                          GC_set_stackbottom */
     void *native_co;   /* libco handle of this thread's own stack (the
                           handle that was active at the first switch) */
     gada_stack native; /* this thread's own stack */
     gada_stack *current;
-    int switch_locked; /* a switch into the running stack still holds the
-                          allocator lock */
     int checked;       /* an unregistered thread asked libgc once */
 } gada_thread_state;
 
 static __thread gada_thread_state ts;
+
+/* Every registered thread. Changed only under the allocator lock. */
+static gada_thread_state *threads_head = NULL;
 
 static void link_stack(gada_stack *s)
 {
@@ -206,11 +216,52 @@ static void push_secondary(ss_stack *ss, int running)
    scanned block. Runs with the allocator lock held and the world stopped.
    A running stack is scanned by libgc itself through its thread (sp ..
    the bottom Switch recorded). */
+static int on_coroutine(const gada_stack *s, const gada_thread_state *t,
+                        const char *sp)
+{
+    return s != NULL && s != &t->native
+           && sp >= (const char *)s + GADA_STACK_HDR && sp <= s->hi;
+}
+
+/* libgc's stack pointer corrector: called for every thread it scans, with
+   the lock held and the world stopped. */
+static void correct_sp(void **sp, void *id)
+{
+    gada_thread_state *t;
+
+    for (t = threads_head; t != NULL; t = t->next_thread)
+        if (pthread_equal(t->id, (pthread_t)id))
+            break;
+    if (t == NULL)
+        return;
+    if (on_coroutine(t->current, t, *sp))
+        t->live = t->current;
+    else if (on_coroutine(t->leaving, t, *sp))
+        t->live = t->leaving;
+    else {
+        t->native.running = 1;
+        return;
+    }
+    t->live->running = 1;
+    t->live_sp = *sp;
+    *sp = t->native.sp;
+}
+
 static void push_roots(void)
 {
     gada_stack *s;
     gada_block *b;
+    gada_thread_state *t;
 
+    for (t = threads_head; t != NULL; t = t->next_thread)
+        t->live = NULL;
+    for (s = stacks_head; s != NULL; s = s->next)
+        s->running = 0;
+    if (previous_push != NULL)
+        previous_push();
+    for (t = threads_head; t != NULL; t = t->next_thread)
+        if (t->live != NULL)
+            GC_push_all_eager(t->live_sp, t->live->hi);
     for (s = stacks_head; s != NULL; s = s->next) {
         if (!s->running && s->sp != NULL)
             GC_push_all_eager(s->sp, s->hi);
@@ -221,8 +272,6 @@ static void push_roots(void)
     }
     for (b = blocks_head; b != NULL; b = b->next)
         GC_push_all_eager(b->payload, b->payload + b->size);
-    if (previous_push != NULL)
-        previous_push();
 }
 
 /* Record the calling (registered) thread's own stack as a scannable
@@ -231,14 +280,20 @@ static void attach_thread(void *secondary)
 {
     struct GC_stack_base sb;
 
-    ts.gc_handle = GC_get_my_stackbottom(&sb);
+    GC_get_my_stackbottom(&sb);
     ts.native.hi = (char *)sb.mem_base;
     ts.native.sp = NULL;
-    ts.native.running = 1;
     ts.native.secondary = secondary;
     ts.current = &ts.native;
+    ts.leaving = NULL;
+    ts.id = pthread_self();
     GC_alloc_lock();
     link_stack(&ts.native);
+    ts.prev_thread = NULL;
+    ts.next_thread = threads_head;
+    if (threads_head != NULL)
+        threads_head->prev_thread = &ts;
+    threads_head = &ts;
     GC_alloc_unlock();
     ts.registered = 1;
 }
@@ -256,6 +311,12 @@ static void initialize_once(void)
     previous_push = GC_get_push_other_roots();
     GC_set_push_other_roots(push_roots);
     GC_alloc_unlock();
+    GC_set_sp_corrector(correct_sp);
+    if (GC_get_sp_corrector() != correct_sp) {
+        fputs("fatal error: gada: this libgc has no stack pointer"
+              " corrector\n", stderr);
+        abort();
+    }
     /* Attach the main thread, which GC_init registered: its secondary
        stack must be a root even if it never switches. */
     if (GC_thread_is_registered())
@@ -295,6 +356,12 @@ void gada_gc_unregister_thread(void)
         return;
     GC_alloc_lock();
     unlink_stack(&ts.native);
+    if (ts.prev_thread != NULL)
+        ts.prev_thread->next_thread = ts.next_thread;
+    else
+        threads_head = ts.next_thread;
+    if (ts.next_thread != NULL)
+        ts.next_thread->prev_thread = ts.prev_thread;
     GC_alloc_unlock();
     ts.registered = 0;
     ts.native_co = NULL;
@@ -338,6 +405,8 @@ void *gada_gc_stack_allocate(size_t size, void *secondary,
     s->hi = block + GADA_STACK_HDR + size;
     s->sp = NULL;
     s->running = 0;
+    s->entry = NULL;
+    s->exit_to = NULL;
     GC_alloc_lock();
     link_stack(s);
     GC_alloc_unlock();
@@ -348,6 +417,21 @@ void *gada_gc_stack_allocate(size_t size, void *secondary,
 void *gada_gc_stack_secondary(void *low)
 {
     return ((gada_stack *)((char *)low - GADA_STACK_HDR))->secondary;
+}
+
+void gada_gc_stack_set_entry(void *low, void *entry)
+{
+    ((gada_stack *)((char *)low - GADA_STACK_HDR))->entry = entry;
+}
+
+void *gada_gc_stack_entry(void *low)
+{
+    return ((gada_stack *)((char *)low - GADA_STACK_HDR))->entry;
+}
+
+void *gada_gc_stack_exit(void *low)
+{
+    return ((gada_stack *)((char *)low - GADA_STACK_HDR))->exit_to;
 }
 
 /* Allocate size zeroed bytes that are scanned until released; NULL when
@@ -399,17 +483,6 @@ void gada_gc_stack_free(void *low)
     free(s);
 }
 
-/* Release the allocator lock taken by the switch that brought control to
-   the running stack. Called first thing on a fresh coroutine stack, and
-   by gada_gc_switch when the switching stack is resumed. */
-void gada_gc_stack_entered(void)
-{
-    if (ts.switch_locked) {
-        ts.switch_locked = 0;
-        GC_alloc_unlock();
-    }
-}
-
 typedef void (*gada_switch_proc)(void *target);
 
 /* The frame that switches. Every callee-saved register of the callers is
@@ -423,12 +496,16 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch,
     volatile int marker = 0;
     gada_stack *from;
     gada_stack *to;
-    struct GC_stack_base sb;
 
     /* The first switch on a thread starts on the thread's own stack:
        nothing can run on a coroutine stack before a switch reached it. */
     if (ts.native_co == NULL)
         ts.native_co = from_co;
+    if (to_co != ts.native_co) {
+        gada_stack *t = (gada_stack *)((char *)to_co - GADA_STACK_HDR);
+        if (t->exit_to == NULL)
+            t->exit_to = from_co;
+    }
     if (!ts.registered) {
         /* Workers attach in gada_gc_register_thread and the main thread
            in gada_gc_initialize. A thread libgc learned about some other
@@ -449,18 +526,11 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch,
            ? &ts.native
            : (gada_stack *)((char *)to_co - GADA_STACK_HDR);
     from = ts.current;
-    sb.mem_base = to->hi;
-
-    GC_alloc_lock();
     from->sp = (void *)&marker;
-    from->running = 0;
-    to->running = 1;
+    ts.leaving = from;
     ts.current = to;
-    GC_set_stackbottom(ts.gc_handle, &sb);
-    ts.switch_locked = 1;
+    atomic_signal_fence(memory_order_seq_cst);
     do_switch(to_co);
-    /* Resumed: whoever switched back to this stack left the lock held. */
-    gada_gc_stack_entered();
     (void)marker;
 }
 

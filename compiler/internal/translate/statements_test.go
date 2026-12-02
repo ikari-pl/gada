@@ -411,7 +411,7 @@ var a, b = g()`, "multi-value"},
 		{"unsupported type", `package p
 var z complex128`, "unsupported type"},
 		{"bad initialiser", `package p
-var z = func() int { return 1 }()`, "unsupported expr"},
+var z = func() int { return 1 }()`, "outside a function body escapes"},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {

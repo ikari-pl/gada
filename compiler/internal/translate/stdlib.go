@@ -24,6 +24,14 @@ type translator struct {
 	// the decls can be put in types.Info.InitOrder (blank vars carry
 	// synthetic names, so the name alone does not identify them).
 	varObjs map[*ir.VarDecl]types.Object
+	// lits classifies the function literals of the function being
+	// translated; boundLits maps a local bound once to a non-escaping
+	// literal to that literal; litSeq numbers unbound literals file-wide;
+	// fnStack is the enclosing functions, innermost last (closure.go).
+	lits      map[*ast.FuncLit]*litInfo
+	boundLits map[types.Object]*ir.FuncLit
+	litSeq    int
+	fnStack   []fnCtx
 }
 
 // newTranslator builds the context for one file (the driver loads

@@ -432,7 +432,7 @@ goroutine running on a cothread stack, anything on Linux, and any SPARK
 proof. The first two are settled in the next section; no SPARK proof has
 been run.
 
-## Collector roots (decision 8, implemented 2026-12-02)
+## Collector roots (decision 8, implemented and amended 2026-12-02)
 
 The C layer is `runtime/src/gada_core_memory_roots.c`, reached through
 `Gada.Core.Memory` and its children `Stacks` and `Pools`.
@@ -443,18 +443,20 @@ The C layer is `runtime/src/gada_core_memory_roots.c`, reached through
   `GC_register_my_thread`) and a controlled guard unregisters it.
 - **The running stack.** libgc scans a registered thread from its stack
   pointer to its recorded stack bottom (`GC_push_all_stacks`,
-  `GC_stack_range_for`). Every switch therefore calls
-  `GC_set_stackbottom` with the cold end of the stack being entered.
-  `gc.h` documents the call for coroutine stacks and requires the
-  allocator lock.
+  `GC_stack_range_for`). A `GC_set_sp_corrector` hook sees each thread's
+  stopped stack pointer. When it lies in a coroutine stack, the hook has
+  libgc scan the thread's own stack from where it was left, and the root
+  hook pushes the coroutine stack from that pointer.
 - **Parked stacks**, including a worker's own stack while it runs a
   goroutine, are pushed from the saved stack pointer to the cold end by
   a `GC_set_push_other_roots` hook (`gc_mark.h`), which then calls the
   previous hook, as that interface requires.
-- **Atomicity.** The switch holds the allocator lock (`GC_alloc_lock`)
-  until the other side resumes. A collection holds the same lock from
-  start to finish, so neither the Linux suspend signal nor Darwin's
-  `thread_suspend` can stop a thread between the two updates.
+- **No atomicity needed.** A collection may stop a thread anywhere in a
+  switch, because the live stack is found from the stopped stack pointer,
+  not from the bookkeeping. Before the pointer changes, the stack being
+  left already has its saved pointer and the thread names both stacks.
+  Freeing a stack clears a thread's reference to it. The first version of
+  this change missed that, and the next collection crashed on Linux.
 - **Registers.** libco saves registers in an area that is not scanned,
   so the switch first spills the callee-saved ones to the stack
   (`__builtin_unwind_init`). That frame must stay live: the first
@@ -478,13 +480,19 @@ The C layer is `runtime/src/gada_core_memory_roots.c`, reached through
 Rejected: *uncollectable memory for the stacks* scans all 256 KiB of every
 goroutine and still leaves the thread's recorded bottom wrong;
 *`GC_add_roots` per stack* has the same cost and libgc limits the number
-of root sets; *`GC_set_sp_corrector`* is described in `gc.h` as crude and
-is unsupported on some targets.
+of root sets; *the allocator lock across every switch* (the version first
+shipped, with `GC_set_stackbottom`) made all workers wait for each other.
 
-Cost: on macOS arm64 a yield went from 196 to 279 ns with one worker, and
-from 537 to 958 ns of wall time per yield with eight. Switches on all
-workers contend for one lock. `runtime/PERF.md`, "Collector-aware context
-switch", has the table.
+*`GC_set_sp_corrector`* was first rejected here because `gc.h` calls it
+crude and some targets lack it. It is used after all: the sources of
+8.2.6 and 8.2.12 compile it in on every hosted target (amd64 and arm64,
+Linux and macOS), it was enough to drop the lock, and
+`gada_gc_initialize` stops the program where libgc lacks it.
+
+Cost: on macOS arm64 a yield takes about 110 ns with one worker and 100 ns
+of wall time per yield with eight, against 196 and 537 before there were
+collector roots and 279 and 958 with the lock. `runtime/PERF.md`,
+"Collector-aware context switch", has the tables.
 
 ## Open questions for the owner
 

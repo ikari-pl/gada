@@ -207,9 +207,6 @@ Beyond the subset limits above (full list in
   ADR-0009).
 - **Hosted amd64 and arm64 only** for now: libco's context switch is
   vendored for those two (ADR-0007).
-- **Goroutine switches on different workers wait for each other**: a
-  yield costs about 280 ns with one worker and 960 ns with eight (macOS
-  arm64); results are not affected.
 - **Performance is not the goal**: we expect to be slower than `gc` on
   most workloads, and will report measured ratios against stock Go.
 

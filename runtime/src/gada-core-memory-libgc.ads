@@ -122,8 +122,12 @@ private package Gada.Core.Memory.Libgc is
    pragma Import (C, Gada_Stack_Secondary, "gada_gc_stack_secondary");
    procedure Gada_Stack_Free (Low : System.Address);
    pragma Import (C, Gada_Stack_Free, "gada_gc_stack_free");
-   procedure Gada_Stack_Entered;
-   pragma Import (C, Gada_Stack_Entered, "gada_gc_stack_entered");
+   procedure Gada_Stack_Set_Entry (Low, Entry_Point : System.Address);
+   pragma Import (C, Gada_Stack_Set_Entry, "gada_gc_stack_set_entry");
+   function Gada_Stack_Entry (Low : System.Address) return System.Address;
+   pragma Import (C, Gada_Stack_Entry, "gada_gc_stack_entry");
+   function Gada_Stack_Exit (Low : System.Address) return System.Address;
+   pragma Import (C, Gada_Stack_Exit, "gada_gc_stack_exit");
 
    type Switch_Proc is access procedure (Target : System.Address)
      with Convention => C;

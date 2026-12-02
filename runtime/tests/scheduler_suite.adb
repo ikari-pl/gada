@@ -813,6 +813,10 @@ package body Scheduler_Suite is
          "Init called twice without an intervening Shutdown raises "
          & "Program_Error — the precondition documented on Init");
       Register_Routine
+        (T, Test_Collections_During_Faults'Access,
+         "cells survive collections that stop a goroutine in GNAT's"
+         & " fault handler");
+      Register_Routine
         (T, Test_Collections_During_Switches'Access,
          "cells on goroutine stacks survive collections landing in a"
          & " switch");
@@ -1090,6 +1094,63 @@ package body Scheduler_Suite is
       Assert (Switch_Ran > 0 and then Switch_Bad = 0,
               "goroutines that lost cells:" & Switch_Bad'Image);
    end Test_Collections_During_Switches;
+
+   --  GNAT's SIGSEGV handler runs on an alternate signal stack. A
+   --  collection that stops a worker there must still scan the goroutine.
+   --  The goroutines never yield, so no switch saved a pointer for them,
+   --  and their cells are refilled after every check.
+   Fault_Count : Natural := 0 with Atomic;
+
+   procedure Faulting_Holder;
+   procedure Faulting_Holder is
+      package Bytes is new System.Address_To_Access_Conversions (Integer);
+      Cells : Addr_Array;
+      Refs  : Ref_Array;
+      Sink  : Integer := 0;
+      pragma Volatile (Sink);
+   begin
+      while not Switch_Stop loop
+         Fill (Cells, Refs);
+         for I in 1 .. 200 loop
+            begin
+               Sink := Bytes.To_Pointer
+                 (System.Storage_Elements.To_Address (16)).all;
+            exception
+               when others =>
+                  Fault_Count := Fault_Count + 1;
+            end;
+         end loop;
+         if Intact_Count (Cells) /= N_Cells
+           or else Collected_Count (Refs) /= 0
+         then
+            Switch_Bad := Switch_Bad + 1;
+         end if;
+      end loop;
+   end Faulting_Holder;
+
+   procedure Test_Collections_During_Faults
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      G : Goroutine_Id;
+      pragma Unreferenced (G);
+   begin
+      Switch_Bad  := 0;
+      Switch_Stop := False;
+      Fault_Count := 0;
+      Init (Workers => 3);
+      for I in 1 .. 3 loop
+         G := Spawn (Faulting_Holder'Access);
+      end loop;
+      for I in 1 .. 1_500 loop
+         Gada.Core.Memory.Collect;
+      end loop;
+      Switch_Stop := True;
+      Shutdown;
+      Assert (Fault_Count > 0 and then Switch_Bad = 0,
+              "goroutines that lost cells:" & Switch_Bad'Image
+              & ", faults:" & Fault_Count'Image);
+   end Test_Collections_During_Faults;
 
    procedure Test_Spawn_Before_Init_Raises
      (T : in out AUnit.Test_Cases.Test_Case'Class)

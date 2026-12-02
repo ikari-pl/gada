@@ -23,10 +23,7 @@ with Gada.Async.Context.Libco;
 
 package body Gada.Async.Context is
 
-   --  Hash an Address by treating it as an unsigned integer. libco's
-   --  cothread allocations are page-aligned; using the raw bits is
-   --  fine for the load factors we care about (entry-table size <=
-   --  number of live goroutines, which is bounded by the scheduler).
+   --  The stack header stores the entry as an untyped address.
    function To_Address is new Ada.Unchecked_Conversion
      (Source => Entry_Procedure, Target => System.Address);
    function To_Entry is new Ada.Unchecked_Conversion

@@ -83,7 +83,8 @@ package Gada.Async.Context is
    --  Calling Free on Null_Context is a no-op (idempotent
    --  half-init / half-teardown). Calling Free on the active context
    --  is a precondition violation — libco would free its own stack
-   --  out from under the running code.
+   --  out from under the running code. Free a context that has run on
+   --  the thread that ran it, as the scheduler's workers do.
    procedure Free (C : in out Context)
      with Pre => C = Null_Context or else C /= Active;
 

@@ -116,6 +116,16 @@ from an emulated amd64 container.
 | Linux amd64, before | 277 | 356 | 514 | 675 |
 | Linux amd64, after | 368 | 550 | 1005 | 1504 |
 
+Spawning and collecting, same host, one `make -C runtime bench` run each
+(load average 6 to 10, so treat differences under about 10% as noise).
+"Before" is a939dd8, which has no collector roots.
+
+| ns per operation | before | after |
+|---|---:|---:|
+| `Scheduler_Spawn_1W` (spawn to reap, 1 worker) | 3214 | 4513 |
+| `Scheduler_Spawn_NW` (one worker per CPU) | 8510 | 9246 |
+| `Scheduler_GC_10K_Parked` (one collection, 10,000 parked goroutines) | - | 7,525,793 |
+
 Yields did not scale with workers before either: `Context.Switch_To` goes
 through one protected object. The allocator lock is a second
 process-wide lock on the same path. Tracked in

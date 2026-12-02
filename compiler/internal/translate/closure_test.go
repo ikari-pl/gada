@@ -137,6 +137,9 @@ var z = func() int { return 1 }()`, "outside a function body escapes"},
 		{"self name", `package p
 func g() {}
 func f() { g := func() { g() }; g() }`, "refers to an outer `g`"},
+		{"self name, other case", `package p
+func G() {}
+func f() { g := func() { G() }; g() }`, "refers to an outer `G`"},
 		{"defer nested block", `package p
 func f() {
 	if true {
@@ -160,6 +163,27 @@ func f(g func()) {}`, "func values are not supported yet"},
 				}
 			}
 		})
+	}
+}
+
+// A bound literal's body may use a struct field, or a local of its own,
+// spelled like the binding: neither is hidden by the nested subprogram.
+func TestFuncLitSelfNameNotHidden(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{`package p
+type P struct{ step int }
+func f() int {
+	q := P{step: 3}
+	step := func() int { return q.step + 1 }
+	return step()
+}`, `package p
+func f() int {
+	g := func() int { g := 1; return g }
+	return g()
+}`} {
+		if err := translateErr(t, src); err != nil {
+			t.Errorf("unexpected rejection: %v\n%s", err, src)
+		}
 	}
 }
 

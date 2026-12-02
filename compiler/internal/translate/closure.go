@@ -27,6 +27,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"github.com/gada-lang/gada/compiler/internal/ir"
 )
@@ -206,13 +207,28 @@ func classifyLit(info *types.Info, fl *ast.FuncLit, parents map[ast.Node]ast.Nod
 	}
 	li := &litInfo{kind: litBound, bound: obj}
 	// The nested subprogram is named after the local, so inside its
-	// body that name denotes the subprogram itself. A body that means
-	// some outer variable or function of the same name would call
-	// itself instead.
+	// body that name (Ada folds case) denotes the subprogram itself. A
+	// body that means some outer variable or function of the same name
+	// would call itself instead. A struct field (`q.step`, a selector
+	// Ada resolves in the record) and a local of the literal's own
+	// (which hides the subprogram in Ada as it hides the binding in Go)
+	// are not affected.
 	ast.Inspect(fl.Body, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && id.Name == bind.Name && info.Uses[id] != nil && li.unsupported == "" {
-			li.unsupported = fmt.Sprintf("its body refers to an outer `%s`, which the nested subprogram named `%s` would hide; rename the local", id.Name, bind.Name)
+		id, ok := n.(*ast.Ident)
+		if !ok || li.unsupported != "" || !strings.EqualFold(id.Name, bind.Name) {
+			return true
 		}
+		used := info.Uses[id]
+		if used == nil {
+			return true
+		}
+		if v, isVar := used.(*types.Var); isVar && v.IsField() {
+			return true
+		}
+		if used.Pos() >= fl.Pos() && used.Pos() < fl.End() {
+			return true
+		}
+		li.unsupported = fmt.Sprintf("its body refers to an outer `%s`, which the nested subprogram named `%s` would hide; rename the local", id.Name, bind.Name)
 		return true
 	})
 	return li

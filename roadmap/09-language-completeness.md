@@ -380,7 +380,7 @@ a numbered phase.
       methods item's).
 
 - [ ] **ADR + function literals and closures**
-      *Files:* `docs/adr/00NN-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`
+      *Files:* `docs/adr/0013-closure-representation.md`, `compiler/internal/{ir,translate,emit}`, cases `lang_closure_capture`, `lang_closure_escape`, `lang_defer_recover_closure`, `lang_go_closure`, `lang_defer_named_result`
       *Verify:* `make conformance CASE=lang_closure_capture,lang_closure_escape,lang_defer_recover_closure,lang_go_closure,lang_defer_named_result`
       *Done when:* `func(){…}` literals capture by reference, may escape
       (returned, stored, passed to goroutines), and the idioms
@@ -393,6 +393,56 @@ a numbered phase.
       (multi-value item); a single named result is an Ada function local
       returned by value, so `return x` must assign it before the defers
       run (case `lang_defer_named_result`).
+      Decomposed per ADR-0013 (accepted 2026-11-30), in the owner's
+      order: non-escaping literals and `defer` fixes, then collector
+      roots, then closure objects, then `defer` in a loop.
+
+  - [ ] **Non-escaping function literals as nested subprograms**
+        *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_closure`, `lang_panic_str`, `lang_closure_capture`, `lang_defer_recover_closure`, `lang_defer_named_result`
+        *Verify:* `make conformance CASE=lang_closure,lang_panic_str,lang_closure_capture,lang_defer_recover_closure,lang_defer_named_result`
+        *Done when:* a literal that is a `defer` operand, is called
+        immediately, or is bound once to a local used only in call
+        position (and not referenced from an escaping literal) lowers to
+        a nested Ada subprogram that reads and writes the enclosing
+        variables directly (ADR-0013 decisions 1, 2, 7). Its call
+        arguments are snapshotted where the `defer` executes.
+        `recover()` in a deferred literal recovers. A deferred literal
+        that assigns a named result changes what the caller sees, for
+        single and multiple results. Every other literal is still
+        rejected with a diagnostic that names it as escaping and cites
+        this item. `-mode=spark` accepts these forms (decision 10).
+
+  - [ ] **Collector roots for goroutines**
+        *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-async-cothreads*`, `runtime/src/gada-core-memory*`, `runtime/tests/`
+        *Verify:* `make test` (new collector-root tests in the scheduler and memory suites) and `make coverage-gate`
+        *Done when:* scheduler worker threads register with libgc.
+        Cothread stacks are scanned, and the live stack is reported to
+        libgc on each context switch. A spawned goroutine's pending
+        entry lives in scanned storage. A test keeps an object reachable
+        only from a parked goroutine's stack and only from a
+        not-yet-started goroutine, forces `GC_gcollect`, and checks that
+        it survives. This is the precondition in ADR-0013 decision 8,
+        and it must land before escaping closures.
+
+  - [ ] **Escaping closures as GC-allocated closure objects**
+        *Files:* `runtime/src/gada-core-funcs.*`, `runtime/src/gada-async-scheduler.*`, `compiler/internal/{translate,emit}`, cases `lang_closure_escape`, `lang_go_closure`, `lang_goroutine_closure`, `lang_closure_loopvar`, `lang_closure_string_capture`
+        *Verify:* `make conformance CASE=lang_closure_escape,lang_go_closure,lang_goroutine_closure,lang_closure_loopvar`
+        *Done when:* ADR-0013 decisions 3–6, 8 and 9 hold.
+        - Func types are an interface plus a class-wide access type per
+          signature (`Gada.Core.Funcs.Thunk` for `func()`), and `nil`
+          is `null`.
+        - Captured variables live in GC cells named through `renames`.
+        - Three-clause loop variables get a fresh cell per iteration.
+        - `go` builds a `Thunk` and calls `Spawn (Thunk_Ref)`. The
+          per-site `Go_Closure_<n>` record and its unchecked
+          conversions are removed.
+        - Named functions and methods can be used as func values.
+        - `package main` is a library-level package.
+        - An escaping capture of a non-GC-native type is rejected
+          through the single "is GC-native" predicate, and
+          `lang_closure_string_capture` is listed in KNOWN_FAILURES
+          (`lang:closure_string_capture`).
+        - `-mode=spark` rejects escaping literals and names the line.
 
   - [ ] **`defer` inside a loop**
         *Files:* `compiler/internal/emit/defer.go`, `runtime/src/gada-core-defer.*`, case `lang_defer_loop`

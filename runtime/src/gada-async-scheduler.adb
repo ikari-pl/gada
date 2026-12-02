@@ -985,10 +985,37 @@ package body Gada.Async.Scheduler is
       Gada.Core.Process.Finish (Gada.Core.Process.Panic_Exit_Status);
    end Report_Deadlock;
 
-   procedure Main_Block is
+   protected body Gate is
+      procedure Open is
+      begin
+         Opened := True;
+      end Open;
+
+      entry Wait when Opened is
+      begin
+         Opened := False;
+      end Wait;
+   end Gate;
+
+   procedure Notify (W : in out Main_Waiter) is
+   begin
+      if W.Waiting > 0 then
+         W.G.Open;
+      end if;
+   end Notify;
+
+   --  Attempts before the sleep: a busy channel usually becomes ready
+   --  sooner than a sleep and a wake-up take.
+   Main_Spin : constant := 200;
+
+   procedure Main_Block (W : in out Main_Waiter) is
    begin
       loop
-         exit when Try;
+         for I in 0 .. Main_Spin loop
+            if Try then
+               return;
+            end if;
+         end loop;
          --  Suspect a deadlock only on two observations separated by
          --  a failed re-poll (see the spec).
          if No_Progress_Possible then
@@ -998,7 +1025,20 @@ package body Gada.Async.Scheduler is
                return;  --  only reached under a test exit handler
             end if;
          end if;
-         delay Main_Poll_Interval;
+         --  Announce the wait, then try again: a change made before the
+         --  announcement is seen here, and one made after it opens the
+         --  gate.
+         Waiter_Ops.Atomic_Add (W.Waiting, 1);
+         if Try then
+            Waiter_Ops.Atomic_Subtract (W.Waiting, 1);
+            return;
+         end if;
+         select
+            W.G.Wait;
+         or
+            delay Main_Poll_Interval;
+         end select;
+         Waiter_Ops.Atomic_Subtract (W.Waiting, 1);
       end loop;
    end Main_Block;
 
@@ -1009,9 +1049,10 @@ package body Gada.Async.Scheduler is
          return False;
       end Never;
       procedure Wait is new Main_Block (Never);
+      Nobody : Main_Waiter;
    begin
       if Current_Goroutine = null then
-         Wait;  --  returns only under a test exit handler
+         Wait (Nobody);  --  returns only under a test exit handler
          return;
       end if;
       loop

@@ -1134,6 +1134,10 @@ package body Scheduler_Suite is
       pragma Unreferenced (T);
       G : Goroutine_Id;
       pragma Unreferenced (G);
+      use type Ada.Real_Time.Time;
+      Wanted_Faults : constant := 1_000;
+      Deadline      : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
    begin
       Switch_Bad  := 0;
       Switch_Stop := False;
@@ -1142,12 +1146,20 @@ package body Scheduler_Suite is
       for I in 1 .. 3 loop
          G := Spawn (Faulting_Holder'Access);
       end loop;
-      for I in 1 .. 1_500 loop
+      --  Collect only while the goroutines fault, and until they have
+      --  faulted many times: a fixed number of collections could all run
+      --  before the goroutines started. The deadline only bounds a hang.
+      while Fault_Count = 0 and then Ada.Real_Time.Clock < Deadline loop
+         delay 0.001;
+      end loop;
+      while Fault_Count < Wanted_Faults
+        and then Ada.Real_Time.Clock < Deadline
+      loop
          Gada.Core.Memory.Collect;
       end loop;
       Switch_Stop := True;
       Shutdown;
-      Assert (Fault_Count > 0 and then Switch_Bad = 0,
+      Assert (Fault_Count >= Wanted_Faults and then Switch_Bad = 0,
               "goroutines that lost cells:" & Switch_Bad'Image
               & ", faults:" & Fault_Count'Image);
    end Test_Collections_During_Faults;

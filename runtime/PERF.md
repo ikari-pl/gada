@@ -141,6 +141,22 @@ three runs of `make -C runtime bench`, with native Go 1.27.4 beside it:
 The Go column is not like for like: `runtime.Gosched` uses Go's global run
 queue and `Yield` a worker-local one, and the collectors do different work.
 
+### Waking the main task (2026-12-02)
+
+A main task blocked on a channel used to poll it every millisecond. Now each
+channel wakes it (`Scheduler.Main_Waiter`). `tools/bench_goroutines.py`,
+three runs per side, same host and load as above. "Before" is the lock-free
+switch without this change.
+
+| Program | before | after | Go |
+|---|---:|---:|---:|
+| `worker_pool` | 2.816 s | 0.749 s | 0.271 s |
+| `parked` | 0.138 s | 0.146 s | 0.022 s |
+| `short_many` | 4.667 s | 4.646 s | 0.303 s |
+| `ring` | 3.692 s | 3.848 s | 0.137 s |
+
+`select` on the main task still polls.
+
 ## How to add a row
 
 1. Implement the unit under test in `runtime/src/`.

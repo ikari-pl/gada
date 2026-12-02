@@ -263,7 +263,8 @@ package Gada.Async.Scheduler is
    --  ## Main-task blocking and deadlock detection
    --
    --  A non-goroutine caller (the main task) cannot Park, so blocking
-   --  channel operations poll instead (Main_Block). Go aborts with
+   --  channel operations wait in Main_Block instead: woken by the other
+   --  side, with a poll as the fallback. Go aborts with
    --  "fatal error: all goroutines are asleep - deadlock!" when main
    --  blocks and nothing can ever wake it; GADA reports the same, but
    --  only when it can *prove* it, and only once a generated main has

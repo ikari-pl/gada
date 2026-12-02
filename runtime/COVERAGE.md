@@ -166,13 +166,13 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 1017–1020)*
+#### `Block_Forever` — goroutine arm  *(lines 1058–1061)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 1017–1019
+   Park;  --  nothing ever unparks it      --  lines 1058–1060
 end loop;
-end Block_Forever;                        --  line 1020
+end Block_Forever;                        --  line 1061
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine
@@ -188,13 +188,13 @@ the block end after an infinite loop.
 
 ### `runtime/src/gada-async-channels-bounded.adb`
 
-#### `Send` — `Park_Sender` close-race recheck  *(lines 487–488)*
+#### `Send` — `Park_Sender` close-race recheck  *(lines 490–491)*
 
 ```ada
 C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
 if Was_Closed then
-   Free_Slot (Slot);                                  --  line 487
-   raise Channel_Closed                               --  line 488
+   Free_Slot (Slot);                                  --  line 490
+   raise Channel_Closed                               --  line 491
      with Send_On_Closed;
 end if;
 ```
@@ -217,13 +217,13 @@ injection seam (slated alongside Phase 4 panic-marshalling work)
 will park the calling goroutine *between* those two protected calls,
 fire a Close, and re-cover this arm. Two lines.
 
-#### `Send` — `Park_Sender` room-race recheck  *(lines 493–494)*
+#### `Send` — `Park_Sender` room-race recheck  *(lines 496–497)*
 
 ```ada
 if Stored then
    --  Room appeared between Try_Buffered_Send and Park_Sender.
-   Free_Slot (Slot);                                  --  line 493
-   return;                                            --  line 494
+   Free_Slot (Slot);                                  --  line 496
+   return;                                            --  line 497
 end if;
 ```
 
@@ -244,19 +244,19 @@ and crosses the window often enough to cover these lines on most runs
 they stay excluded. The same fault-injection seam would make them
 deterministic. Two lines.
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 565–567, 570–572)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 570–572, 575–577)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 565
-   OK := True;          --  line 566
-   return;              --  line 567
+   Free_Slot (Slot);   --  line 570
+   OK := True;          --  line 571
+   return;              --  line 572
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 570
-   OK := False;         --  line 571
-   return;              --  line 572
+   Free_Slot (Slot);   --  line 575
+   OK := False;         --  line 576
+   return;              --  line 577
 end if;
 ```
 
@@ -283,19 +283,19 @@ them here documents the testability gap, not their value.
 
 ### `runtime/src/gada-async-channels-unbounded.adb`
 
-#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 409–411, 414–416)*
+#### `Receive` — `Park_Receiver` send/close-race recheck  *(lines 411–413, 416–418)*
 
 ```ada
 C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
 if Got then
-   Free_Slot (Slot);   --  line 409
-   OK := True;          --  line 410
-   return;              --  line 411
+   Free_Slot (Slot);   --  line 411
+   OK := True;          --  line 412
+   return;              --  line 413
 end if;
 if Was_Closed then
-   Free_Slot (Slot);   --  line 414
-   OK := False;         --  line 415
-   return;              --  line 416
+   Free_Slot (Slot);   --  line 416
+   OK := False;         --  line 417
+   return;              --  line 418
 end if;
 ```
 

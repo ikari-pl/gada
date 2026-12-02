@@ -275,6 +275,9 @@ package body Channels_Suite is
          & "timed-polls until a goroutine drains a slot — Go main-"
          & "task send semantics; no orphaned Wait_Slot is allocated");
       Register_Routine
+        (T, Test_Main_Task_Receive_Is_Woken'Access,
+         "a main-task receive is woken by the send");
+      Register_Routine
         (T, Test_Main_Task_Receive_Polls_Until_Send'Access,
          "Receive that would park (empty open channel) from the main "
          & "task timed-polls until a goroutine sends — Go main-task "
@@ -879,6 +882,50 @@ package body Channels_Suite is
       Assert (Recv_Done, "drainer goroutine did not run");
       Gada.Async.Scheduler.Shutdown;
    end Test_Main_Task_Send_Polls_When_Full;
+
+   --  A main-task receiver is woken by the sender, not by its next poll.
+   --  The channel holds one value, so a receiver that only polled every
+   --  Main_Poll_Interval would sleep for most values: about eleven
+   --  seconds here. Woken, it takes a small fraction of that.
+   Wake_Values : constant := 20_000;
+
+   procedure Wake_Sender;
+   procedure Wake_Sender is
+   begin
+      for I in 1 .. Wake_Values loop
+         Bound.Send (The_Channel, I);
+      end loop;
+   end Wake_Sender;
+
+   procedure Test_Main_Task_Receive_Is_Woken
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use type Ada.Real_Time.Time;
+      use type Ada.Real_Time.Time_Span;
+      Unused_G : Gada.Async.Scheduler.Goroutine_Id;
+      Start    : Ada.Real_Time.Time;
+      Took     : Ada.Real_Time.Time_Span;
+      V        : Integer := 0;
+      OK       : Boolean;
+      In_Order : Boolean := True;
+   begin
+      The_Channel := Bound.Make (Capacity => 1);
+      Gada.Async.Scheduler.Shutdown;
+      Gada.Async.Scheduler.Init (Workers => 2);
+      Start := Ada.Real_Time.Clock;
+      Unused_G := Gada.Async.Scheduler.Spawn (Wake_Sender'Access);
+      for I in 1 .. Wake_Values loop
+         Bound.Receive (The_Channel, V, OK);
+         In_Order := In_Order and then OK and then V = I;
+      end loop;
+      Took := Ada.Real_Time.Clock - Start;
+      Gada.Async.Scheduler.Shutdown;
+      Assert (In_Order, "values lost or out of order");
+      Assert (Took < Ada.Real_Time.Milliseconds (6_000),
+              "main was not woken: took"
+              & Ada.Real_Time.To_Duration (Took)'Image & " s");
+   end Test_Main_Task_Receive_Is_Woken;
 
    procedure Test_Main_Task_Receive_Polls_Until_Send
      (T : in out AUnit.Test_Cases.Test_Case'Class)

@@ -17,10 +17,27 @@ with System.Storage_Elements;
 
 package Gada.Core.Memory is
 
-   --  Initialize the collector. Must be called exactly once, at
-   --  runtime startup, before any allocation. Idempotent: a second
-   --  call is a no-op, matching libgc's `GC_init` contract.
+   --  Initialize the collector, enable registration of further
+   --  threads, and install the hook that scans parked coroutine stacks
+   --  (see Gada.Core.Memory.Stacks). Call from the main thread before
+   --  any other thread allocates: libgc aborts when two threads race
+   --  its implicit initialisation (ADR-0013, Evidence). Idempotent: the
+   --  work runs once per process.
    procedure Initialize;
+
+   --  Register the calling thread with the collector, so a collection
+   --  stops it and scans its stack (and whatever coroutine stack it is
+   --  running on). Every thread that allocates collected memory or
+   --  holds pointers to it must be registered; the main thread is
+   --  registered by Initialize. Initializes the collector if needed.
+   procedure Register_Thread;
+
+   --  Undo Register_Thread. Call on the thread's own stack, before the
+   --  thread ends, once it no longer holds collected pointers.
+   procedure Unregister_Thread;
+
+   --  True when the calling thread is registered with the collector.
+   function Is_Thread_Registered return Boolean;
 
    --  Allocate Size bytes of GC-traced memory. Pointers in the
    --  returned region keep their referents alive across collections.
@@ -38,6 +55,18 @@ package Gada.Core.Memory is
    --  region will not keep its referent alive.
    function Allocate_Atomic
      (Size : System.Storage_Elements.Storage_Count) return System.Address;
+
+   --  Allocate Size bytes that the collector scans but never frees:
+   --  pointers stored in the block keep their referents alive until
+   --  Free_Uncollectable releases it. For runtime records that live
+   --  outside the collected heap's reachability but hold collected
+   --  pointers (a spawned goroutine's record and argument block).
+   function Allocate_Uncollectable
+     (Size : System.Storage_Elements.Storage_Count) return System.Address;
+
+   --  Release a block from Allocate_Uncollectable. Null_Address is a
+   --  no-op.
+   procedure Free_Uncollectable (Addr : System.Address);
 
    --  Force a full collection cycle. Returns when the cycle completes.
    --  Tests use this to make collection observable; production code
@@ -57,5 +86,28 @@ package Gada.Core.Memory is
    --  per-iteration allocation cost ("B/op") of the unit under test.
    function Total_Bytes_Allocated
      return System.Storage_Elements.Storage_Count;
+
+   --  ## Weak references (collection observers)
+   --
+   --  A Weak_Ref observes one collected object without keeping it
+   --  alive, and reports once the collector has reclaimed it. Tests use
+   --  it to detect a collection deterministically instead of hoping the
+   --  memory gets reused.
+   type Weak_Ref is private;
+
+   --  Observe Target, which must be the base address returned by
+   --  Allocate or Allocate_Atomic. The Weak_Ref itself names a small
+   --  collected block, so keep it where the collector scans (a stack,
+   --  a library-level variable, collected memory).
+   function Watch (Target : System.Address) return Weak_Ref;
+
+   --  True once Target has been collected.
+   function Is_Collected (W : Weak_Ref) return Boolean;
+
+private
+
+   --  Address of a pointer-free collected slot holding the observed
+   --  address, registered as a disappearing link (libgc clears it).
+   type Weak_Ref is new System.Address;
 
 end Gada.Core.Memory;

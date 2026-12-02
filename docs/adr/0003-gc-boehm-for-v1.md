@@ -82,7 +82,9 @@ collector for hosted targets. Concretely:
    [[0004-scheduler-libco-for-v1]]) are registered with libgc
    via `GC_register_my_thread` / `GC_unregister_my_thread`,
    and libco-managed coroutine stacks are registered as
-   alternate roots when activated.
+   alternate roots when activated. *Amended 2026-12-02:* they
+   are scanned by a root hook instead; see
+   [[0013-closure-representation]], "Collector roots".
 4. **Atomic allocation where types permit.** The compiler
    emits `Allocate_Atomic` for objects whose static type tree
    contains no pointer fields (Go `int`, `float64`, fixed-size

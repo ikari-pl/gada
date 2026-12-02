@@ -775,17 +775,17 @@ package body Gada.Async.Scheduler is
      (Body_Proc : Goroutine_Body;
       Closure   : System.Address) return Goroutine_Id
    is
-      G : Goroutine_Access := new Goroutine_Record;
+      G : Goroutine_Access;
    begin
-      --  Both failure paths below — Init not called, or libco's
-      --  co_create raising Storage_Error inside Make — would otherwise
-      --  leak the just-allocated Goroutine_Record. Free it explicitly
+      --  Check Init before allocating: the record's pool initialises the
+      --  collector, which must not happen on a task that may end. Make
+      --  failing below would leak the record, so it is freed there
       --  before re-raising.
       if not Run_Queue.Is_Initialised then
-         Free_Goroutine (G);
          raise Program_Error
            with "Gada.Async.Scheduler.Spawn called before Init";
       end if;
+      G := new Goroutine_Record;
       G.Body_Proc     := Body_Proc;
       G.Spawn_Closure := Closure;
       G.State         := READY;

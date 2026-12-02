@@ -985,6 +985,84 @@ func main() { println(f(make(chan int, 1), make(chan int, 1))) }
 		"if Ok then")
 }
 
+// A queued initialiser reads the outer variable, not one a later define
+// of the same Go block shadows it with, at the head of a body and inside
+// one.
+func TestEmitDefineShadowingQueuedReadOpensBlock(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"", "c <- 1\n"} {
+		out := mustGoToAda(t, `package main
+
+var n = 5
+
+func f(c chan int) int {
+	`+prefix+`x := <-c
+	y := n
+	n := 100
+	return x + y + n
+}
+
+func main() { println(f(make(chan int, 2))) }
+`)
+		wantInOrder(t, out, "Receive (C, X, Gada_Discard_OK);", "Y := N;", "declare", "N : Gada.Core.Ints.Int := 100;")
+	}
+}
+
+// Queued string and slice defines are declared with their zero value and
+// assigned after the receive.
+func TestEmitQueuedStringAndSliceDefines(t *testing.T) {
+	t.Parallel()
+	out := mustGoToAda(t, `package main
+
+func name() string { return "a" }
+func list() []int  { return []int{1} }
+
+func f(c chan int) int {
+	x := <-c
+	s := name()
+	l := list()
+	println(s)
+	return x + l[0]
+}
+
+func main() { println(f(make(chan int, 1))) }
+`)
+	wantInOrder(t, out,
+		`S : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
+		"begin",
+		"Receive (C, X, Gada_Discard_OK);",
+		"S := Ada.Strings.Unbounded.To_Unbounded_String (Name);",
+		"L := List;")
+}
+
+// A deferred literal cannot capture a class-wide variable whose define
+// has to stay behind a body statement: it is rejected, not emitted as a
+// bare class-wide declaration.
+func TestEmitDeferCaptureOfLateInterfaceRejected(t *testing.T) {
+	t.Parallel()
+	pkg := mustTranslate(t, `package main
+
+type shape interface{ area() int }
+type square struct{ side int }
+
+func (s square) area() int { return s.side }
+func mk() shape            { return square{3} }
+func two() (int, int)      { return 1, 2 }
+
+func f() {
+	a, b := two()
+	q := mk()
+	defer func() { println(q.area()) }()
+	println(a, b)
+}
+
+func main() { f() }
+`)
+	if _, err := PackageFiles(pkg); err == nil || !strings.Contains(err.Error(), "a deferred call reads `q`") {
+		t.Fatalf("want the deferred-capture diagnostic, got %v", err)
+	}
+}
+
 // A class-wide object cannot be declared without its value, so the
 // define opens a block after the receive, at the head of a body and
 // inside one.

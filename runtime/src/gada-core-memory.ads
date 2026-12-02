@@ -30,10 +30,12 @@ package Gada.Core.Memory is
    --  running on). Every thread that allocates collected memory or
    --  holds pointers to it must be registered; the main thread is
    --  registered by Initialize. Initializes the collector if needed.
+   --  A no-op on a registered thread: calls do not nest.
    procedure Register_Thread;
 
    --  Undo Register_Thread. Call on the thread's own stack, before the
-   --  thread ends, once it no longer holds collected pointers.
+   --  thread ends, once it no longer holds collected pointers. A no-op
+   --  on a thread that is not registered.
    procedure Unregister_Thread;
 
    --  True when the calling thread is registered with the collector.
@@ -62,7 +64,8 @@ package Gada.Core.Memory is
    --  live outside the collected heap's reachability but hold collected
    --  pointers (a spawned goroutine's record and argument block). Unlike
    --  Allocate it never starts a collection, so any task may call it,
-   --  registered or not. Raises Storage_Error when out of memory.
+   --  registered or not, once Initialize has run on the main thread.
+   --  Raises Storage_Error when out of memory.
    function Allocate_Uncollectable
      (Size : System.Storage_Elements.Storage_Count) return System.Address;
 

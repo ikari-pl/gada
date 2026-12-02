@@ -371,7 +371,13 @@ package body Memory_Suite is
       Cells : Addr_Array;
       Was_Before, Was_During : Boolean;
    begin
+      --  Not registered yet: a no-op, which must leave the other
+      --  threads' stacks in the root list.
+      Gada.Core.Memory.Unregister_Thread;
       Was_Before := Gada.Core.Memory.Is_Thread_Registered;
+      Gada.Core.Memory.Register_Thread;
+      --  A repeated call must not link the stack twice: the collection
+      --  below would then never end.
       Gada.Core.Memory.Register_Thread;
       Was_During := Gada.Core.Memory.Is_Thread_Registered;
       Fill (Cells, Task_Refs);
@@ -395,6 +401,8 @@ package body Memory_Suite is
       Intact, Kept          : Natural;
    begin
       Gada.Core.Memory.Initialize;
+      --  The main thread is registered by Initialize.
+      Gada.Core.Memory.Register_Thread;
       declare
          H : Holder_Task;
       begin

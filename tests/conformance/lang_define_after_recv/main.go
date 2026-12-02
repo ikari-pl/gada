@@ -93,6 +93,49 @@ func deferred(c chan int, out chan int) {
 
 func send(c chan int, n int) { c <- n }
 
+var outer = 5
+
+func label() string { return "label" }
+
+func shadowRecv(c chan int) int {
+	x := <-c
+	y := outer
+	outer := 100
+	return x + 10*y + outer
+}
+
+func shadowMulti() int {
+	a, b := pair(1)
+	y := outer + a
+	outer := 100
+	return y + b + outer
+}
+
+func shadowArg() int {
+	a, b := pair(outer)
+	outer := 100
+	return a + b + outer
+}
+
+func shadowInBlock(c chan int) int {
+	t := 0
+	for i := 0; i < 2; i++ {
+		t = t + outer
+		x := <-c
+		y := outer
+		outer := 100
+		t = t + x + 10*y + outer
+	}
+	return t
+}
+
+func lateString(c chan int) int {
+	x := <-c
+	s := label()
+	fmt.Println(s)
+	return x
+}
+
 func main() {
 	rel := make(chan int, 8)
 	rel <- 41
@@ -120,4 +163,15 @@ func main() {
 	deferred(rel, out)
 	last := <-out
 	fmt.Println("deferred", last)
+	rel <- 1
+	fmt.Println("shadowRecv", shadowRecv(rel))
+	trace = 0
+	fmt.Println("shadowMulti", shadowMulti())
+	trace = 0
+	fmt.Println("shadowArg", shadowArg())
+	rel <- 1
+	rel <- 2
+	fmt.Println("shadowInBlock", shadowInBlock(rel))
+	rel <- 3
+	fmt.Println("lateString", lateString(rel))
 }

@@ -476,6 +476,11 @@ func (e *emitter) hoistDeferCaptures(fn *ir.Function, stop ...func(*ir.Assign) b
 			if _, lit := a.RHS[0].(*ir.FuncLit); lit || t == nil || mentionsDeep(body[:i], n) {
 				break
 			}
+			// Ada cannot declare a class-wide or limited object bare
+			// and assign it later.
+			if nt, ok := t.(*ir.NamedType); ok && e.interfaceNames[nt.Name] || e.needsValueAtDecl(a) {
+				break
+			}
 			front = append(front, &ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: n}}, Define: true,
 				RHS: []ir.Expr{&ir.ZeroVal{Type: t}}, Types: []ir.Type{t}})
 			body[i] = &ir.Assign{LHS: a.LHS, RHS: a.RHS}

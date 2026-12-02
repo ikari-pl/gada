@@ -4271,8 +4271,20 @@ func (e *emitter) emitForwardSpecs(fns []*ir.Function) {
 // body falls through to emitAssign and is rejected as a Phase 1
 // limitation.
 func (e *emitter) splitDecls(body []ir.Stmt, stop ...func(*ir.Assign) bool) ([]*ir.Assign, []ir.Stmt) {
+	return e.splitDeclsAfter(nil, body, stop...)
+}
+
+// splitDeclsAfter is splitDecls for the rest of a run that already holds
+// the define first (nil: none).
+func (e *emitter) splitDeclsAfter(first *ir.Assign, body []ir.Stmt, stop ...func(*ir.Assign) bool) ([]*ir.Assign, []ir.Stmt) {
 	var decls []*ir.Assign
+	// queued are the initialisers that run as body statements.
+	var queued []ir.Expr
 	bodyInits := false
+	if first != nil && e.bodyInit(first) {
+		bodyInits = true
+		queued = append(queued, first.RHS...)
+	}
 	i := 0
 outer:
 	for i < len(body) {
@@ -4305,7 +4317,16 @@ outer:
 		if bodyInits && e.needsValueAtDecl(a) {
 			break
 		}
+		// A queued initialiser runs after every declaration of the run,
+		// so a define that shadows a name it reads would hide the outer
+		// variable from it: that define starts a new block too.
+		if mentionsAny(queued, lowerSet(definedNames(a))) {
+			break
+		}
 		bodyInits = bodyInits || e.bodyInit(a)
+		if bodyInits {
+			queued = append(queued, a.RHS...)
+		}
 		decls = append(decls, a)
 		i++
 	}
@@ -4843,9 +4864,7 @@ func (e *emitter) emitScopedDefines(stmts []ir.Stmt) {
 	// stmts[0] is always a define, even one holding a forwarded call
 	// (its temps are already in scope): splitDecls would stop at it.
 	first := stmts[0].(*ir.Assign)
-	decls, rest := e.splitDecls(stmts[1:], func(a *ir.Assign) bool {
-		return e.bodyInit(first) && e.needsValueAtDecl(a)
-	})
+	decls, rest := e.splitDeclsAfter(first, stmts[1:])
 	decls = append([]*ir.Assign{first}, decls...)
 	saved := e.pending
 	e.pending = nil

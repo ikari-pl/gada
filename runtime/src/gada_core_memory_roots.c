@@ -271,20 +271,28 @@ void gada_gc_initialize(void *secondary)
     pthread_once(&once, initialize_once);
 }
 
-/* Register the calling thread (a scheduler worker) with the collector. */
+/* Register the calling thread (a scheduler worker) with the collector.
+   A no-op on a thread already attached (the main thread, a repeated
+   call): linking its stack twice would make the stack list cyclic. */
 void gada_gc_register_thread(void *secondary)
 {
     struct GC_stack_base sb;
 
     gada_gc_initialize(secondary);
+    if (ts.registered)
+        return;
     GC_get_stack_base(&sb);
     GC_register_my_thread(&sb);
     attach_thread(secondary);
 }
 
-/* Undo gada_gc_register_thread. Must run on the thread's own stack. */
+/* Undo gada_gc_register_thread. Must run on the thread's own stack. A
+   no-op on a thread not attached: unlinking a stack that is not in the
+   list would drop every other one. */
 void gada_gc_unregister_thread(void)
 {
+    if (!ts.registered)
+        return;
     GC_alloc_lock();
     unlink_stack(&ts.native);
     GC_alloc_unlock();

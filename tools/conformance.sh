@@ -193,12 +193,12 @@ run_one() {
     # only the exit code differs, run the Go binary again and accept GADA's
     # result only when Go produces exactly that stdout and exit code too. A
     # deterministic program never does, so its mismatch still fails.
-    local try rc2
+    local try rc2 note=""
     if [ "$same" -eq 0 ] && [ "$go_rc" != "$ga_rc" ]; then
         for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             rc2="$(cd "$dir/run-go" && run_capped "$TIMEOUT" "$dir/go.stdout.retry" "$dir/go/$c")"
             if [ "$rc2" = "$ga_rc" ] && cmp -s "$dir/go.stdout.retry" "$dir/gada.stdout"; then
-                echo "go exited $go_rc, then $rc2 on retry $try" >"$dir/go.nondeterministic"
+                note="go is nondeterministic: exited $go_rc, then $rc2 on retry $try"
                 go_rc="$rc2"
                 break
             fi
@@ -206,14 +206,14 @@ run_one() {
         done
     fi
     if [ "$same" -eq 0 ] && [ "$go_rc" = "$ga_rc" ]; then
-        printf 'PASS\t\n' >"$res"
+        printf 'PASS\t%s\n' "$note" >"$res"
         rm -rf "$dir/tmp"
     elif [ "$same" -ne 0 ]; then
         printf 'MISMATCH\tstdout differs (exit go=%s gada=%s); see %s\n' \
             "$go_rc" "$ga_rc" "${dir#"$ROOT"/}/stdout.diff" >"$res"
     else
-        printf 'MISMATCH\texit code go=%s gada=%s; stderr: %s\n' \
-            "$go_rc" "$ga_rc" "$(head -c 120 "$dir/gada.stdout.stderr" | tr '\n\t' '  ')" >"$res"
+        printf 'MISMATCH\texit code go=%s gada=%s (go re-run %sx); stderr: %s\n' \
+            "$go_rc" "$ga_rc" "$try" "$(head -c 120 "$dir/gada.stdout.stderr" | tr '\n\t' '  ')" >"$res"
     fi
 }
 

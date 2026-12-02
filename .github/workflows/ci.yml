@@ -511,6 +511,9 @@ jobs:
       - name: Run make conformance
         run: make conformance
 
+      - name: Test the harness's Go re-run rule
+        run: make conformance-retry-test
+
       - name: Upload conformance logs
         # Per-case build/run logs and the summary table, for diagnosing
         # a red run without reproducing it locally.

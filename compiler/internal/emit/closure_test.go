@@ -305,3 +305,73 @@ func TestLitCalleeRecovers(t *testing.T) {
 		t.Error("boundLit of a non-literal define")
 	}
 }
+
+// TestNamedResultHiddenByInnerDeclaration: a `return x` whose operand
+// is an inner variable named like a result stores it through the
+// result's reserved alias, which the inner declaration cannot hide
+// (resultalias.go). Regression for `Code := Code;` returning the stale
+// outer result.
+func TestNamedResultHiddenByInnerDeclaration(t *testing.T) {
+	cases := []struct {
+		name, src string
+		want      []string
+	}{
+		{"single+defer", `package p
+func check(v int) int { return v }
+func cleanup() {}
+func Run(v int) (code int) {
+	defer cleanup()
+	if code := check(v); code != 0 {
+		return code
+	}
+	return 0
+}`, []string{"Gada_Named_1 renames Code;", "Gada_Named_1 := Code;"}},
+		{"multi", `package p
+func cleanup() {}
+func P() (a, b int) {
+	defer cleanup()
+	for _, a := range []int{1} {
+		return a, 4
+	}
+	return 0, 0
+}`, []string{"Gada_Named_1 renames A;", "Gada_Named_1 := Gada_Ret_1;"}},
+		{"type switch and select bindings", `package p
+type I interface{ M() }
+type T struct{ k int }
+func (T) M() {}
+func Q(x I, c chan int) (v int, ok bool) {
+	switch v := x.(type) {
+	case T:
+		return v.k, true
+	}
+	select {
+	case ok := <-c:
+		_ = ok
+	}
+	return 0, false
+}`, []string{"Gada_Named_1 renames V;", "Gada_Named_2 renames Ok;"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := goToAda(t, c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("missing %q in:\n%s", w, out)
+				}
+			}
+		})
+	}
+	// A result no inner block redeclares keeps its plain name.
+	out := mustGoToAda(t, `package p
+func cleanup() {}
+func R(v int) (code int) {
+	defer cleanup()
+	return v
+}`)
+	if strings.Contains(out, "Gada_Named_") {
+		t.Errorf("unexpected alias in:\n%s", out)
+	}
+}

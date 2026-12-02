@@ -121,6 +121,7 @@ func (e *emitter) recordResults(fn *ir.Function) {
 			delete(e.unboundedStrings, name)
 		}
 	}
+	e.recordResultAliases(fn)
 }
 
 // goZero renders the Go zero value of t as an Ada expression, for the
@@ -290,7 +291,7 @@ func (e *emitter) assignResult(fn *ir.Function, i int, value string) {
 	if _, isStr := fn.Results[i].Type.(*ir.StringType); isStr {
 		value = "Ada.Strings.Unbounded.To_Unbounded_String (" + value + ")"
 	}
-	e.println(adaIdent(resultGoName(fn, i)) + " := " + value + ";")
+	e.println(adaIdent(e.resultRef(fn, i)) + " := " + value + ";")
 }
 
 // emitMultiReturn lowers a `return` inside a multi-result function.
@@ -316,7 +317,7 @@ func (e *emitter) emitMultiReturn(fn *ir.Function, r *ir.Return) {
 		outs := make([]string, n)
 		aliased := false
 		for i := range outs {
-			outs[i] = adaIdent(resultGoName(fn, i))
+			outs[i] = adaIdent(e.resultRef(fn, i))
 			if e.outActualAliases(resultGoName(fn, i), fn.Results[i].Type, c) {
 				aliased = true
 			}

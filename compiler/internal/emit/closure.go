@@ -57,6 +57,7 @@ type subpFrame struct {
 	inMainExitLoop   bool
 	headNames        map[string]bool
 	bodyExit         string
+	resultAlias      map[string]string
 }
 
 func (e *emitter) saveFrame() subpFrame {
@@ -74,6 +75,7 @@ func (e *emitter) saveFrame() subpFrame {
 		inMainExitLoop:   e.inMainExitLoop,
 		headNames:        e.headNames,
 		bodyExit:         e.bodyExit,
+		resultAlias:      e.resultAlias,
 	}
 }
 
@@ -91,6 +93,7 @@ func (e *emitter) restoreFrame(f subpFrame) {
 	e.inMainExitLoop = f.inMainExitLoop
 	e.headNames = f.headNames
 	e.bodyExit = f.bodyExit
+	e.resultAlias = f.resultAlias
 }
 
 // litFunc is the subprogram a literal lowers to (one per literal, so a

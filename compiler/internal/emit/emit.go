@@ -221,6 +221,7 @@ type emitter struct {
 	outerUnbounded       map[string]bool              // ... and its Unbounded_String variables
 	headNames            map[string]bool              // Go names the current subprogram declares in its declarative region (a deferred call can see only these)
 	bodyExit             string                       // non-empty: the loop label a `return` leaves so a single named result is read after the deferred calls ran
+	resultAlias          map[string]string            // named result -> its reserved alias, for results an inner declaration hides (resultalias.go)
 	err                  error
 }
 
@@ -3276,6 +3277,7 @@ func (e *emitter) emitSubprogram(fn *ir.Function) {
 		e.emitResultSlotDecl(fn)
 	}
 	e.emitNamedSingleResultDecl(fn)
+	e.emitResultAliasDecls(fn)
 	for _, a := range decls {
 		e.emitVarDecl(a)
 	}
@@ -5138,7 +5140,7 @@ func (e *emitter) emitReturn(r *ir.Return) {
 			return
 		}
 		if len(r.Results) == 1 {
-			e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: e.curFn.Results[0].Name}}, RHS: r.Results})
+			e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: e.resultRef(e.curFn, 0)}}, RHS: r.Results})
 		}
 		e.println("exit " + e.bodyExit + ";")
 		return
@@ -5146,7 +5148,7 @@ func (e *emitter) emitReturn(r *ir.Return) {
 	if len(r.Results) == 0 && e.curFn != nil && len(e.curFn.Results) == 1 &&
 		hasNamedResults(e.curFn) {
 		// Bare return with a named single result (multi.go).
-		e.println("return " + e.emitExpr(&ir.Ident{Name: e.curFn.Results[0].Name}) + ";")
+		e.println("return " + e.emitExpr(&ir.Ident{Name: e.resultRef(e.curFn, 0)}) + ";")
 		return
 	}
 	if isMultiResult(e.curFn) {
@@ -5170,7 +5172,7 @@ func (e *emitter) emitReturn(r *ir.Return) {
 		// rule): a deferred call that panics after the return and is
 		// recovered leaves the function returning that result, which
 		// the frame's handler reads.
-		name := e.curFn.Results[0].Name
+		name := e.resultRef(e.curFn, 0)
 		e.emitStmt(&ir.Assign{LHS: []ir.Expr{&ir.Ident{Name: name}}, RHS: r.Results})
 		e.println("return " + e.emitExpr(&ir.Ident{Name: name}) + ";")
 		return

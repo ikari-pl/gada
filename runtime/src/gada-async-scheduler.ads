@@ -45,6 +45,8 @@
 with Ada.Exceptions;
 with System;
 
+with Gada.Core.Memory.Pools;
+
 package Gada.Async.Scheduler is
 
    --  Opaque handle to a scheduled goroutine. Returned by Spawn,
@@ -76,7 +78,11 @@ package Gada.Async.Scheduler is
 
    --  Closure-carrying Spawn. Identical to the no-arg form but stashes
    --  an opaque per-spawn payload pointer the goroutine body can read
-   --  back via Closure (Current). This is the seam the compiler lowers
+   --  back via Closure (Current). The goroutine's record, which holds
+   --  Closure until the body reads it, is scanned by the collector; a
+   --  payload that holds collected pointers must itself be scanned
+   --  memory (the compiler allocates `go f(x, y)` records from
+   --  Gada.Core.Memory.Pools.Scanned). This is the seam the compiler lowers
    --  `go f(x, y)` onto: the generated Allocate_Closure_<n> helper
    --  heap-allocates a record holding x and y *at the spawn site*
    --  (matching Go's "args evaluated at the go statement" rule), passes
@@ -320,8 +326,16 @@ private
    --  we can stash an Id in a hashed map keyed on something other
    --  than its address later (item 3d's Unpark needs to find a
    --  goroutine by handle without traversing the run queue).
+   --
+   --  Goroutine records live in the collector's uncollectable pool:
+   --  scanned like collected memory, freed explicitly at reap. A record
+   --  holds the spawn payload pointer (and, with escaping closures, the
+   --  closure object) from Spawn until the goroutine runs; on the Ada
+   --  heap that pointer would be invisible to the collector, and what
+   --  it points at could be collected before the goroutine starts.
    type Goroutine_Record;
-   type Goroutine_Access is access all Goroutine_Record;
+   type Goroutine_Access is access all Goroutine_Record
+     with Storage_Pool => Gada.Core.Memory.Pools.Scanned;
 
    type Goroutine_Id is record
       Ref : Goroutine_Access := null;

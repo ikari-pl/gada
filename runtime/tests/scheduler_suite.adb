@@ -27,9 +27,13 @@ with Ada.Exceptions;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Scheduler; use Gada.Async.Scheduler;
+with Gada.Core.Memory;
+with Gada.Core.Memory.Pools;
+with Gc_Root_Helpers; use Gc_Root_Helpers;
 with Gada.Core.Panic;
 with Gada.Core.Process;
 with System; use type System.Address;
+with System.Address_To_Access_Conversions;
 with System.Atomic_Operations.Integer_Arithmetic;
 
 package body Scheduler_Suite is
@@ -113,6 +117,156 @@ package body Scheduler_Suite is
    begin
       Spin_Release := True;
    end Release_Body;
+
+   --  ## Collector roots
+   --
+   --  Every test here collects while the object under test is reachable
+   --  only from the place under test, records what it observed, and
+   --  asserts only after every goroutine it started has been released
+   --  and Shutdown has joined it — an assertion that fires while a
+   --  goroutine is still parked leaves it parked and hangs the next
+   --  Shutdown (docs/imperfections.md, Resolved: suite hang).
+
+   --  Hold_And_Park keeps cells only on its goroutine stack and parks.
+   --  Witness_Parked runs after it on the same single worker, so by the
+   --  time it has run the holder is parked, not merely about to.
+   Holder_Refs   : Ref_Array;
+   Holder_Ready  : Boolean := False with Atomic;
+   Holder_Parked : Boolean := False with Atomic;
+   Holder_Intact : Natural := 0 with Atomic;
+
+   procedure Hold_And_Park;
+   procedure Hold_And_Park is
+      Cells : Addr_Array;
+   begin
+      Fill (Cells, Holder_Refs);
+      Holder_Ready := True;
+      Gada.Async.Scheduler.Park;
+      Holder_Intact := Intact_Count (Cells);
+   end Hold_And_Park;
+
+   procedure Witness_Parked;
+   procedure Witness_Parked is
+   begin
+      Holder_Parked := True;
+   end Witness_Parked;
+
+   --  Blocker_Body occupies the only worker (no yield) until released,
+   --  so a goroutine spawned meanwhile stays queued, not started. It
+   --  gives up after Spin_Limit so a broken test cannot hang the suite.
+   Blocker_Running : Boolean := False with Atomic;
+   Blocker_Release : Boolean := False with Atomic;
+
+   procedure Blocker_Body;
+   procedure Blocker_Body is
+      use type Ada.Real_Time.Time;
+      Deadline : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Spin_Limit;
+   begin
+      Blocker_Running := True;
+      while not Blocker_Release and then Ada.Real_Time.Clock < Deadline
+      loop
+         null;
+      end loop;
+   end Blocker_Body;
+
+   --  The shape of a compiler-emitted `go f(a, b)` argument record:
+   --  allocated at the spawn site from the scanned pool, read and freed
+   --  by the goroutine when it starts.
+   type Payload is record
+      Cells : Addr_Array;
+   end record;
+   type Payload_Access is access Payload
+     with Storage_Pool => Gada.Core.Memory.Pools.Scanned;
+   procedure Free_Payload is
+     new Ada.Unchecked_Deallocation (Payload, Payload_Access);
+   function Payload_Address is
+     new Ada.Unchecked_Conversion (Payload_Access, System.Address);
+   function Payload_Of is
+     new Ada.Unchecked_Conversion (System.Address, Payload_Access);
+
+   Payload_Refs   : Ref_Array;
+   Payload_Ran    : Boolean := False with Atomic;
+   Payload_Intact : Natural := 0 with Atomic;
+
+   procedure Payload_Body;
+   procedure Payload_Body is
+      P : Payload_Access := Payload_Of (Closure (Current));
+   begin
+      Payload_Intact := Intact_Count (P.Cells);
+      Free_Payload (P);
+      Payload_Ran := True;
+   end Payload_Body;
+
+   --  Build the payload in its own frame, so the spawning stack keeps
+   --  no copy of the cell addresses once it returns.
+   function Spawn_Payload return Goroutine_Id;
+   function Spawn_Payload return Goroutine_Id is
+      P : constant Payload_Access := new Payload;
+   begin
+      Fill (P.Cells, Payload_Refs);
+      return Spawn (Payload_Body'Access, Payload_Address (P));
+   end Spawn_Payload;
+
+   --  Stress: each goroutine builds a linked list of collected nodes
+   --  held only by its own stack, yielding (so its stack is parked) and
+   --  collecting (on a goroutine stack, from a worker thread) as it
+   --  goes, while the main task collects in a loop; then it walks the
+   --  list and counts every node that is not what it stored.
+   Stress_Goroutines : constant := 32;
+   Stress_Nodes      : constant := 2_000;
+
+   type Node is record
+      Next  : System.Address;
+      Value : Integer;
+   end record;
+   package Nodes is new System.Address_To_Access_Conversions (Node);
+
+   Stress_Seq  : aliased Atomic_Count := 0;
+   Stress_Done : aliased Atomic_Count := 0;
+   Stress_Bad  : aliased Atomic_Count := 0;
+
+   procedure Stress_Body;
+   procedure Stress_Body is
+      Id       : constant Integer :=
+        Integer (Count_Ops.Atomic_Fetch_And_Add (Stress_Seq, 1));
+      Head     : System.Address := System.Null_Address;
+      Cur      : System.Address;
+      Expected : Integer := Stress_Nodes;
+      Garbage  : System.Address;
+      pragma Unreferenced (Garbage);
+   begin
+      for I in 1 .. Stress_Nodes loop
+         Cur := Gada.Core.Memory.Allocate (Node'Max_Size_In_Storage_Elements);
+         Nodes.To_Pointer (Cur).all :=
+           (Next => Head, Value => Id * 100_000 + I);
+         Head := Cur;
+         --  Unreachable churn, so the heap fills and libgc also
+         --  collects on its own, at allocation points.
+         Garbage := Gada.Core.Memory.Allocate (256);
+         if I mod 100 = 0 then
+            Gada.Async.Scheduler.Yield;
+         end if;
+         if I mod 500 = 0 then
+            Gada.Core.Memory.Collect;
+         end if;
+      end loop;
+      Cur := Head;
+      while Cur /= System.Null_Address loop
+         if Nodes.To_Pointer (Cur).Value /= Id * 100_000 + Expected then
+            Count_Ops.Atomic_Add (Stress_Bad, 1);
+         end if;
+         Expected := Expected - 1;
+         Cur := Nodes.To_Pointer (Cur).Next;
+         if Expected mod 100 = 0 then
+            Gada.Async.Scheduler.Yield;
+         end if;
+      end loop;
+      if Expected /= 0 then
+         Count_Ops.Atomic_Add (Stress_Bad, 1);
+      end if;
+      Count_Ops.Atomic_Add (Stress_Done, 1);
+   end Stress_Body;
 
    procedure Increment_Once is
    begin
@@ -648,6 +802,17 @@ package body Scheduler_Suite is
         (T, Test_Yield_Loop_Runs_Fresh_Spawn'Access,
          "A goroutine yield-looping on the only worker does not "
          & "starve a goroutine freshly spawned into the shared queue");
+      Register_Routine
+        (T, Test_Parked_Goroutine_Stack_Is_Scanned'Access,
+         "cells only on a parked goroutine's stack survive a collection");
+      Register_Routine
+        (T, Test_Pending_Spawn_Payload_Is_Scanned'Access,
+         "cells only in a not-yet-started goroutine's payload survive a"
+         & " collection");
+      Register_Routine
+        (T, Test_Worker_Allocation_Stress_Under_Collection'Access,
+         "goroutines on 4 workers build collected lists intact while"
+         & " collections run from main and from goroutines");
    end Register_Tests;
 
    procedure Test_Init_Shutdown_Empty
@@ -1383,5 +1548,112 @@ package body Scheduler_Suite is
       Await_Spinner ("freshly spawned goroutine");
       Shutdown;
    end Test_Yield_Loop_Runs_Fresh_Spawn;
+
+   procedure Test_Parked_Goroutine_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Holder, Witness : Goroutine_Id;
+      Was_Parked      : Boolean;
+      Kept            : Natural := 0;
+      pragma Unreferenced (Witness);
+   begin
+      Holder_Ready := False;
+      Holder_Parked := False;
+      Holder_Intact := 0;
+      Shutdown;
+      Init (Workers => 1);
+      Holder := Spawn (Hold_And_Park'Access);
+      Witness := Spawn (Witness_Parked'Access);
+      for Attempt in 1 .. 5_000 loop
+         exit when Holder_Parked;
+         delay 0.001;
+      end loop;
+      Was_Parked := Holder_Parked;
+      Gada.Core.Memory.Collect;
+      Kept := N_Cells - Collected_Count (Holder_Refs);
+      if Holder_Ready then
+         Unpark (Holder);
+      end if;
+      Shutdown;
+      Assert (Was_Parked,
+              "the holder goroutine did not park within 5 s");
+      Assert (Kept = N_Cells and then Holder_Intact = N_Cells,
+              "cells only on a parked goroutine's stack: kept"
+              & Kept'Image & ", intact" & Holder_Intact'Image
+              & " of" & N_Cells'Image);
+   end Test_Parked_Goroutine_Stack_Is_Scanned;
+
+   procedure Test_Pending_Spawn_Payload_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Blocker, Pending : Goroutine_Id;
+      Was_Blocked      : Boolean;
+      Started_Early    : Boolean;
+      Kept             : Natural;
+      pragma Unreferenced (Blocker, Pending);
+   begin
+      Blocker_Running := False;
+      Blocker_Release := False;
+      Payload_Ran := False;
+      Payload_Intact := 0;
+      Shutdown;
+      Init (Workers => 1);
+      Blocker := Spawn (Blocker_Body'Access);
+      for Attempt in 1 .. 5_000 loop
+         exit when Blocker_Running;
+         delay 0.001;
+      end loop;
+      Was_Blocked := Blocker_Running;
+      Pending := Spawn_Payload;
+      Gada.Core.Memory.Collect;
+      Kept := N_Cells - Collected_Count (Payload_Refs);
+      Started_Early := Payload_Ran;
+      Blocker_Release := True;
+      Shutdown;
+      Assert (Was_Blocked and then not Started_Early,
+              "the payload goroutine must still be queued when the"
+              & " collection runs (blocker running:" & Was_Blocked'Image
+              & ", payload already ran:" & Started_Early'Image & ")");
+      Assert (Payload_Ran,
+              "the payload goroutine never ran");
+      Assert (Kept = N_Cells and then Payload_Intact = N_Cells,
+              "cells only in a pending goroutine's payload: kept"
+              & Kept'Image & ", intact" & Payload_Intact'Image
+              & " of" & N_Cells'Image);
+   end Test_Pending_Spawn_Payload_Is_Scanned;
+
+   procedure Test_Worker_Allocation_Stress_Under_Collection
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use type Ada.Real_Time.Time;
+      Unused_G : Goroutine_Id;
+      Deadline : constant Ada.Real_Time.Time :=
+        Ada.Real_Time.Clock + Ada.Real_Time.Seconds (60);
+   begin
+      Stress_Seq := 0;
+      Stress_Done := 0;
+      Stress_Bad := 0;
+      Shutdown;
+      Init (Workers => 4);
+      for K in 1 .. Stress_Goroutines loop
+         Unused_G := Spawn (Stress_Body'Access);
+      end loop;
+      while Stress_Done < Stress_Goroutines
+        and then Ada.Real_Time.Clock < Deadline
+      loop
+         Gada.Core.Memory.Collect;
+         delay 0.001;
+      end loop;
+      Shutdown;
+      Assert (Stress_Done = Stress_Goroutines,
+              "only" & Stress_Done'Image & " of" & Stress_Goroutines'Image
+              & " stress goroutines finished");
+      Assert (Stress_Bad = 0,
+              Stress_Bad'Image & " list nodes were collected or overwritten"
+              & " while a goroutine still held them");
+   end Test_Worker_Allocation_Stress_Under_Collection;
 
 end Scheduler_Suite;

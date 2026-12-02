@@ -47,27 +47,27 @@ private package Gada.Async.Context.Libco is
    function Co_Active return Cothread;
    pragma Import (C, Co_Active, "co_active");
 
-   --  Allocate a fresh cothread with its own stack. The entry point
-   --  runs *only* when the cothread is first switched to — co_create
-   --  itself does not transfer control. Stack_Size is in bytes; libco
-   --  rounds up to a page boundary internally.
-   function Co_Create
-     (Stack_Size  : Interfaces.C.unsigned;
+   --  Build a cothread in caller-supplied memory [Memory, Memory +
+   --  Stack_Size). The entry point runs *only* when the cothread is
+   --  first switched to. Returns Memory itself as the handle (co_derive
+   --  puts its register save area at the low end, amd64.c / aarch64.c).
+   --  The caller owns the memory and frees it itself; libco's own
+   --  co_create / co_delete (plain malloc / free) are not bound, because
+   --  the collector must know every goroutine stack: Gada.Async.Context
+   --  takes its stacks from Gada.Core.Memory.Stacks.
+   function Co_Derive
+     (Memory      : System.Address;
+      Stack_Size  : Interfaces.C.unsigned;
       Entry_Point : C_Entry) return Cothread;
-   pragma Import (C, Co_Create, "co_create");
+   pragma Import (C, Co_Derive, "co_derive");
 
    --  Suspend the caller and resume Target. Returns when some other
-   --  cothread switches back to the caller. If Target's entry
+   --  cothread switches back to the caller. Called only through
+   --  Gada.Core.Memory.Stacks.Switch, which keeps the collector's view
+   --  of the running stack in step. If Target's entry
    --  procedure has already returned, behaviour is undefined — the
    --  Phase 3 scheduler is responsible for never reaching that state.
    procedure Co_Switch (Target : Cothread);
    pragma Import (C, Co_Switch, "co_switch");
-
-   --  Free the stack and bookkeeping owned by the cothread. Must
-   --  *not* be called on the active cothread (libco would free its
-   --  own stack out from under the running code). The public
-   --  Gada.Async.Context.Free surface enforces this precondition.
-   procedure Co_Delete (Co : Cothread);
-   pragma Import (C, Co_Delete, "co_delete");
 
 end Gada.Async.Context.Libco;

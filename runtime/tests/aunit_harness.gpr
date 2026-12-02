@@ -33,9 +33,12 @@ project Aunit_Harness is
 
    for Main use ("test_runner.adb");
 
-   for Languages use ("Ada");
+   --  C: gc_register_probe.c only (a collector-root test that needs a
+   --  value kept in a register, so it is compiled at -O2).
+   for Languages use ("Ada", "C");
 
    package Compiler is
+      for Default_Switches ("C") use ("-O2", "-g", "-Wall");
       Common_Switches := ("-gnat2022",
                           "-gnatwa",
                           "-gnatyy",

@@ -16,17 +16,18 @@ load both files and confirm the entries still apply.
 
 ### `runtime/src/gada-async-context.adb`
 
-#### `Make` — libco OOM path  *(lines 243–244)*
+#### `Make` — coroutine stack OOM path  *(lines 265–266)*
 
 ```ada
-if New_Co = Libco.Null_Cothread then
+if System."=" (Stack, System.Null_Address) then
    raise Storage_Error
-     with "Gada.Async.Context.Make: co_create returned NULL";
+     with "Gada.Async.Context.Make: out of memory for the stack";
 end if;
 ```
 
-`libco.co_create` calls `LIBCO_MALLOC(size)` and returns NULL on
-failure. CI runs on Linux (overcommit on by default) and macOS arm64
+`Gada.Core.Memory.Stacks.Allocate` (the collector-registered stack
+allocator in `gada_core_memory_roots.c`) returns NULL when `malloc`
+fails. CI runs on Linux (overcommit on by default) and macOS arm64
 (very-large per-process VA), and **neither** deterministically returns
 NULL for any `Stack_Size` value representable in `Positive`. Common
 ground tactics — `Stack_Size => Positive'Last`, `setrlimit(RLIMIT_AS)`,
@@ -34,22 +35,22 @@ ground tactics — `Stack_Size => Positive'Last`, `setrlimit(RLIMIT_AS)`,
 non-portable across the CI fleet.
 
 The defensive raise is **one statement guarded by a deterministic
-equality test against `Null_Cothread`**: a code-review pass over the
+equality test against `Null_Address`**: a code-review pass over the
 surrounding seven lines is sufficient to verify it. The Phase 3
 scheduler (roadmap item 3) will introduce a fault-injection seam
 through which a synthetic NULL can be threaded; once that seam lands
 the exclusion should be removed and the test added.
 
-#### `Trampoline` — tail-loop terminator  *(line 215)*
+#### `Trampoline` — tail-loop terminator  *(line 235)*
 
 ```ada
 loop
-   Libco.Co_Switch (State.Lookup_Exit (Self));
-end loop;     --  line 215
+   Switch (State.Lookup_Exit (Self));
+end loop;     --  line 235
 ```
 
 `Trampoline` is `pragma No_Return`. The tail loop has no exit branch
-and `Co_Switch` does not return to the caller (it switches the libco
+and `Switch` does not return to the caller (it switches the libco
 cothread away and only returns *if* something later switches back —
 but then the loop body re-runs, never the trailing `end loop;`).
 
@@ -59,7 +60,7 @@ executable but it is unreachable under any input. Excluding it keeps
 the 100% gate honest without forcing dead-code synthesis just to
 satisfy a coverage tool.
 
-#### `Trampoline` — C-boundary exception arm  *(lines 197, 198, 202)*
+#### `Trampoline` — C-boundary exception arm  *(lines 217, 218, 222)*
 
 ```ada
 begin
@@ -95,7 +96,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 717–723)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 757–763)*
 
 ```ada
 begin
@@ -104,13 +105,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 717
-      Run_Queue.Worker_Stopped;            --  line 718
-      Run_Queue.Mark_Shutdown;             --  line 719
-      Run_Queue.Drain;                     --  line 720
-      The_Workers := null;                  --  line 721
-      Run_Queue.Set_Initialised (False);   --  line 722
-      raise;                                --  line 723
+   when others =>                          --  line 757
+      Run_Queue.Worker_Stopped;            --  line 758
+      Run_Queue.Mark_Shutdown;             --  line 759
+      Run_Queue.Drain;                     --  line 760
+      The_Workers := null;                  --  line 761
+      Run_Queue.Set_Initialised (False);   --  line 762
+      raise;                                --  line 763
 end;
 ```
 
@@ -139,39 +140,39 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 768–770)*
+#### `Spawn` — `Make` failure leak guard  *(lines 808–810)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 768
-      Free_Goroutine (G);  --  line 769
-      raise;                --  line 770
+   when others =>          --  line 808
+      Free_Goroutine (G);  --  line 809
+      raise;                --  line 810
 end;
 ```
 
 Both `Spawn` failure paths — `Init` not called and `Make` raising
-`Storage_Error` from libco's `co_create` — would otherwise leak the
-`Goroutine_Record` allocated at the head of `Spawn`. The Boehm GC
-would eventually reclaim it, but a deterministic free narrows the
-failure-mode surface for scheduler stress tests.
+`Storage_Error` when its coroutine stack cannot be allocated — would
+otherwise leak the `Goroutine_Record` allocated at the head of `Spawn`.
+The record lives in the collector's uncollectable pool, so nothing
+would ever reclaim it; the explicit free returns it.
 
 This shares a fault-injection prerequisite with the
-`Make` OOM exclusion in `gada-async-context.adb:243` — when the
+`Make` OOM exclusion in `gada-async-context.adb:265` — when the
 Phase 3 seam lands it re-covers both the raise and this cleanup arm
 in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 977–980)*
+#### `Block_Forever` — goroutine arm  *(lines 1017–1020)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 977–979
+   Park;  --  nothing ever unparks it      --  lines 1017–1019
 end loop;
-end Block_Forever;                        --  line 980
+end Block_Forever;                        --  line 1020
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine
@@ -180,7 +181,7 @@ parks and nothing unparks it, so it is never reaped, and
 wait for it forever: no AUnit test can run this arm and still finish.
 The main-task arm (`Main_Block` on an operation that never completes,
 ending in the deadlock report) is covered by `deadlock_suite`
-(`Test_Block_Forever`). Line 980 is listed because Linux lcov may flag
+(`Test_Block_Forever`). Line 1020 is listed because Linux lcov may flag
 the block end after an infinite loop.
 
 ---
@@ -350,7 +351,7 @@ target. We keep the clamp because:
 Line 81 is the implicit basic block at the bottom of Shuffle's
 outer `for I in reverse ... loop`. Same pattern as `Gada.Async.
 Context.Trampoline`'s tail-loop terminator (`gada-async-context.adb:
-215`): gcov instruments the line as executable but control never
+235`): gcov instruments the line as executable but control never
 reaches it under normal flow.
 
 #### `Try_One_Case` — Default/Timeout dead arm  *(lines 127–129)*
@@ -417,7 +418,7 @@ reaches the implicit basic block lcov 2.x instruments at `end Image;`.
 
 Same unreachable-terminator category as the Selector `Select_One`
 end-block (`gada-async-selector.adb:306`) and the `No_Return`
-Trampoline tail loop (`gada-async-context.adb:215`).
+Trampoline tail loop (`gada-async-context.adb:235`).
 
 What makes this one *unavoidable* rather than a test gap: it was
 verified empirically against the project toolchain (Alire FSF GNAT

@@ -30,6 +30,8 @@ with Ada.Unchecked_Conversion;
 with Interfaces.C;
 with System.Storage_Elements;
 
+with Gada.Core.Memory;
+with Gada.Core.Memory.Stacks;
 with Gada.Async.Context.Libco;
 
 package body Gada.Async.Context is
@@ -173,10 +175,28 @@ package body Gada.Async.Context is
    --  gcov would otherwise instrument at "end Trampoline;".)
    procedure Trampoline with Convention => C, No_Return;
 
+   --  Every switch goes through the collector-aware switch (see
+   --  Gada.Core.Memory.Stacks and the "Collector roots" section of
+   --  ADR-0013): it moves the thread's scanned stack bottom to the
+   --  stack being entered and records where the left stack stopped.
+   procedure Switch (Target : System.Address);
+
+   procedure Switch (Target : System.Address) is
+   begin
+      Gada.Core.Memory.Stacks.Switch
+        (From      => Libco.Co_Active,
+         To        => Target,
+         Do_Switch => Libco.Co_Switch'Access);
+   end Switch;
+
    procedure Trampoline is
-      Self : constant System.Address := Libco.Co_Active;
+      Self : System.Address;
       Ep   : Entry_Procedure;
    begin
+      --  First, before anything can allocate: complete the switch that
+      --  entered this fresh stack (it still holds the collector's lock).
+      Gada.Core.Memory.Stacks.Entered;
+      Self := Libco.Co_Active;
       State.Take_Entry (Self, Ep);
       if Ep /= null then
          --  Convention => C subprograms must NOT propagate Ada
@@ -211,7 +231,7 @@ package body Gada.Async.Context is
       --  violated; that is preferable to the older "fall off the end
       --  of a cothread" libco-undefined behaviour.
       loop
-         Libco.Co_Switch (State.Lookup_Exit (Self));
+         Switch (State.Lookup_Exit (Self));
       end loop;
    end Trampoline;
 
@@ -220,30 +240,38 @@ package body Gada.Async.Context is
       Entry_Point : Entry_Procedure;
       Stack_Size  : Positive := 64 * 1024)
    is
-      use type Libco.Cothread;
-      New_Co : constant Libco.Cothread :=
-        Libco.Co_Create
-          (Stack_Size  => Interfaces.C.unsigned (Stack_Size),
-           Entry_Point => Trampoline'Access);
+      Stack  : System.Address;
+      New_Co : Libco.Cothread;
    begin
-      if New_Co = Libco.Null_Cothread then
-         --  libco returns NULL on allocation failure (out of address
-         --  space for the stack mapping, primarily). Surface as a
-         --  Storage_Error so callers can choose to recover; the
-         --  Phase 3 scheduler will catch this and report goroutine-
-         --  spawn failure rather than crash.
+      --  The stack is registered with the collector (scanned while
+      --  parked), which needs the collector initialised and thread
+      --  registration enabled; Initialize runs that once per process.
+      Gada.Core.Memory.Initialize;
+      Stack := Gada.Core.Memory.Stacks.Allocate
+        (System.Storage_Elements.Storage_Count (Stack_Size));
+      if System."=" (Stack, System.Null_Address) then
+         --  malloc returned NULL (out of address space for the stack,
+         --  primarily). Surface as a Storage_Error so callers can choose
+         --  to recover; the Phase 3 scheduler will catch this and report
+         --  goroutine-spawn failure rather than crash.
          --
-         --  LCOV_EXCL_START — defensive OOM path. libco's malloc-based
-         --  allocator does not deterministically return NULL across the
-         --  CI fleet (overcommit on Linux, large-VA on macOS arm64), so
-         --  there is no portable test that exercises this branch. The
-         --  raise is one statement guarded by a deterministic equality
-         --  test against Null_Cothread; the Phase 3 scheduler will gain
+         --  LCOV_EXCL_START — defensive OOM path. malloc does not
+         --  deterministically return NULL across the CI fleet
+         --  (overcommit on Linux, large-VA on macOS arm64), so there is
+         --  no portable test that exercises this branch. The raise is
+         --  one statement guarded by a deterministic equality test
+         --  against Null_Address; the Phase 3 scheduler will gain
          --  fault-injection support that re-covers it.
          raise Storage_Error
-           with "Gada.Async.Context.Make: co_create returned NULL";
+           with "Gada.Async.Context.Make: out of memory for the stack";
          --  LCOV_EXCL_STOP
       end if;
+      --  co_derive returns Stack itself as the handle, which is how
+      --  Gada.Core.Memory.Stacks.Switch recognises the stack.
+      New_Co := Libco.Co_Derive
+        (Memory      => Stack,
+         Stack_Size  => Interfaces.C.unsigned (Stack_Size),
+         Entry_Point => Trampoline'Access);
       State.Register_Entry (Key => New_Co, Ep => Entry_Point);
       C := Context (New_Co);
    end Make;
@@ -263,7 +291,7 @@ package body Gada.Async.Context is
       --  same shape Phase 3's scheduler needs. Lock is released
       --  before Co_Switch so the resumed cothread isn't holding it.
       State.Record_Exit_If_Absent (Tgt, Libco.Co_Active);
-      Libco.Co_Switch (Tgt);
+      Switch (Tgt);
    end Switch_To;
 
    procedure Free (C : in out Context) is
@@ -277,7 +305,7 @@ package body Gada.Async.Context is
       --  idempotent cleanup for the exit-context table.
       State.Drop_Entry (System.Address (C));
       State.Drop_Exit  (System.Address (C));
-      Libco.Co_Delete (System.Address (C));
+      Gada.Core.Memory.Stacks.Free (System.Address (C));
       C := Null_Context;
    end Free;
 

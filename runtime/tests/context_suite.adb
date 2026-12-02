@@ -11,6 +11,10 @@ with Ada.Real_Time;
 with Ada.Text_IO;
 
 with Gada.Async.Context; use Gada.Async.Context;
+with Gada.Core.Memory;
+with System;
+with System.Storage_Elements;
+with Gc_Root_Helpers; use Gc_Root_Helpers;
 
 package body Context_Suite is
 
@@ -81,6 +85,72 @@ package body Context_Suite is
       Switch_To (Main_Ctx);
    end Two_Context_Hello;
 
+   --  ## Collector roots
+   --
+   --  Hold_Cells keeps N_Cells cells only on its own (context) stack and
+   --  switches back to the driver, which collects while the context is
+   --  parked; when resumed it reports how many cells are intact.
+   --  Collect_Here collects while it is the running context, with cells
+   --  on its own stack and on the driver's (parked) thread stack.
+   Hold_Refs     : Ref_Array;
+   Hold_Intact   : Natural := 0;
+   Here_Refs     : Ref_Array;
+   Here_Kept     : Natural := 0;
+   Here_Intact   : Natural := 0;
+
+   procedure Hold_Cells;
+   procedure Hold_Cells is
+      Cells : Addr_Array;
+   begin
+      Fill (Cells, Hold_Refs);
+      Switch_To (Main_Ctx);
+      Hold_Intact := Intact_Count (Cells);
+   end Hold_Cells;
+
+   --  Register_Holder parks with its cell's address only in a callee-
+   --  saved register (see gc_register_probe.c). The address is kept
+   --  disguised everywhere else.
+   type Word is mod 2 ** Standard'Address_Size;
+   Register_Ref    : Gada.Core.Memory.Weak_Ref;
+   Register_Hidden : Word := 0;
+
+   function Hold_In_Register
+     (Disguised : Word; Fn : Entry_Procedure) return Word
+     with Import, Convention => C,
+          External_Name => "gada_probe_hold_in_register";
+
+   procedure Allocate_Hidden;
+   procedure Allocate_Hidden is
+      A : constant System.Address := Gada.Core.Memory.Allocate (16);
+   begin
+      Register_Ref := Gada.Core.Memory.Watch (A);
+      Register_Hidden :=
+        not Word (System.Storage_Elements.To_Integer (A));
+   end Allocate_Hidden;
+
+   procedure Back_To_Main;
+   procedure Back_To_Main is
+   begin
+      Switch_To (Main_Ctx);
+   end Back_To_Main;
+
+   procedure Register_Holder;
+   procedure Register_Holder is
+   begin
+      Register_Hidden :=
+        Hold_In_Register (Register_Hidden, Back_To_Main'Access);
+   end Register_Holder;
+
+   procedure Collect_Here;
+   procedure Collect_Here is
+      Cells : Addr_Array;
+   begin
+      Fill (Cells, Here_Refs);
+      Gada.Core.Memory.Collect;
+      Here_Kept := N_Cells - Collected_Count (Here_Refs);
+      Here_Intact := Intact_Count (Cells);
+   end Collect_Here;
+
    overriding function Name
      (T : Context_Test) return AUnit.Message_String is
      (AUnit.Format ("Gada.Async.Context suite (PKG=async.context)"));
@@ -103,6 +173,16 @@ package body Context_Suite is
         (T, Test_Free_Null_Context'Access,
          "Free (Null_Context) is a no-op and leaves the handle "
          & "as Null_Context (idempotent half-init / half-teardown)");
+      Register_Routine
+        (T, Test_Parked_Context_Stack_Is_Scanned'Access,
+         "cells only on a parked context's stack survive a collection");
+      Register_Routine
+        (T, Test_Collect_On_A_Context_Scans_Both_Stacks'Access,
+         "a collection run on a context scans it and the parked thread"
+         & " stack");
+      Register_Routine
+        (T, Test_Register_Only_Pointer_Is_Scanned'Access,
+         "a pointer a parked context holds only in a register survives");
       Register_Routine
         (T, Test_Entry_Returns_Tail_Yields'Access,
          "Trampoline tail-stub yields control back to the spawner "
@@ -215,6 +295,78 @@ package body Context_Suite is
       Assert (C = Null_Context,
               "Free (Null_Context) altered the handle");
    end Test_Free_Null_Context;
+
+   procedure Test_Parked_Context_Stack_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      C    : Context;
+      Kept : Natural;
+   begin
+      Gada.Core.Memory.Initialize;
+      Hold_Intact := 0;
+      Main_Ctx := Active;
+      Make (C, Hold_Cells'Access);
+      Switch_To (C);
+      --  Hold_Cells is parked at its Switch_To (Main_Ctx).
+      Gada.Core.Memory.Collect;
+      Kept := N_Cells - Collected_Count (Hold_Refs);
+      Switch_To (C);  --  Hold_Cells checks its cells and returns.
+      Free (C);
+      Assert (Kept = N_Cells and then Hold_Intact = N_Cells,
+              "cells only on a parked context's stack: kept" & Kept'Image
+              & ", intact" & Hold_Intact'Image & " of" & N_Cells'Image);
+   end Test_Parked_Context_Stack_Is_Scanned;
+
+   procedure Test_Register_Only_Pointer_Is_Scanned
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      C    : Context;
+      Lost : Boolean;
+   begin
+      Gada.Core.Memory.Initialize;
+      Main_Ctx := Active;
+      --  Allocated on the driver's stack, so the context's stack never
+      --  holds a stale copy of the address.
+      Allocate_Hidden;
+      Make (C, Register_Holder'Access);
+      Switch_To (C);
+      Gada.Core.Memory.Collect;
+      Lost := Gada.Core.Memory.Is_Collected (Register_Ref);
+      Switch_To (C);
+      Free (C);
+      Assert (not Lost,
+              "a cell held only in a parked context's callee-saved"
+              & " register was collected");
+   end Test_Register_Only_Pointer_Is_Scanned;
+
+   Driver_Refs : Ref_Array;
+
+   procedure Test_Collect_On_A_Context_Scans_Both_Stacks
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      C      : Context;
+      Cells  : Addr_Array;
+      Kept   : Natural;
+   begin
+      Gada.Core.Memory.Initialize;
+      Here_Kept := 0;
+      Here_Intact := 0;
+      Fill (Cells, Driver_Refs);
+      Make (C, Collect_Here'Access);
+      Switch_To (C);  --  collects on C's stack, then returns here.
+      Kept := N_Cells - Collected_Count (Driver_Refs);
+      Free (C);
+      Assert (Here_Kept = N_Cells and then Here_Intact = N_Cells,
+              "cells on the running context's stack: kept"
+              & Here_Kept'Image & ", intact" & Here_Intact'Image
+              & " of" & N_Cells'Image);
+      Assert (Kept = N_Cells and then Intact_Count (Cells) = N_Cells,
+              "cells on the thread's own stack, parked while a context"
+              & " collected: kept" & Kept'Image & " of" & N_Cells'Image);
+   end Test_Collect_On_A_Context_Scans_Both_Stacks;
 
    procedure Test_Entry_Returns_Tail_Yields
      (T : in out AUnit.Test_Cases.Test_Case'Class)

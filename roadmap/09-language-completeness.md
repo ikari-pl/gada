@@ -422,8 +422,8 @@ a numbered phase.
         clauses and `select` cases, are rejected and logged in
         `docs/imperfections.md`.
 
-  - [ ] **Collector roots for goroutines**
-        *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-async-cothreads*`, `runtime/src/gada-core-memory*`, `runtime/tests/`
+  - [x] **Collector roots for goroutines**
+        *Files:* `runtime/src/gada-async-{scheduler,context}.*`, `runtime/src/gada-core-memory*`, `runtime/src/gada_core_memory_roots.c`, `runtime/tests/`
         *Verify:* `make test` (new collector-root tests in the scheduler and memory suites) and `make coverage-gate`
         *Done when:* scheduler worker threads register with libgc.
         Cothread stacks are scanned, and the live stack is reported to
@@ -749,7 +749,7 @@ a numbered phase.
         the corpus yet: the KNOWN_FAILURES ratchet needs a stable
         result. The same recursion in main runs on the process stack and
         passes. Order: first a guard page below every goroutine stack
-        (an mmap-based `LIBCO_MALLOC`/`LIBCO_FREE` pair with a
+        (an mmap-based stack in `gada_core_memory_roots.c` with a
         `PROT_NONE` low page, as libco's OpenBSD path already maps its
         stacks; check libgc root registration for the stacks), which
         makes overflow deterministic and lets the case join

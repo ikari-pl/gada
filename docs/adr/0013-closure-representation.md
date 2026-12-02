@@ -320,9 +320,8 @@ Pure Goal 3 (Ada code `with`-ing a transpiled package) depends on.
 - **What now becomes harder.**
   - The collector-root work in decision 8 is real runtime work in
     `Gada.Async` (thread registration, cothread stacks, and telling
-    libgc the live stack on each context switch). Only thread
-    registration and scanned-block retention were validated here; the
-    switch protocol was not. This also retires an existing hazard for
+    libgc the live stack on each context switch). It is done; see
+    *Collector roots* below. It also retired an existing hazard for
     slices and maps used inside goroutines.
   - Restructuring `package main` (decision 9) touches every `main`
     golden file.
@@ -428,9 +427,52 @@ whose `Allocate` calls `GC_malloc`.
 | `defer` after an early `return` (`gada build` vs `go run`) | GADA runs the deferred call anyway |
 | `x := 1; defer show(x); x = 2` | GADA prints 2, Go prints 1 |
 
-Not validated: the libgc protocol for a goroutine running on a cothread
-stack (`GC_set_stackbottom` on each switch, or equivalent), anything on
-Linux, and any SPARK proof.
+Not validated when this ADR was accepted: the libgc protocol for a
+goroutine running on a cothread stack, anything on Linux, and any SPARK
+proof. The first two are settled in the next section; no SPARK proof has
+been run.
+
+## Collector roots (decision 8, implemented 2026-12-02)
+
+The C layer is `runtime/src/gada_core_memory_roots.c`, reached through
+`Gada.Core.Memory` and its children `Stacks` and `Pools`.
+
+- **Threads.** `Memory.Initialize` runs `GC_init` and
+  `GC_allow_register_threads` once, from `Scheduler.Init` on the main
+  task. Each worker registers itself (`GC_get_stack_base`,
+  `GC_register_my_thread`) and a controlled guard unregisters it.
+- **The running stack.** libgc scans a registered thread from its stack
+  pointer to its recorded stack bottom (`GC_push_all_stacks`,
+  `GC_stack_range_for`). Every switch therefore calls
+  `GC_set_stackbottom` with the cold end of the stack being entered.
+  `gc.h` documents the call for coroutine stacks and requires the
+  allocator lock.
+- **Parked stacks**, including a worker's own stack while it runs a
+  goroutine, are pushed from the saved stack pointer to the cold end by
+  a `GC_set_push_other_roots` hook (`gc_mark.h`), which then calls the
+  previous hook, as that interface requires.
+- **Atomicity.** The switch holds the allocator lock (`GC_alloc_lock`)
+  until the other side resumes. A collection holds the same lock from
+  start to finish, so neither the Linux suspend signal nor Darwin's
+  `thread_suspend` can stop a thread between the two updates.
+- **Registers.** libco saves registers in an area that is not scanned,
+  so the switch first spills the callee-saved ones to the stack
+  (`__builtin_unwind_init`). That frame must stay live: the first
+  version made a tail call, which popped it, and lost pointers held only
+  in registers. `Context_Suite` has a regression test.
+- **Pending goroutines.** Goroutine records and the emitted `go f(x)`
+  argument records are allocated from `Pools.Scanned`
+  (`GC_malloc_uncollectable`). They are scanned, and freed explicitly.
+
+Rejected: *uncollectable memory for the stacks* scans all 256 KiB of every
+goroutine and still leaves the thread's recorded bottom wrong;
+*`GC_add_roots` per stack* has the same cost and libgc limits the number
+of root sets; *`GC_set_sp_corrector`* is described in `gc.h` as crude and
+is unsupported on some targets.
+
+Cost: the 1M-iteration ping-pong in `Context_Suite` went from about 190 ms
+to about 248 ms on macOS arm64. Switches on all workers now contend for
+one lock; that effect has not been measured.
 
 ## Open questions for the owner
 

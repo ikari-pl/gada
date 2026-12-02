@@ -84,10 +84,16 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* Phase 3 (concurrency runtime needs deterministic GC startup before goroutine creation).
 
 ### Some Ada-heap storage is still invisible to the collector
-*Where:* channel buffers (`runtime/src/gada-async-channels-*.adb`), `Ada.Containers` nodes, and the panic state behind `Scheduler.Set_Local_Storage` live on the Ada heap, which libgc does not scan. Plain Ada tasks that are not scheduler workers are not registered either, unless they call `Gada.Core.Memory.Register_Thread`. A collected pointer held only there can be reclaimed while live. `chan []int` is rejected at build today ("unsupported slice element type"); other element types that contain collected pointers were not surveyed.
+*Where:* channel buffers (`runtime/src/gada-async-channels-*.adb`), `Ada.Containers` nodes, and the panic state behind `Scheduler.Set_Local_Storage` live on the Ada heap, which libgc does not scan. Plain Ada tasks that are not scheduler workers are not registered either, unless they call `Gada.Core.Memory.Register_Thread`: they may call `Scheduler.Spawn`, but must not allocate collected memory (libgc aborts if that starts a collection). A collected pointer held only there can be reclaimed while live. `chan []int` is rejected at build today ("unsupported slice element type"); other element types that contain collected pointers were not surveyed.
 *Why not fixed yet:* the "Collector roots for goroutines" sub-item covers threads, goroutine stacks and spawn records only. ADR-0013 already keeps `chan func()` rejected until channel buffers are scanned.
 *What "fixed" looks like:* these allocate from `Gada.Core.Memory.Pools.Scanned` (or a collected pool), with a test per kind that forces a collection while the value is held only there.
 *Tracker:* `roadmap/09-language-completeness.md`, closures item (before `chan func()` is accepted).
+
+### Context switches on different workers serialise
+*Where:* `runtime/src/gada_core_memory_roots.c` (`switch_inner` holds libgc's allocator lock until the other side resumes) and `runtime/src/gada-async-context.adb` (`Switch_To` records the exit context in one protected object). Goroutines on different workers that share nothing still wait for each other on every switch. With eight workers a yield costs 958 ns of wall time on macOS arm64, against 279 ns with one; before the allocator lock it was 537 and 196 (`runtime/PERF.md`). Results are not affected.
+*Why not fixed yet:* the lock is what makes a switch atomic against a collection. Replacing it needs a per-worker protocol that the collector waits on, proven on both the Linux signal and the Darwin `thread_suspend` paths.
+*What "fixed" looks like:* the `Scheduler_Yield_8W` benchmark costs no more than `Scheduler_Yield`.
+*Tracker:* `roadmap/09-language-completeness.md`, closures item, sub-item "Context switches on different workers do not serialise".
 
 ### macOS Sequoia (Darwin 25+) duplicate-`LC_RPATH` strip workaround
 *Where:* `runtime/tests/run_tests.sh` (Phase 0); `compiler/cmd/gada/build.go` (Phase 1) — both post-process the produced executable with `install_name_tool -delete_rpath` to remove a second `LC_RPATH` load command that GNAT 15 + gprbuild 25 emit.
@@ -270,6 +276,14 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* `roadmap/09-language-completeness.md`, item "`fmt` routed through `Gada.Std.Fmt` for every supported type".
 
 ## Resolved
+
+### Goroutines on one worker shared GNAT's secondary stack
+*Where:* `runtime/src/gada-async-context.adb`, `runtime/src/gada-core-memory-stacks.adb`. GNAT keeps `String` and other results of caller-unknown size on a per-task secondary stack. A goroutine that yielded while such a temporary was live had it overwritten by the next goroutine on the same worker. `f(a) + f(b)`, where `f` calls `runtime.Gosched()`, gave wrong strings or crashed in every run on macOS and Linux, and did so before the collector-root work too. That memory was also not a collector root.
+*Resolved:* 2026-12-02. Each goroutine has its own secondary stack, and all of them are scanned (ADR-0013, "Collector roots"). Regression tests: `Test_Goroutines_Do_Not_Share_A_Secondary_Stack`, `Test_Goroutine_Secondary_Stack_Is_Scanned`, `Test_Secondary_Stack_Is_Scanned` and the conformance case `lang_goroutine_string_temps`.
+
+### `Scheduler.Spawn` from a plain Ada task could abort the process
+*Where:* `runtime/src/gada-core-memory.adb` (`Allocate_Uncollectable`). Goroutine records came from `GC_malloc_uncollectable`, which can start a collection; libgc aborts with "Collecting from unknown thread" when the caller is not registered. Introduced and fixed on `phase/09-gc-roots`; Go programs spawn only from main or workers.
+*Resolved:* 2026-12-02. The records are `malloc` blocks pushed by the root hook. Regression tests: `Test_Uncollectable_Stays_Out_Of_Libgc` and `Test_Spawn_From_Plain_Task_Under_Collection`.
 
 ### A `:=` after a channel receive could run before it
 *Where:* `compiler/internal/emit/emit.go` (head-of-scope defines). A run of `:=` becomes an Ada declarative part. A define whose value comes from a statement (channel receive, comma-ok form, multi-value call) is declared bare and initialised at the top of the body, but the defines after it kept their initialisers in the declarative part unless they named a multi-value call's result. `x := <-c; bad := x` read an uninitialised variable, silently, and `a, b := f(); c := g()` ran `g` before `f`. The queued statements also ran grouped by kind (calls, then receives, then assertions), not in source order.

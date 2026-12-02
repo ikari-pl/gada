@@ -461,8 +461,19 @@ The C layer is `runtime/src/gada_core_memory_roots.c`, reached through
   version made a tail call, which popped it, and lost pointers held only
   in registers. `Context_Suite` has a regression test.
 - **Pending goroutines.** Goroutine records and the emitted `go f(x)`
-  argument records are allocated from `Pools.Scanned`
-  (`GC_malloc_uncollectable`). They are scanned, and freed explicitly.
+  argument records are allocated from `Pools.Scanned`: `malloc` blocks on
+  a list that the same hook pushes, freed explicitly. The first version
+  used `GC_malloc_uncollectable`. That call can start a collection, and
+  libgc aborts when the allocating thread is not registered, so `Spawn`
+  from a plain Ada task could end the process.
+- **Secondary stacks.** GNAT puts results of caller-unknown size on a
+  per-task secondary stack. Each goroutine now has its own
+  (`Memory.Stacks`), because goroutines that interleave on one worker
+  overwrote each other's `String` temporaries. The hook scans them all,
+  including the threads' own and the chunks GNAT adds from the heap. It
+  reads `System.Secondary_Stack`'s private layout. GNAT 14.2 (x86-64
+  Linux) and 15.1 (aarch64 macOS) agree on it, and a fresh stack is
+  checked against it, so a different toolchain stops the program.
 
 Rejected: *uncollectable memory for the stacks* scans all 256 KiB of every
 goroutine and still leaves the thread's recorded bottom wrong;
@@ -470,9 +481,10 @@ goroutine and still leaves the thread's recorded bottom wrong;
 of root sets; *`GC_set_sp_corrector`* is described in `gc.h` as crude and
 is unsupported on some targets.
 
-Cost: the 1M-iteration ping-pong in `Context_Suite` went from about 190 ms
-to about 248 ms on macOS arm64. Switches on all workers now contend for
-one lock; that effect has not been measured.
+Cost: on macOS arm64 a yield went from 196 to 279 ns with one worker, and
+from 537 to 958 ns of wall time per yield with eight. Switches on all
+workers contend for one lock. `runtime/PERF.md`, "Collector-aware context
+switch", has the table.
 
 ## Open questions for the owner
 

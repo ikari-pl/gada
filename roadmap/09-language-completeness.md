@@ -397,7 +397,7 @@ a numbered phase.
       order: non-escaping literals and `defer` fixes, then collector
       roots, then closure objects, then `defer` in a loop.
 
-  - [ ] **Non-escaping function literals as nested subprograms**
+  - [x] **Non-escaping function literals as nested subprograms**
         *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_closure`, `lang_panic_str`, `lang_closure_capture`, `lang_defer_recover_closure`, `lang_defer_named_result`
         *Verify:* `make conformance CASE=lang_closure,lang_panic_str,lang_closure_capture,lang_defer_recover_closure,lang_defer_named_result`
         *Done when:* a literal that is a `defer` operand, is called
@@ -411,6 +411,16 @@ a numbered phase.
         single and multiple results. Every other literal is still
         rejected with a diagnostic that names it as escaping and cites
         this item. `-mode=spark` accepts these forms (decision 10).
+        *Notes (2026-12-02):* the rejection cites the sub-item "Escaping
+        closures as GC-allocated closure objects", which lifts it. The
+        compiler has no `-mode=spark` yet; the lowering takes no access
+        value and allocates nothing, so nothing is left to accept once
+        the mode lands (Phase 11). A deferred call reaches only
+        variables declared in the function's declarative region (a
+        later top-level `:=` is hoisted there when that is
+        unobservable); the remaining shapes, and literals in `for`
+        clauses and `select` cases, are rejected and logged in
+        `docs/imperfections.md`.
 
   - [ ] **Collector roots for goroutines**
         *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-async-cothreads*`, `runtime/src/gada-core-memory*`, `runtime/tests/`

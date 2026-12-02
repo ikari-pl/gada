@@ -213,11 +213,16 @@ func (*Return) NodeKind() string { return "Return" }
 // binds to (nil where the IR does not model it); the emitter uses it to
 // convert at a runtime boundary, e.g. a Go `int` argument to a stdlib
 // port that takes Ada Integer (ADR-0012 decision 6).
+//
+// Lit is set when Fun names a local bound once to a non-escaping
+// function literal (`inc := func() {…}; inc()`): the callee's body is
+// known, so the emitter can tell whether it calls recover() itself.
 type Call struct {
 	Fun         Expr
 	Args        []Expr
 	ResultTypes []Type
 	ParamTypes  []Type
+	Lit         *FuncLit
 }
 
 func (*Call) irStmt()          {}
@@ -494,13 +499,52 @@ func (*Branch) NodeKind() string { return "Branch" }
 // gives it (an entry is nil for a type the IR does not model, and the
 // slice is nil without type info). The emitter evaluates the arguments
 // into captures of these types when the defer statement runs.
+//
+// Locals names the variables of the enclosing function's body that the
+// deferred call reaches when it runs at exit (a deferred literal's
+// captures, or a local bound to a literal used as the callee); its
+// arguments are evaluated at the defer statement and do not count. The
+// translator guarantees each is declared in the function's top-level
+// block; the emitter checks that each is declared in the function's
+// declarative region, which is where the deferred call is hoisted to.
 type DeferStmt struct {
 	Call     Stmt
 	ArgTypes []Type
+	Locals   []string
 }
 
 func (*DeferStmt) irStmt()          {}
 func (*DeferStmt) NodeKind() string { return "DeferStmt" }
+
+// FuncLit is a Go function literal that cannot outlive the frame that
+// creates it (ADR-0013 decisions 1 and 2): the operand of a `defer`,
+// called immediately (`func(){…}()`), or bound once to a local that is
+// only ever called. Every other literal escapes and is rejected by the
+// translator, so the emitter lowers each FuncLit to a nested Ada
+// subprogram that reaches the enclosing variables by up-level access
+// (capture by reference).
+//
+// Name is the subprogram's Go-side name: the local's name for a bound
+// literal, else the hidden FuncLitName(n).
+type FuncLit struct {
+	Name    string
+	Params  []*Param
+	Results []*Param
+	Body    []Stmt
+}
+
+func (*FuncLit) irExpr() {}
+
+// NodeKind implements Node.
+func (*FuncLit) NodeKind() string { return "FuncLit" }
+
+// funcLitPrefix starts the hidden name of an unbound function literal;
+// like initFuncPrefix, `·` keeps it out of the Go identifier space.
+const funcLitPrefix = "gada·Lit_"
+
+// FuncLitName is the IR name of the file's n-th unbound function
+// literal (1-based, in translation order).
+func FuncLitName(n int) string { return fmt.Sprintf("%s%d", funcLitPrefix, n) }
 
 // GoStmt is Go `go f(args)`. Same Call-as-Stmt shape as DeferStmt
 // because Go's grammar accepts any call expression after either
@@ -1132,6 +1176,12 @@ func unmarshalExpr(raw json.RawMessage) (Expr, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "FuncLit":
+		var n FuncLit
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	default:
 		return nil, fmt.Errorf("ir: unknown expr kind %q", env.Kind)
 	}
@@ -1379,6 +1429,39 @@ func (f *Function) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON encodes a FuncLit with its "kind" envelope tag.
+func (f *FuncLit) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind    string   `json:"kind"`
+		Name    string   `json:"name"`
+		Params  []*Param `json:"params"`
+		Results []*Param `json:"results"`
+		Body    []Stmt   `json:"body"`
+	}{"FuncLit", f.Name, f.Params, f.Results, f.Body})
+}
+
+// UnmarshalJSON decodes a FuncLit, its body through the stmt envelope.
+func (f *FuncLit) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Name    string            `json:"name"`
+		Params  []*Param          `json:"params"`
+		Results []*Param          `json:"results"`
+		Body    []json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	f.Name = aux.Name
+	f.Params = aux.Params
+	f.Results = aux.Results
+	body, err := unmarshalStmtList(aux.Body)
+	if err != nil {
+		return err
+	}
+	f.Body = body
+	return nil
+}
+
 func (r *Receiver) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Kind    string `json:"kind"`
@@ -1592,12 +1675,13 @@ func (s *Return) UnmarshalJSON(b []byte) error {
 
 func (s *Call) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind        string `json:"kind"`
-		Fun         Expr   `json:"fun"`
-		Args        []Expr `json:"args"`
-		ResultTypes []Type `json:"resultTypes,omitempty"`
-		ParamTypes  []Type `json:"paramTypes,omitempty"`
-	}{"Call", s.Fun, s.Args, s.ResultTypes, s.ParamTypes})
+		Kind        string   `json:"kind"`
+		Fun         Expr     `json:"fun"`
+		Args        []Expr   `json:"args"`
+		ResultTypes []Type   `json:"resultTypes,omitempty"`
+		ParamTypes  []Type   `json:"paramTypes,omitempty"`
+		Lit         *FuncLit `json:"lit,omitempty"`
+	}{"Call", s.Fun, s.Args, s.ResultTypes, s.ParamTypes, s.Lit})
 }
 
 func (s *Call) UnmarshalJSON(b []byte) error {
@@ -1606,10 +1690,12 @@ func (s *Call) UnmarshalJSON(b []byte) error {
 		Args        []json.RawMessage `json:"args"`
 		ResultTypes []json.RawMessage `json:"resultTypes"`
 		ParamTypes  []json.RawMessage `json:"paramTypes"`
+		Lit         *FuncLit          `json:"lit"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	s.Lit = aux.Lit
 	fun, err := unmarshalOptionalExpr(aux.Fun)
 	if err != nil {
 		return err
@@ -2518,20 +2604,23 @@ func (s *Branch) UnmarshalJSON(b []byte) error {
 
 func (s *DeferStmt) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind     string `json:"kind"`
-		Call     Stmt   `json:"call"`
-		ArgTypes []Type `json:"argTypes,omitempty"`
-	}{"DeferStmt", s.Call, s.ArgTypes})
+		Kind     string   `json:"kind"`
+		Call     Stmt     `json:"call"`
+		ArgTypes []Type   `json:"argTypes,omitempty"`
+		Locals   []string `json:"locals,omitempty"`
+	}{"DeferStmt", s.Call, s.ArgTypes, s.Locals})
 }
 
 func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 	var aux struct {
 		Call     json.RawMessage   `json:"call"`
 		ArgTypes []json.RawMessage `json:"argTypes"`
+		Locals   []string          `json:"locals"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	s.Locals = aux.Locals
 	if len(aux.Call) == 0 || string(aux.Call) == "null" {
 		return fmt.Errorf("ir: DeferStmt missing call")
 	}

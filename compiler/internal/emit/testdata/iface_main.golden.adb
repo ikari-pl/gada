@@ -12,8 +12,8 @@ procedure Main is
    G : Gauge := Gauge'(Reading => 7);
 
 begin
-   Print (G.Reading);
-   New_Line;
+   Gada.Core.IO.Print (G.Reading);
+   Gada.Core.IO.New_Line;
 exception
    when E : others =>
       Gada.Core.Process.Unhandled (E);

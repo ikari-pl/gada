@@ -5546,6 +5546,12 @@ func isFmtPrintln(x ir.Expr) bool {
 	return ok && id.Name == "fmt" && s.Sel == "Println"
 }
 
+// coreIO is the runtime unit fmt.Println lowers to. Its calls are
+// emitted fully qualified: a Go function or bound literal named `print`
+// or `new_line` lowers to an Ada subprogram Print / New_Line that would
+// otherwise hide (or, for a matching profile, capture) the runtime's.
+const coreIO = "Gada.Core.IO"
+
 // emitFmtPrintln lowers `fmt.Println(a, b, …)` to Go's variadic-Println
 // shape: each operand rendered via Gada.Core.IO.Print, a single space
 // between consecutive operands, and a terminating New_Line. Ada's
@@ -5568,23 +5574,23 @@ func (e *emitter) emitFmtPrintln(c *ir.Call) {
 	}
 	for i, a := range args {
 		if i > 0 {
-			e.println(`Print (" ");`)
+			e.println(coreIO + `.Print (" ");`)
 		}
 		if e.isAnyExpr(a) {
 			// An `any` prints as Go's %v.
-			e.println("Print (" + anyPkg + ".Image (" + e.emitExpr(a) + "));")
+			e.println(coreIO + ".Print (" + anyPkg + ".Image (" + e.emitExpr(a) + "));")
 			continue
 		}
 		if e.isErrorExpr(a) {
 			// So does an error: "<nil>" or its Error() text.
-			e.println("Print (Gada.Std.Errors.Image (" + e.emitExpr(a) + "));")
+			e.println(coreIO + ".Print (Gada.Std.Errors.Image (" + e.emitExpr(a) + "));")
 			continue
 		}
 		// Print is overloaded per integer kind: an untyped integer
 		// constant is Go's default int, qualified so it resolves.
-		e.println("Print (" + e.typedOperand(a, nil) + ");")
+		e.println(coreIO + ".Print (" + e.typedOperand(a, nil) + ");")
 	}
-	e.println("New_Line;")
+	e.println(coreIO + ".New_Line;")
 }
 
 // isErrorExpr reports whether x is a Go error value: a local or package
@@ -5627,11 +5633,11 @@ func (e *emitter) emitFmtPrintlnEvaluated(args []ir.Expr) {
 	e.indent++
 	for i := range args {
 		if i > 0 {
-			e.println(`Print (" ");`)
+			e.println(coreIO + `.Print (" ");`)
 		}
-		e.println(fmt.Sprintf("Print (Gada_Arg_%d);", i+1))
+		e.println(fmt.Sprintf(coreIO+".Print (Gada_Arg_%d);", i+1))
 	}
-	e.println("New_Line;")
+	e.println(coreIO + ".New_Line;")
 	e.indent--
 	e.println("end;")
 }

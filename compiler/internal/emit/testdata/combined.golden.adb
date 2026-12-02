@@ -13,16 +13,16 @@ procedure Main is
          end loop;
       end if;
       if X > 100 then
-         Print ("big");
-         New_Line;
+         Gada.Core.IO.Print ("big");
+         Gada.Core.IO.New_Line;
          return -X;
       elsif X < (-10) then
-         Print ("small");
-         New_Line;
+         Gada.Core.IO.Print ("small");
+         Gada.Core.IO.New_Line;
          return X;
       end if;
-      Print ("ok");
-      New_Line;
+      Gada.Core.IO.Print ("ok");
+      Gada.Core.IO.New_Line;
       return X;
    end Demo;
 

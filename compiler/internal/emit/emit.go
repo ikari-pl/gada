@@ -1123,6 +1123,11 @@ func (e *emitter) collectWiths() []string {
 		add("with Ada.Unchecked_Conversion;")
 		add("with Ada.Unchecked_Deallocation;")
 		add("with System;")
+		// The record is allocated from the collector's scanned pool: it
+		// carries slices and maps from the spawn site to a goroutine that
+		// may not have started yet, and on the Ada heap those pointers
+		// would be invisible to the collector.
+		add("with Gada.Core.Memory.Pools;")
 	}
 	if e.needsUnbounded {
 		add("with Ada.Strings.Unbounded;")
@@ -3980,7 +3985,9 @@ func (e *emitter) emitGoEntryDecls(gos []*ir.GoStmt) []goEntry {
 		}
 		e.indent--
 		e.println("end record;")
-		e.println(fmt.Sprintf("type %s is access %s;", acc, rec))
+		e.println(fmt.Sprintf(
+			"type %s is access %s with Storage_Pool => Gada.Core.Memory.Pools.Scanned;",
+			acc, rec))
 		e.println(fmt.Sprintf(
 			"function %s_From_Address is new Ada.Unchecked_Conversion (System.Address, %s);",
 			rec, acc))
@@ -4012,7 +4019,9 @@ func goParams(ent goEntry) []string {
 // emitGoEntryBodies writes the bodies completing emitGoEntryDecls'
 // specs. `go f(a, b, …)` keeps Go's snapshot semantics: the arguments
 // are evaluated at the spawn site into Gada_Allocate_Closure_<n>, which
-// copies them into a fresh heap record; Gada_Go_Worker_<n> reads the
+// copies them into a fresh record in the collector's scanned pool
+// (Gada.Core.Memory.Pools.Scanned), so collected memory the arguments
+// reference stays alive until the goroutine starts; Gada_Go_Worker_<n> reads the
 // record back via Closure (Current), copies each field into a
 // like-named local, frees the block (dead once unpacked — no per-spawn
 // leak), then calls f. One record per call site, deliberately not

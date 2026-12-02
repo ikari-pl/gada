@@ -4,6 +4,7 @@ with Gada.Async.Scheduler;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with System;
+with Gada.Core.Memory.Pools;
 
 package body P is
 
@@ -14,7 +15,8 @@ package body P is
       Ping : Channels_Of_Int.Channel;
       Pong : Channels_Of_Int.Channel;
    end record;
-   type Gada_Go_Closure_1_Access is access Gada_Go_Closure_1;
+   type Gada_Go_Closure_1_Access is access Gada_Go_Closure_1 with Storage_Pool
+         => Gada.Core.Memory.Pools.Scanned;
    function Gada_Go_Closure_1_From_Address is new Ada.Unchecked_Conversion
          (System.Address, Gada_Go_Closure_1_Access);
    function Gada_Closure_Addr_1 is new Ada.Unchecked_Conversion

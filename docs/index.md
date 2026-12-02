@@ -209,6 +209,8 @@ Beyond the subset limits above (full list in
   vendored for those two (ADR-0007).
 - **Performance is not the goal**: we expect to be slower than `gc` on
   most workloads, and will report measured ratios against stock Go.
+  Goroutine-heavy programs are 10 to 29 times slower today
+  (`runtime/PERF.md`, `tools/bench_goroutines.py`).
 
 ---
 

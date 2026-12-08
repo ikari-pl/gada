@@ -44,6 +44,7 @@
 
 with Ada.Exceptions;
 with System;
+with System.Atomic_Operations.Integer_Arithmetic;
 
 with Gada.Core.Memory.Pools;
 
@@ -262,7 +263,8 @@ package Gada.Async.Scheduler is
    --  ## Main-task blocking and deadlock detection
    --
    --  A non-goroutine caller (the main task) cannot Park, so blocking
-   --  channel operations poll instead (Main_Block). Go aborts with
+   --  channel operations wait in Main_Block instead: woken by the other
+   --  side, with a poll as the fallback. Go aborts with
    --  "fatal error: all goroutines are asleep - deadlock!" when main
    --  blocks and nothing can ever wake it; GADA reports the same, but
    --  only when it can *prove* it, and only once a generated main has
@@ -299,14 +301,21 @@ package Gada.Async.Scheduler is
    --  end the process with status 2 (Gada.Core.Process.Finish).
    procedure Report_Deadlock;
 
+   --  What a non-goroutine task waits on, one per channel. Notify after
+   --  any operation that may let a blocked one on the same object
+   --  proceed; it costs one atomic read when nobody waits.
+   type Main_Waiter is limited private;
+   procedure Notify (W : in out Main_Waiter);
+
    --  Main-task wait loop shared by every blocking channel operation:
    --  calls Try until it returns True (the operation completed — got a
-   --  value, stored one, or observed close), sleeping Main_Poll_Interval
-   --  between attempts, and calls Report_Deadlock when progress is
-   --  provably impossible (see above).
+   --  value, stored one, or observed close), and calls Report_Deadlock
+   --  when progress is provably impossible (see above). Between attempts
+   --  it spins briefly, then sleeps until Notify (W) or, as the fallback
+   --  the deadlock check needs, for Main_Poll_Interval.
    generic
       with function Try return Boolean;
-   procedure Main_Block;
+   procedure Main_Block (W : in out Main_Waiter);
 
    --  Go's `select {}`: block forever. A goroutine parks and is never
    --  woken; main waits in Main_Block on an operation that never
@@ -325,6 +334,24 @@ package Gada.Async.Scheduler is
    function Default_Workers return Positive;
 
 private
+
+   type Waiter_Count is new Integer with Atomic;
+   package Waiter_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Waiter_Count);
+
+   --  Opened stays set until a sleeper takes it, so a Notify that comes
+   --  just before the sleep is not lost.
+   protected type Gate is
+      procedure Open;
+      entry Wait;
+   private
+      Opened : Boolean := False;
+   end Gate;
+
+   type Main_Waiter is limited record
+      Waiting : aliased Waiter_Count := 0;
+      G       : Gate;
+   end record;
 
    --  A Goroutine_Id is a thin wrapper around the heap-allocated
    --  Goroutine_Record (defined in the body). The wrapper exists so

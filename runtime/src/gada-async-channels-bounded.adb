@@ -414,6 +414,7 @@ package body Gada.Async.Channels.Bounded is
 
    type Channel_Record (Cap : Positive) is limited record
       State : Channel_State (Cap);
+      Main  : Scheduler.Main_Waiter;
    end record;
 
    ---------------------------------------------------------------
@@ -438,6 +439,7 @@ package body Gada.Async.Channels.Bounded is
       end if;
 
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Was_Closed then
          raise Channel_Closed
            with Send_On_Closed;
@@ -470,7 +472,7 @@ package body Gada.Async.Channels.Bounded is
             end Try;
             procedure Wait is new Scheduler.Main_Block (Try);
          begin
-            Wait;
+            Wait (C.Ref.Main);
          end;
          if Was_Closed then
             raise Channel_Closed
@@ -483,6 +485,7 @@ package body Gada.Async.Channels.Bounded is
                              OK             => True,
                              Closed_On_Wake => False);
       C.Ref.State.Park_Sender (Slot, Stored, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Was_Closed then
          Free_Slot (Slot);
          raise Channel_Closed
@@ -524,6 +527,7 @@ package body Gada.Async.Channels.Bounded is
       end if;
 
       C.Ref.State.Try_Buffered_Receive (V, Got, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Got then
          OK := True;
          return;
@@ -553,7 +557,7 @@ package body Gada.Async.Channels.Bounded is
             end Try;
             procedure Wait is new Scheduler.Main_Block (Try);
          begin
-            Wait;
+            Wait (C.Ref.Main);
          end;
          OK := Got;   --  False: closed (or a test-only deadlock return)
          return;
@@ -561,6 +565,7 @@ package body Gada.Async.Channels.Bounded is
       Slot := new Wait_Slot;
       Slot.G := Scheduler.Current;
       C.Ref.State.Park_Receiver (Slot, V, Got, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Got then
          Free_Slot (Slot);
          OK := True;
@@ -588,6 +593,7 @@ package body Gada.Async.Channels.Bounded is
            with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Already_Closed then
          raise Channel_Closed
            with Close_Of_Closed;
@@ -607,6 +613,7 @@ package body Gada.Async.Channels.Bounded is
            with "Gada.Async.Channels.Bounded.Try_Send: No_Channel";
       end if;
       C.Ref.State.Try_Buffered_Send (V, Stored, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Was_Closed then
          raise Channel_Closed
            with Send_On_Closed;
@@ -631,6 +638,7 @@ package body Gada.Async.Channels.Bounded is
          V_Tmp : Element_Type := V;
       begin
          C.Ref.State.Try_Buffered_Receive (V_Tmp, Have, Was_Closed);
+         Scheduler.Notify (C.Ref.Main);
          if Have then
             V   := V_Tmp;
             OK  := True;

@@ -321,6 +321,7 @@ package body Gada.Async.Channels.Unbounded is
 
    type Channel_Record is limited record
       State : Channel_State;
+      Main  : Scheduler.Main_Waiter;
    end record;
 
    ---------------------------------------------------------------
@@ -343,6 +344,7 @@ package body Gada.Async.Channels.Unbounded is
       end if;
 
       C.Ref.State.Send_Or_Handoff (V, Stored, Was_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Was_Closed then
          raise Channel_Closed
            with Send_On_Closed;
@@ -397,7 +399,7 @@ package body Gada.Async.Channels.Unbounded is
             end Try;
             procedure Wait is new Scheduler.Main_Block (Try);
          begin
-            Wait;
+            Wait (C.Ref.Main);
          end;
          OK := Got;   --  False: closed (or a test-only deadlock return)
          return;
@@ -432,6 +434,7 @@ package body Gada.Async.Channels.Unbounded is
            with Close_Of_Nil;
       end if;
       C.Ref.State.Mark_Closed (Already_Closed);
+      Scheduler.Notify (C.Ref.Main);
       if Already_Closed then
          raise Channel_Closed
            with Close_Of_Closed;

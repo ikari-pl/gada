@@ -97,7 +97,7 @@ reason = "Trampoline C-boundary exception arm — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [757, 758, 759, 760, 761, 762, 763]
+lines = [788, 789, 790, 791, 792, 793, 794]
 reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 
 # Spawn's `Make` failure leak guard. Same fault-injection prerequisite
@@ -109,7 +109,7 @@ reason = "Init Worker_Task allocation rollback — see runtime/COVERAGE.md"
 # (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [808, 809, 810]
+lines = [839, 840, 841]
 reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 
 # Block_Forever's goroutine arm (Go's `select {}` in a goroutine): the
@@ -120,7 +120,7 @@ reason = "Spawn Make-failure leak guard — see runtime/COVERAGE.md"
 # runtime/COVERAGE.md (gada-async-scheduler).
 [[exclude]]
 file = "runtime/src/gada-async-scheduler.adb"
-lines = [1058, 1059, 1060, 1061]
+lines = [1089, 1090, 1091, 1092]
 reason = "Block_Forever goroutine arm never returns — see runtime/COVERAGE.md"
 
 # Park_Sender's race-recheck arm: between the caller's

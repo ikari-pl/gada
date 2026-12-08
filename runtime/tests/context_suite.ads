@@ -50,5 +50,9 @@ package Context_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Entry_Returns_Tail_Yields
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   --  The premise of ADR-0014: a context parked on one thread can be
+   --  resumed on another.
+   procedure Test_Context_Moves_Between_Threads
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
 
 end Context_Suite;

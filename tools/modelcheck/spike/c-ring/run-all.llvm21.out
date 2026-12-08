@@ -1,0 +1,52 @@
+## correct baseline
+base T1 I3 C2 rc11                 rc=0  exec=7      blocked=7      time=0.02s   OK 
+base T2 I3 C2 rc11                 rc=0  exec=45     blocked=143    time=0.04s   OK 
+base T2 I4 C2 P2 rc11              rc=0  exec=85     blocked=410    time=0.07s   OK 
+base T2 I4 C4 P2 rc11              rc=0  exec=85     blocked=291    time=0.07s   OK 
+base T1 I3 C2 imm                  rc=0  exec=7      blocked=7      time=0.02s   OK 
+base T2 I3 C2 imm                  rc=0  exec=45     blocked=155    time=0.06s   OK 
+base T2 I4 C2 P2 imm               rc=0  exec=85     blocked=434    time=0.13s   OK 
+base T2 I4 C4 P2 imm               rc=0  exec=85     blocked=313    time=0.12s   OK 
+base T1 I3 C2 arm8                 rc=0  exec=7      blocked=7      time=0.02s   OK 
+base T2 I3 C2 arm8                 rc=0  exec=45     blocked=153    time=0.06s   OK 
+base T2 I4 C2 P2 arm8              rc=0  exec=85     blocked=430    time=0.12s   OK 
+base T2 I4 C4 P2 arm8              rc=0  exec=85     blocked=309    time=0.10s   OK 
+base T1 I3 C2 tso                  rc=0  exec=7      blocked=7      time=0.02s   OK 
+base T2 I3 C2 tso                  rc=0  exec=45     blocked=143    time=0.04s   OK 
+base T2 I4 C2 P2 tso               rc=0  exec=85     blocked=410    time=0.07s   OK 
+base T2 I4 C4 P2 tso               rc=0  exec=85     blocked=291    time=0.09s   OK 
+base T1 I3 C2 sc                   rc=0  exec=7      blocked=7      time=0.03s   OK 
+base T2 I3 C2 sc                   rc=0  exec=45     blocked=141    time=0.04s   OK 
+base T2 I4 C2 P2 sc                rc=0  exec=85     blocked=406    time=0.07s   OK 
+base T2 I4 C4 P2 sc                rc=0  exec=85     blocked=287    time=0.07s   OK 
+base T3 I4 C4 P2 rc11              rc=0  exec=667    blocked=5968   time=0.80s   OK 
+base T3 I4 C4 P2 rc11 no-SR        rc=0  exec=667    blocked=5968   time=0.81s   OK 
+## buggy variants (1 thief, 3 items, cap 2)
+BUG_TAIL_FIRST rc11                rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_FIRST imm                 rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_FIRST arm8                rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_FIRST tso                 rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_FIRST sc                  rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_RELAXED rc11              rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_RELAXED imm               rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_RELAXED arm8              rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: thief_got[k][i] != NULL
+BUG_TAIL_RELAXED tso               rc=0  exec=7      blocked=7      time=0.02s   OK 
+BUG_TAIL_RELAXED sc                rc=0  exec=7      blocked=7      time=0.02s   OK 
+BUG_POP_NO_CAS rc11                rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+BUG_POP_NO_CAS imm                 rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1
+BUG_POP_NO_CAS arm8                rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1
+BUG_POP_NO_CAS tso                 rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+BUG_POP_NO_CAS sc                  rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+BUG_GRAB_NO_RECHECK rc11           rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+BUG_GRAB_NO_RECHECK imm            rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1
+BUG_GRAB_NO_RECHECK arm8           rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1
+BUG_GRAB_NO_RECHECK tso            rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+BUG_GRAB_NO_RECHECK sc             rc=42 exec=1      blocked=0      time=0.02s   Warning: Unordered writes! 
+PLAIN_SLOTS rc11                   rc=42 exec=1      blocked=0      time=0.02s   Error: Non-atomic race! 
+PLAIN_SLOTS imm                    rc=42 exec=1      blocked=0      time=0.02s   Error: Non-atomic race! 
+PLAIN_SLOTS arm8                   rc=0  exec=4      blocked=3      time=0.02s   OK 
+PLAIN_SLOTS tso                    rc=42 exec=1      blocked=0      time=0.02s   Error: Non-atomic race! 
+PLAIN_SLOTS sc                     rc=42 exec=1      blocked=0      time=0.02s   Error: Non-atomic race! 
+## BUG_GRAB_NO_RECHECK with -disable-ipr (turns the unordered-writes stop into the real assertion)
+BUG_GRAB_NO_RECHECK rc11 no-ipr    rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1
+BUG_GRAB_NO_RECHECK sc no-ipr      rc=42 exec=1      blocked=0      time=0.02s   Error: Safety violation! Assertion violation: seen[i] == 1

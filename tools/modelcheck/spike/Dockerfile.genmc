@@ -1,0 +1,29 @@
+# GenMC (stateless model checker) built from source against a chosen LLVM major.
+# Build:  docker build --build-arg LLVM_VER=19 -t genmc-spike:llvm19 .
+# LLVM 19 comes from Debian trixie itself; any other major comes from apt.llvm.org.
+FROM debian:trixie
+ARG LLVM_VER=19
+ARG GENMC_REF=fab5bba7d9efaf76990227c2f59d62c11c7ea2a3
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates wget gnupg git cmake make g++ bc time \
+      libffi-dev zlib1g-dev libedit-dev libzstd-dev libxml2-dev libcurl4-openssl-dev \
+ && if [ "$LLVM_VER" != "19" ]; then \
+      wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key > /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
+   && echo "deb http://apt.llvm.org/trixie/ llvm-toolchain-trixie-${LLVM_VER} main" > /etc/apt/sources.list.d/llvm.list \
+   && apt-get update; \
+    fi \
+ && apt-get install -y --no-install-recommends \
+      clang-${LLVM_VER} llvm-${LLVM_VER} llvm-${LLVM_VER}-dev libclang-${LLVM_VER}-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/MPI-SWS/genmc.git /opt/genmc-src \
+ && cd /opt/genmc-src && git checkout ${GENMC_REF}
+WORKDIR /opt/genmc-src
+RUN cmake -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH=/usr/lib/llvm-${LLVM_VER} \
+          -B build -S . \
+ && cmake --build build -j"$(nproc)" \
+ && cmake --install build
+ENV PATH=/usr/lib/llvm-${LLVM_VER}/bin:$PATH
+WORKDIR /work
+CMD ["genmc", "--help"]

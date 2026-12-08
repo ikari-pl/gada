@@ -136,8 +136,17 @@ ceiling locking) is unchanged.
    that are not workers. Atomics use GCC's `__atomic` intrinsics with
    explicit orderings, imported in one package (Ada's
    `System.Atomic_Operations` is sequentially consistent only). The
-   ring is checked with a model checker for weak memory before it
-   merges; stress tests alone are not accepted. The protected
+   ring, and the park and idle protocols of items 1 and 4, are
+   checked with GenMC under its weak memory models before they
+   merge; stress tests alone are not accepted. GNAT-LLVM compiles
+   the Ada to the bitcode GenMC reads (spike of 2026-12-08,
+   `tools/modelcheck/spike`: the correct ring passes, and a seeded
+   bug that only weak memory exposes is reported). Code to be
+   checked therefore lives in packages that call nothing in the Ada
+   runtime, take no scalar `out` parameters, and reach threads and
+   assertions through a platform package. A pass covers the
+   algorithm and the orderings in the source; the shipped code is
+   compiled by GCC, not GNAT-LLVM. The protected
    `Run_Queue` keeps only `Init` and `Shutdown`.
 
 3. **A woken or spawned goroutine runs next on the thread that woke
@@ -299,8 +308,8 @@ Each step is one PR with benchmark numbers against Go in
   where GADA can be faster than Go and not only as fast: Go compiles
   package by package against one general runtime, and has no prover.
 - **What now becomes harder.** The hot paths are lock-free code that
-  the Ada type system and SPARK do not check; they need stress tests
-  under the race detector and on Linux, and bugs in them are rare
+  the Ada type system and SPARK do not check; they need model
+  checking, stress tests and runs on Linux, and bugs in them are rare
   and hard to reproduce. Every runtime function that spans a switch
   must follow the thread-local rule, at `-O2` where the compiler
   caches such addresses. User Ada code linked into a GADA program
@@ -337,6 +346,13 @@ is the reason to multiplex goroutines over threads at all.
 protected call still locks a mutex and re-evaluates barriers, and an
 entry call that blocks still sleeps in the kernel. Kept for `Init`
 and `Shutdown` only.
+
+**A model checker written in Ada**, in the style of Tokio's Loom,
+running model threads on our own coroutines. Not needed while GenMC
+reads GNAT-LLVM's bitcode, and less complete than GenMC. It becomes
+the fallback if that route stops working, since it depends on two
+tools agreeing on an LLVM version (21 today) and on a GNAT-LLVM
+commit pinned by hand.
 
 **Replace libco.** The switch itself costs tens of nanoseconds and
 is not on the list of causes. Moving goroutines needed no change to

@@ -122,6 +122,7 @@ with Ada.Finalization;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with System.Atomic_Operations.Exchange;
+with System.Atomic_Operations.Integer_Arithmetic;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
@@ -412,6 +413,15 @@ package body Gada.Async.Scheduler is
    Shared_Period : constant := 8;
    type Visit_Array is array (Active_Worker_Index) of Visit_Number;
    type Seen_At_Array is array (Active_Worker_Index) of Stamp;
+   --  Goroutines spawned and not yet reaped. Atomic, outside Run_Queue: a
+   --  protected call per finished goroutine made every reap contend with
+   --  every idle worker (leaving a protected action re-checks the entry
+   --  barriers under the lock). Only the reap that brings it to zero goes
+   --  through Run_Queue, which re-checks the barriers that wait for zero.
+   type Flight_Count is new Integer with Atomic;
+   package Flight_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Flight_Count);
+   In_Flight : aliased Flight_Count := 0;
 
    protected Run_Queue is
       --  Inject is the public-facing Spawn path; bumps In_Flight and
@@ -434,8 +444,9 @@ package body Gada.Async.Scheduler is
       --  Inject_Local it leaves In_Flight alone.
       procedure Inject_Ready (Last : Worker_Index; G : Goroutine_Access);
 
-      --  Reap notes a goroutine finished (State => DONE, worker
-      --  Free'd it). Decrements In_Flight; may unblock Drain.
+      --  Reap is called only by the worker whose atomic decrement
+      --  brought In_Flight to zero. It changes nothing; leaving it
+      --  re-checks the barriers that wait for zero (Drain, Pop).
       procedure Reap;
 
       --  Pop is an entry family — each worker calls Pop(its_Idx).
@@ -513,7 +524,6 @@ package body Gada.Async.Scheduler is
       Visits         : Visit_Array := [others => 0];
       Seen_Visit     : Visit_Array := [others => 0];
       Seen_At        : Seen_At_Array := [others => 0];
-      In_Flight      : Natural := 0;
       Shutting_Down  : Boolean := False;
       Workers_Active : Natural := 0;
       Initialised    : Boolean := False;
@@ -524,7 +534,7 @@ package body Gada.Async.Scheduler is
 
       procedure Inject (G : Goroutine_Access) is
       begin
-         In_Flight := @ + 1;
+         Flight_Ops.Atomic_Add (In_Flight, 1);
          Items.Append (G);
          Items_Pending := Natural (Items.Length);
       end Inject;
@@ -575,7 +585,7 @@ package body Gada.Async.Scheduler is
 
       procedure Reap is
       begin
-         In_Flight := @ - 1;
+         null;  --  In_Flight reached zero: this re-checks the barriers
       end Reap;
 
       entry Pop (for Idx in Active_Worker_Index)
@@ -640,7 +650,7 @@ package body Gada.Async.Scheduler is
 
       function Is_Initialised return Boolean is (Initialised);
 
-      function Live_Goroutines return Natural is (In_Flight);
+      function Live_Goroutines return Natural is (Natural (In_Flight));
       function Live_Workers return Natural is (Workers_Active);
 
       procedure Add_Waker is
@@ -908,7 +918,10 @@ package body Gada.Async.Scheduler is
                Free_Local_Storage (G);
                Gada.Async.Context.Free (G.Ctx);
                Free_Goroutine (G);
-               Run_Queue.Reap;
+               if Flight_Ops.Atomic_Fetch_And_Subtract (In_Flight, 1) = 1
+               then
+                  Run_Queue.Reap;
+               end if;
             when others =>
                --  RUNNING here would mean libco returned without any
                --  of our writes firing — impossible under the

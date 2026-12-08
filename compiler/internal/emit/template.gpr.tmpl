@@ -23,7 +23,19 @@ project {{.ProjectName}} is
    for Main use ("{{.MainFile}}");
 
    package Compiler is
-      for Default_Switches ("Ada") use ("-gnat2022", "-O0", "-g");
+      --  The runtime's program-wide restrictions (runtime/gnat.adc):
+      --  generated code must be compiled under them too.
+      for Local_Configuration_Pragmas use
+        Gada_Core.Compiler'Local_Configuration_Pragmas;
+
+      --  -fno-ipa-pure-const: without it GCC works out that a function
+      --  which only computes cannot raise, and drops the exception
+      --  handlers around calls to it. A stack overflow in such a
+      --  function then reaches no handler, and Go's "fatal error:
+      --  stack overflow" (exit 2) becomes GNAT's unhandled
+      --  Storage_Error (exit 1). Case lang_stack_overflow.
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-O2", "-g", "-fno-ipa-pure-const");
    end Compiler;
 
    --  Mirror gada_core.gpr's GC_Switches: GNAT does not propagate

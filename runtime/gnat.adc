@@ -1,0 +1,19 @@
+--  Configuration pragmas for every unit of a GADA program: the
+--  runtime, the code `gada build` generates, and the tests. The
+--  project files apply this file through Local_Configuration_Pragmas
+--  (see gada_core.gpr).
+--
+--  No abort, in either form. GNAT brackets some regions with
+--  Abort_Defer and Abort_Undefer, which count on a per-task counter:
+--  Finalize of a controlled object is one such region, and that is
+--  where deferred Go calls run. A goroutine that parks inside one and
+--  resumes on another worker (ADR-0014, item 1) would raise the
+--  counter on one task and lower it on another, leaving both wrong.
+--  With these two restrictions GNAT emits no such calls.
+--
+--  Both restrictions are partition-wide: the binder refuses to link a
+--  program in which any unit, hand-written Ada included, uses an abort
+--  statement or `select ... then abort`.
+--  tools/check_restrictions.sh checks that it does.
+pragma Restrictions (No_Abort_Statements);
+pragma Restrictions (Max_Asynchronous_Select_Nesting => 0);

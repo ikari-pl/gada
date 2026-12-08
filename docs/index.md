@@ -44,7 +44,7 @@ in CI. Everything under *Goals* is not built yet, and says so.
 
 ## What works today
 
-*Last updated 2026-12-08 (goroutine benchmarks against Go; `GOMAXPROCS`).*
+*Last updated 2026-12-08 (`-O2` builds, goroutine benchmarks against Go, `GOMAXPROCS`).*
 
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
@@ -209,11 +209,16 @@ Beyond the subset limits above (full list in
   vendored for those two (ADR-0007).
 - **Performance is not the goal**: we expect to be slower than `gc` on
   most workloads, and will report measured ratios against stock Go.
-  On 15 goroutine programs GADA takes 2 to 68 times Go's time on
-  macOS and 2 to 310 times on Linux; programs that park or spawn on
-  every operation are the slow ones (`runtime/PERF.md`,
-  `tools/bench_goroutines.py`). Scheduler v2 (ADR-0014) sets a bar of
-  twice Go's time and is in progress.
+  On 15 benchmark programs on macOS, GADA is within twice Go's time
+  on the four that mostly compute and 3 to 60 times slower on those
+  that park, wake or spawn on every operation; Linux was worse when
+  last measured (`runtime/PERF.md`, `tools/bench_goroutines.py`).
+  Scheduler v2 (ADR-0014) sets a bar of twice Go's time and is in
+  progress.
+- **Programs are built at `-O2`.**
+- **Ada linked into a GADA program may not use `abort`** or
+  `select ... then abort`: the binder refuses it
+  (`runtime/gnat.adc`).
 - **`GOMAXPROCS` in the environment sets the worker count**, as in Go.
 
 ---

@@ -16,7 +16,7 @@ load both files and confirm the entries still apply.
 
 ### `runtime/src/gada-async-context.adb`
 
-#### `Make` — coroutine stack OOM path  *(lines 265–266)*
+#### `Make` — coroutine stack OOM path  *(lines 121–122)*
 
 ```ada
 if System."=" (Stack, System.Null_Address) then
@@ -41,12 +41,12 @@ scheduler (roadmap item 3) will introduce a fault-injection seam
 through which a synthetic NULL can be threaded; once that seam lands
 the exclusion should be removed and the test added.
 
-#### `Trampoline` — tail-loop terminator  *(line 235)*
+#### `Trampoline` — tail-loop terminator  *(line 91)*
 
 ```ada
 loop
-   Switch (State.Lookup_Exit (Self));
-end loop;     --  line 235
+   Switch (Gada.Core.Memory.Stacks.Exit_Of (Self));
+end loop;     --  line 91
 ```
 
 `Trampoline` is `pragma No_Return`. The tail loop has no exit branch
@@ -60,18 +60,18 @@ executable but it is unreachable under any input. Excluding it keeps
 the 100% gate honest without forcing dead-code synthesis just to
 satisfy a coverage tool.
 
-#### `Trampoline` — C-boundary exception arm  *(lines 217, 218, 222)*
+#### `Trampoline` — C-boundary exception arm  *(lines 79, 80, 84)*
 
 ```ada
 begin
    Ep.all;
 exception
-   when E : others =>                                 --  line 197
-      Ada.Text_IO.Put_Line                            --  line 198
+   when E : others =>                                 --  line 79
+      Ada.Text_IO.Put_Line                            --  line 80
         (Ada.Text_IO.Standard_Error,
          "Gada.Async.Context.Trampoline: unhandled "
          & "exception from cothread entry: "
-         & Ada.Exceptions.Exception_Information (E)); --  line 202
+         & Ada.Exceptions.Exception_Information (E)); --  line 84
 end;
 ```
 
@@ -160,7 +160,7 @@ The record lives in the collector's uncollectable pool, so nothing
 would ever reclaim it; the explicit free returns it.
 
 This shares a fault-injection prerequisite with the
-`Make` OOM exclusion in `gada-async-context.adb:265` — when the
+`Make` OOM exclusion in `gada-async-context.adb:121` — when the
 Phase 3 seam lands it re-covers both the raise and this cleanup arm
 in a single test.
 
@@ -796,12 +796,21 @@ and is covered by `ints_suite`'s Check_Shift_Count.
 
 GADA's own C file is in the gate since 2026-12-02 (vendored libco is not).
 
-#### `check_secondary` — layout mismatch *(lines 320–322)*
+#### `check_secondary` — layout mismatch *(lines 410–412)*
 
 The arm prints a fatal error and calls `abort()` when a toolchain lays out
 GNAT's secondary stack differently from `ss_stack`. The process dies
 without writing its profile, and no supported GNAT (14.2, 15.1) has
 another layout. Every `Context.Make` in the tests runs the check itself.
+
+---
+
+### `runtime/src/gada_core_memory_roots.c` — no stack pointer corrector *(lines 339–341)*
+
+`initialize_once` prints a fatal error and calls `abort()` when
+`GC_get_sp_corrector` does not return the hook just set, which happens on
+targets where libgc compiles the corrector out. The process dies without
+writing its profile, and the libgc of every CI host has the corrector.
 
 ---
 

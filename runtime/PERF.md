@@ -97,8 +97,8 @@ deltas which exclude that pool — see Phase 2 ledger note above.
 
 ### Collector-aware context switch (2026-12-02)
 
-Every switch now takes libgc's allocator lock (ADR-0013, "Collector
-roots") and restores the goroutine's secondary stack. `make -C runtime
+The first version, measured in this section, took libgc's allocator lock on
+every switch (ADR-0013, "Collector roots") and restores the goroutine's secondary stack. `make -C runtime
 bench` on the dev host, with other load on the machine:
 `Scheduler_Yield` 281 ns, `Scheduler_Yield_8W` 1028 ns
 (32 goroutines on 8 workers, wall time over all yields).
@@ -126,11 +126,20 @@ Spawning and collecting, same host, one `make -C runtime bench` run each
 | `Scheduler_Spawn_NW` (one worker per CPU) | 8510 | 9246 |
 | `Scheduler_GC_10K_Parked` (one collection, 10,000 parked goroutines) | - | 7,525,793 |
 
-Yields did not scale with workers before either: `Context.Switch_To` goes
-through one protected object. The allocator lock is a second
-process-wide lock on the same path. Tracked in
-`roadmap/09-language-completeness.md`, "Context switches on different
-workers do not serialise".
+Later the same day the lock and the protected hash map in
+`Context.Switch_To` were removed. Same host, load average 8 to 10, median of
+three runs of `make -C runtime bench`, with native Go 1.27.4 beside it:
+
+| ns per operation | with the lock | now | Go |
+|---|---:|---:|---:|
+| `Scheduler_Yield` | 275 | 110 | 64 |
+| `Scheduler_Yield_8W` | 1013 | 103 | 279 |
+| `Scheduler_Spawn_1W` | 4513 | 2787 | 432 |
+| `Scheduler_Spawn_NW` | 9246 | 8977 | 332 |
+| `Scheduler_GC_10K_Parked` | 7,525,793 | 8,682,701 | 20,845,000 |
+
+The Go column is not like for like: `runtime.Gosched` uses Go's global run
+queue and `Yield` a worker-local one, and the collectors do different work.
 
 ## How to add a row
 

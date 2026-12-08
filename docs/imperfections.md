@@ -89,11 +89,17 @@ section at the bottom with the resolution commit / PR reference.
 *What "fixed" looks like:* these allocate from `Gada.Core.Memory.Pools.Scanned` (or a collected pool), with a test per kind that forces a collection while the value is held only there.
 *Tracker:* `roadmap/09-language-completeness.md`, closures item (before `chan func()` is accepted).
 
-### Context switches on different workers serialise
-*Where:* `runtime/src/gada_core_memory_roots.c` (`switch_inner` holds libgc's allocator lock until the other side resumes) and `runtime/src/gada-async-context.adb` (`Switch_To` records the exit context in one protected object). Goroutines on different workers that share nothing still wait for each other on every switch. With eight workers a yield costs 958 ns of wall time on macOS arm64, against 279 ns with one; before the allocator lock it was 537 and 196 (`runtime/PERF.md`). Results are not affected.
-*Why not fixed yet:* the lock is what makes a switch atomic against a collection. Replacing it needs a per-worker protocol that the collector waits on, proven on both the Linux signal and the Darwin `thread_suspend` paths.
-*What "fixed" looks like:* the `Scheduler_Yield_8W` benchmark costs no more than `Scheduler_Yield`.
-*Tracker:* `roadmap/09-language-completeness.md`, closures item, sub-item "Context switches on different workers do not serialise".
+### A fault on a worker's own stack can hide live pointers from a collection
+*Where:* `runtime/src/gada_core_memory_roots.c`, `correct_sp`. GNAT handles SIGSEGV on an alternate signal stack. A collection that stops a thread there no longer sees the stack pointer of the code that faulted. For a goroutine the hook pushes its whole stack; for code running on a thread's own stack (main, or a worker between goroutines) nothing replaces it, and collected pointers held only below the alternate stack can be missed.
+*Why not fixed yet:* the interrupted stack pointer is in the signal frame, which needs per-target parsing. Generated code checks null accesses explicitly (one probe on GNAT 15 raised no signal), so real programs are not known to reach it.
+*What "fixed" looks like:* a test that faults on the main stack in a loop under collection and keeps its cells.
+*Tracker:* none yet.
+
+### A crash inside a collection leaves the world stopped
+*Where:* libgc runs with the allocator lock held and other threads suspended. GNAT turns a segmentation fault in it into an Ada exception, which unwinds out of the collection: the lock stays held, the other threads stay suspended, and the program hangs instead of reporting a fault (seen on Linux, 2026-12-02, with a dangling pointer in the root hook, since fixed).
+*Why not fixed yet:* it needs a way to tell a fault inside libgc from a Go nil dereference in GNAT's signal handling.
+*What "fixed" looks like:* a fault while a collection runs ends the process with a message.
+*Tracker:* none yet.
 
 ### macOS Sequoia (Darwin 25+) duplicate-`LC_RPATH` strip workaround
 *Where:* `runtime/tests/run_tests.sh` (Phase 0); `compiler/cmd/gada/build.go` (Phase 1) — both post-process the produced executable with `install_name_tool -delete_rpath` to remove a second `LC_RPATH` load command that GNAT 15 + gprbuild 25 emit.
@@ -276,6 +282,10 @@ section at the bottom with the resolution commit / PR reference.
 *Tracker:* `roadmap/09-language-completeness.md`, item "`fmt` routed through `Gada.Std.Fmt` for every supported type".
 
 ## Resolved
+
+### Context switches on different workers serialised
+*Where:* `runtime/src/gada_core_memory_roots.c`, `runtime/src/gada-async-context.adb`. Every switch held libgc's allocator lock and went through one protected hash map.
+*Resolved:* 2026-12-02. The live stack is found from the stopped stack pointer (ADR-0013, "Collector roots"), and entry and exit handles live in the stack header. Regression test: `Test_Collections_During_Switches`.
 
 ### `lang_goroutine_panic_wake` could fail because Go itself exits 0
 *Where:* `tools/conformance.sh`; cases `lang_goroutine_panic_wake` and `lang_goroutine_runtime_error_wake`. Go waits only a bounded time for a goroutine that is running its deferred calls, so `main` sometimes returns first and the Go binary exits 0 instead of 2 (15 of 300 sequential runs and 205 of 600 at 20 in parallel, emulated amd64). GADA exited 2 every time, and the gate reported a new failure.

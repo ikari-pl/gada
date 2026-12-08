@@ -66,9 +66,19 @@ package body Gada.Core.Memory.Stacks is
 
    procedure Entered (Low : System.Address) is
    begin
-      Libgc.Gada_Stack_Entered;
       System.Soft_Links.Set_Sec_Stack.all
         (To_Secondary (Libgc.Gada_Stack_Secondary (Low)));
    end Entered;
+
+   procedure Set_Entry (Low, Entry_Point : System.Address) is
+   begin
+      Libgc.Gada_Stack_Set_Entry (Low, Entry_Point);
+   end Set_Entry;
+
+   function Entry_Of (Low : System.Address) return System.Address is
+     (Libgc.Gada_Stack_Entry (Low));
+
+   function Exit_Of (Low : System.Address) return System.Address is
+     (Libgc.Gada_Stack_Exit (Low));
 
 end Gada.Core.Memory.Stacks;

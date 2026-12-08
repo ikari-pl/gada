@@ -777,7 +777,7 @@ a numbered phase.
         `docs/imperfections.md`.
 
 - [ ] **Generics: type parameters on functions and types**
-      *Files:* `docs/adr/00NN-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
+      *Files:* `docs/adr/0014-generics-lowering.md`, `compiler/internal/{translate,emit}`, cases `lang_generic_funcs`, `lang_generic_types`, `lang_constraints`
       *Verify:* `make conformance CASE=lang_generic_funcs,lang_generic_types,lang_constraints`
       *Done when:* generic functions and types with `any`,
       `comparable`, union and method constraints match Go. Needed for

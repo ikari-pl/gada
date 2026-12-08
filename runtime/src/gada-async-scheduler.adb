@@ -92,11 +92,14 @@
 --
 --  ## TLS for Current_Goroutine
 --
---  pragma Thread_Local_Storage on a package-level pointer (vs the
---  earlier Ada.Task_Attributes shape that had RM C.7.2 issues under
---  concurrent Set_Value from N worker tasks). Each Ada task on hosted
---  GNAT is its own OS thread, so each worker reads/writes its own
---  private slot.
+--  A thread-local slot (vs the earlier Ada.Task_Attributes shape that
+--  had RM C.7.2 issues under concurrent Set_Value from N worker
+--  tasks). Each Ada task on hosted GNAT is its own OS thread, so each
+--  worker reads/writes its own private slot. The slot is reached
+--  through Gada.Async.Thread_Local, whose calls work the address out
+--  again each time: a plain Thread_Local_Storage variable would be
+--  read from the wrong thread once goroutines move between workers
+--  (ADR-0014, item 1).
 --
 --  ## Layering
 --
@@ -107,11 +110,13 @@
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Environment_Variables;
 with Ada.Finalization;
+with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
 with Gada.Async.Context;
+with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Process;
 use type System.Address;
@@ -200,9 +205,23 @@ package body Gada.Async.Scheduler is
        (Object => Goroutine_Record, Name => Goroutine_Access);
 
    --  Per-OS-thread "currently running goroutine" pointer. See file
-   --  header.
-   Current_Goroutine : Goroutine_Access := null;
-   pragma Thread_Local_Storage (Current_Goroutine);
+   --  header. The collector does not scan the slot. It is never a
+   --  record's only reference: the worker that set it holds the same
+   --  pointer in a local variable for as long as the goroutine runs.
+   function To_Address is
+     new Ada.Unchecked_Conversion (Goroutine_Access, System.Address);
+   function To_Goroutine is
+     new Ada.Unchecked_Conversion (System.Address, Goroutine_Access);
+
+   function Current_Goroutine return Goroutine_Access is
+     (To_Goroutine (Gada.Async.Thread_Local.Get));
+
+   procedure Set_Current_Goroutine (G : Goroutine_Access);
+
+   procedure Set_Current_Goroutine (G : Goroutine_Access) is
+   begin
+      Gada.Async.Thread_Local.Set (To_Address (G));
+   end Set_Current_Goroutine;
 
    --  Main-task fallback for the local-storage slot (see spec). Used
    --  by Get/Set_Local_Storage whenever Current_Goroutine = null —
@@ -631,12 +650,12 @@ package body Gada.Async.Scheduler is
          end if;
 
          G.Worker_Ctx := Gada.Async.Context.Active;
-         Current_Goroutine := G;
+         Set_Current_Goroutine (G);
 
          G.State := RUNNING;
          Gada.Async.Context.Switch_To (G.Ctx);
 
-         Current_Goroutine := null;
+         Set_Current_Goroutine (null);
 
          case G.State is
             when YIELDED =>
@@ -715,6 +734,8 @@ package body Gada.Async.Scheduler is
    --  a positive decimal number, capped at Max_Workers. Anything else
    --  (unset, empty, zero, not a number) is 0, meaning "not given",
    --  which is also how Go treats a value it cannot use.
+   function Workers_From_Environment return Natural;
+
    function Workers_From_Environment return Natural is
       package Env renames Ada.Environment_Variables;
       Name  : constant String := "GOMAXPROCS";

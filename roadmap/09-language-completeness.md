@@ -872,17 +872,30 @@ a numbered phase.
         used, and half of the parked stacks touch more pages than the
         rest.
 
-  - [ ] **Step 1: `-O2`, abort restrictions, thread-local barrier**
-        *Files:* `runtime/gada_core.gpr`, `runtime/gnat.adc`, `runtime/src/gada-async-scheduler.adb`, `compiler/internal/emit`, `runtime/tests/`
+  - [x] **Step 1: `-O2`, abort restrictions, thread-local barrier**
+        *Files:* `runtime/gada_core.gpr`, `runtime/gnat.adc`, `runtime/src/gada-async-thread_local.*`, `runtime/src/gada-async-scheduler.adb`, `compiler/internal/emit/template.gpr.tmpl`, `tools/check_restrictions.sh`, `runtime/tests/context_suite.adb`
         *Verify:* `make test && make conformance && make coverage-gate`
+        (`make test` runs `tools/check_restrictions.sh`)
         *Done when:* the runtime and generated programs build at `-O2`
         (the coverage build stays at `-O0`). `No_Abort_Statements` and
         `Max_Asynchronous_Select_Nesting => 0` apply program-wide and
         the binder rejects a unit that violates them. Thread-local
         state is read through an accessor with an assembler barrier,
-        and a build check fails if a thread-local address is reused
-        across a switch. A test parks a goroutine inside an exception
-        handler and resumes it on another thread.
+        and a test fails if a thread-local address is reused across a
+        switch. A test parks a goroutine inside an exception handler
+        and resumes it on another thread.
+        *Done 2026-12-08:* all of the above.
+        `Gada.Async.Thread_Local` holds the scheduler's per-thread
+        slot; in `context_suite`'s thread-move test it reads the right
+        thread on 2,000 of 2,000 moves, where a plain
+        `Thread_Local_Storage` variable beside it reads the wrong one
+        on all 2,000 at `-O2`. That test already parked inside a
+        handler and re-raised after the move, and passes at `-O2`.
+        Two things `-O2` broke, both fixed: generated code needs
+        `-fno-ipa-pure-const`, or GCC drops the handlers a stack
+        overflow must reach (`lang_stack_overflow`); and a memory test
+        relied on a store that the optimiser may remove. Numbers in
+        `runtime/PERF.md`, "Scheduler v2, step 1".
 
   - [ ] **Step 2: movable goroutines on the existing queue**
         *Files:* `runtime/src/gada-async-{scheduler,context}.*`, `runtime/src/gada_core_memory_roots.c`, `runtime/tests/`

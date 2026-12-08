@@ -71,8 +71,15 @@ ifeq ($(filter $(ARCH),amd64 aarch64),)
 endif
 export ARCH
 
+#  A full run (no PKG) also checks that the abort restrictions hold
+#  program-wide; see tools/check_restrictions.sh.
 test:
 	$(RUNTIME_DIR)/tests/run_tests.sh $(PKG)
+	@if [ -z "$(PKG)" ]; then $(ROOT)/tools/check_restrictions.sh; fi
+
+.PHONY: restrictions
+restrictions:
+	$(ROOT)/tools/check_restrictions.sh
 
 #  bench — build + run the in-tree micro-benchmark suite (runtime/bench/).
 #  Output is benchstat-compatible; copy / paste rows into runtime/PERF.md.

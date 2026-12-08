@@ -6,6 +6,9 @@
 # program, not only for the units compiled under that file (ADR-0014,
 # item 1; roadmap/09-language-completeness.md, scheduler v2, step 1).
 #
+# Also checks that the runtime declares no thread-local variable outside
+# Gada.Async.Thread_Local.
+#
 # Builds three small programs against the runtime:
 #   clean      no abort; must build (shows the harness itself works)
 #   abort      an abort statement in a unit compiled WITHOUT gnat.adc,
@@ -104,6 +107,21 @@ end Main;
 ADA
 
 fail=0
+
+# Thread-local variables. A goroutine can resume on another thread, and
+# at -O2 the compiler keeps a thread-local variable's address across the
+# switch. The one variable allowed is the slot inside
+# Gada.Async.Thread_Local, which is read through a barrier.
+stray="$(grep -ln '^ *pragma Thread_Local_Storage' "$ROOT"/runtime/src/*.ad[sb] \
+         | grep -v '/gada-async-thread_local\.adb$' || true)"
+if [ -z "$stray" ]; then
+    echo "OK   thread-local: only Gada.Async.Thread_Local declares one"
+else
+    echo "FAIL thread-local: pragma Thread_Local_Storage outside Gada.Async.Thread_Local:" >&2
+    echo "$stray" | sed 's/^/    /' >&2
+    fail=1
+fi
+
 for case in clean abort select; do
     write_project "$WORK/$case"
     if build -q -P "$WORK/$case/check.gpr" > "$WORK/$case/log" 2>&1; then

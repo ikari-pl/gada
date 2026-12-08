@@ -7,10 +7,10 @@
 --    * worker-local SPSC intrusive list for YIELDED self-injection
 --      (sub-item 3c — same thread is both producer and consumer, so no
 --      protected lock and no allocation per yield),
---    * per-worker MPSC Inbox inside Run_Queue for external Unpark
---      injections (the libco-pinning constraint forces re-injection of
---      a bound goroutine to its owning worker; sub-item 3d's Unpark
---      from any task uses this path),
+--    * a woken goroutine may resume on any worker (ADR-0014, item
+--      1): it goes to the Inbox of the worker it last ran on, or to
+--      the shared queue when that worker is busy computing; a pinned
+--      goroutine always goes to its own worker's Inbox,
 --    * Spawn / Yield / Init / Shutdown / Park / Unpark.
 --
 --  Subsequent sub-items extend this body without breaking the public
@@ -27,9 +27,10 @@
 --    READY    — Spawn'd or just-Unpark'd, in queue, waiting to run
 --    RUNNING  — worker switched in, currently on the libco stack
 --    YIELDED  — Yield wrote this then Switch_To'd back to the worker;
---               worker re-enqueues to its own Inbox
---    PARKED   — Park wrote this then Switch_To'd back; worker leaves
---               G in limbo (no queue) until external Unpark re-enqueues
+--               worker appends it to its Local list
+--    PARKED   — Park wrote this then Switch_To'd back; the worker
+--               commits the park (see "Parking" below) and leaves G
+--               off every queue until an Unpark queues it
 --    DONE     — Trampoline-tail wrote this when the body returned
 --               naturally (see Gada.Async.Context's tail-stub from
 --               sub-item 2f); next worker step reaps the goroutine.
@@ -37,26 +38,32 @@
 --  Without the State write the worker would have no way to tell
 --  yielded-resume from finished-reap from parked-suspend.
 --
---  ## Goroutine pinning (sub-item 3b foundation, 3d Unpark routing)
+--  ## Goroutines move between workers (ADR-0014, item 1)
 --
---  libco's per-arch context save/restore is per-OS-thread (per
---  ADR-0007 §4 and the vendored README): once a cothread has been
---  switched into on OS thread T, it cannot be resumed on any other
---  thread without UB. Sub-item 3b made this a structural property
---  of the scheduler: yielded goroutines stay on the worker that
---  first popped them, via a per-worker queue.
+--  A goroutine is not tied to the worker that first ran it. A parked
+--  goroutine that is woken prefers the worker it last ran on, and
+--  goes to the shared queue, for any worker, when that one is busy
+--  computing (Run_Queue.Inject_Ready). libco's saved context does not
+--  care which thread restores it (context_suite's thread-move test).
+--  What this asks of the code:
 --
---  Sub-item 3d extends the same invariant to Park/Unpark. A goroutine's
---  Bound_Worker field is set when a worker first pops it from the
---  shared Run_Queue; subsequent re-injections (YIELDED → worker
---  Local list, PARKED → Unpark → MPSC Inbox) go to *that* worker,
---  never another's. Unpark on a never-run goroutine raises
---  Program_Error rather than guess a worker — there's no correct
---  guess.
+--    * A goroutine is queued only once its context is whole: see
+--      "Parking" at Goroutine_Record.
+--    * Thread-local state is read through Gada.Async.Thread_Local,
+--      and never kept across a Park.
+--    * A goroutine that ends switches to the worker that last ran
+--      it, not to the one that first did (Gada.Core.Memory.Stacks).
+--    * No abort deferral is in flight when a goroutine parks
+--      (runtime/gnat.adc).
 --
---  See docs/incidents/2026-05-03-scheduler-3b-multi-worker-race.md
---  for the full rationale, including the C-side -DLIBCO_MP fix that
---  was the actual root cause behind the earlier flake pattern.
+--  Not moved: a goroutine that Yields stays on its worker's Local
+--  list, and a goroutine that called Pin is woken only on the worker
+--  it pinned itself to. Workers do not take work from each other yet.
+--
+--  The earlier design pinned every goroutine to its first worker;
+--  docs/incidents/2026-05-03-scheduler-3b-multi-worker-race.md is the
+--  history, and its root cause (libco built without -DLIBCO_MP) stays
+--  fixed.
 --
 --  ## Two-tier per-worker queue (sub-item 3c)
 --
@@ -68,11 +75,13 @@
 --       pops). No protected lock, no allocation per push/pop —
 --       the Next field is reused across yields. SPSC by structure.
 --    2. Run_Queue.Pop (Idx) — the protected entry family covering
---       (a) the per-worker MPSC Inbox(Idx) for external Unpark, and
---       (b) the shared Items FIFO for fresh Spawn'd goroutines, and
+--       (a) the per-worker MPSC Inbox(Idx) for woken goroutines
+--           that last ran here or are pinned here,
+--       (b) the shared Items FIFO for fresh Spawn'd goroutines and
+--           woken ones whose worker is busy, and
 --       (c) the shutdown signal.
 --
---  YIELDED's hot path is now lock-free; PARKED → Unpark → Inbox is
+--  YIELDED's hot path is now lock-free; PARKED → Unpark → queue is
 --  still protected because the producer can be any task. Splitting
 --  the two paths separates the latency-sensitive case (yield, called
 --  in tight loops) from the rare case (Unpark, called once per
@@ -110,8 +119,10 @@
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Environment_Variables;
 with Ada.Finalization;
+with Ada.Real_Time;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
+with System.Atomic_Operations.Exchange;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
@@ -120,6 +131,7 @@ with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Process;
 use type System.Address;
+use type Ada.Real_Time.Time;
 
 package body Gada.Async.Scheduler is
 
@@ -133,12 +145,11 @@ package body Gada.Async.Scheduler is
    --  (Active_Worker_Index)` whose range must be statically known
    --  (entry families can't be discriminated on a runtime value).
    --
-   --  Worker_Index 0 is the "Unbound" sentinel — a goroutine that
-   --  has never run on any worker yet. The worker that first pops
-   --  it from the shared Run_Queue stamps Bound_Worker := Idx, and
-   --  thereafter all queue routing goes to that worker's Inbox.
-   --  Active_Worker_Index excludes 0 so the Inbox array index and
-   --  Worker_Task discriminant are statically valid.
+   --  Worker_Index 0 is the "Unbound" sentinel: the goroutine is not
+   --  pinned to a worker, which is the normal case (ADR-0014, item 1).
+   --  Only Pin sets Bound_Worker, and then every wake-up goes to that
+   --  worker's Inbox. Active_Worker_Index excludes 0 so the Inbox
+   --  array index and Worker_Task discriminant are statically valid.
 
    Max_Workers : constant := 256;
    type Worker_Index is new Natural range 0 .. Max_Workers;
@@ -146,7 +157,7 @@ package body Gada.Async.Scheduler is
    Unbound : constant Worker_Index := 0;
 
    --  ## Goroutine_Record — see file header for the State-machine
-   --  contract and the pinning invariant. pragma Atomic on State is
+   --  contract. pragma Atomic on State is
    --  the seq-cst fence between goroutine-side writes (Yield/Park
    --  → YIELDED/PARKED, Trampoline-tail → DONE) and worker-side
    --  reads (post-Switch_To classification). Worker_Ctx and
@@ -154,6 +165,38 @@ package body Gada.Async.Scheduler is
    --  need the same treatment.
 
    type Goroutine_State is (READY, RUNNING, YIELDED, PARKED, DONE);
+
+   --  ## Parking (ADR-0014, item 1)
+   --
+   --  A goroutine is not bound to a worker, so the moment it becomes
+   --  runnable any worker may switch into it. That must not happen
+   --  while the worker it is leaving is still saving its registers.
+   --  One atomic word per goroutine orders the two sides:
+   --
+   --    EMPTY     running or runnable, no wake-up owed
+   --    PARKING   Park has decided to wait; the switch to the worker
+   --              is not finished
+   --    PARKED    the worker is back on its own stack: the goroutine
+   --              is off every queue and its context is complete
+   --    NOTIFIED  an Unpark arrived before the park was complete
+   --
+   --    Park    EMPTY -> PARKING, then switch to the worker.
+   --            NOTIFIED -> EMPTY and return at once: the wake-up it
+   --            would wait for has already been given.
+   --    worker  after the switch returns: PARKING -> PARKED. If the
+   --            word is NOTIFIED instead, set EMPTY and queue the
+   --            goroutine itself.
+   --    Unpark  PARKED -> EMPTY and queue the goroutine.
+   --            EMPTY or PARKING -> NOTIFIED, queueing nothing.
+   --            NOTIFIED: nothing to do.
+   --
+   --  So a goroutine is queued only by whoever moved the word out of
+   --  PARKED, or by its own worker, and never before its context is
+   --  whole. One Unpark makes one Park return, as before; an Unpark
+   --  that comes first is kept, not lost.
+   type Park_State is (EMPTY, PARKING, PARKED, NOTIFIED) with Atomic;
+
+   package Park_Words is new System.Atomic_Operations.Exchange (Park_State);
 
    type Goroutine_Record is record
       Ctx          : Gada.Async.Context.Context :=
@@ -166,17 +209,22 @@ package body Gada.Async.Scheduler is
       --  Worker_Ctx — the address of the worker's own libco context.
       --  Yield/Park reads it to know who to Switch_To back to.
       --  Recorded by the worker right before each Switch_To-into.
+      Park_Word    : aliased Park_State := EMPTY;
+      --  See "Parking" above.
+      Running_On   : Worker_Index := Unbound;
+      --  The worker running the goroutine, written by that worker
+      --  before each switch into it; Pin reads it.
       Bound_Worker : Worker_Index := Unbound;
-      --  Bound_Worker — the OS thread (= Worker_Task) this goroutine
-      --  is libco-bound to. Set on first pop from shared Run_Queue;
-      --  read by Unpark to route the goroutine back to the correct
-      --  worker's Inbox.
+      pragma Atomic (Bound_Worker);
+      --  The worker the goroutine is pinned to, or Unbound. Written by
+      --  the goroutine itself (Pin, Unpin), read by whoever wakes it.
       Next         : Goroutine_Access := null;
       --  Next — intrusive link for the worker-local YIELDED list
-      --  (sub-item 3c). Touched only by the bound worker's own
+      --  (sub-item 3c). Touched only by the current worker's own
       --  Worker_Task body, after Switch_To has returned control to
       --  the worker — same OS thread reads and writes, no lock
       --  needed. Set to null when the goroutine is not in any list.
+      --  A yielding goroutine stays on the worker it yielded on.
       --  Reusable across yields because a goroutine can only be in
       --  *one* of {Local, Inbox(I), Items, executing} at a time.
       Spawn_Closure : System.Address := System.Null_Address;
@@ -295,19 +343,70 @@ package body Gada.Async.Scheduler is
    Inbox_Pending : Pending_Array := [others => 0];
    Items_Pending : Natural := 0 with Atomic;
 
+   --  When each worker switched into the goroutine it is running, in
+   --  nanoseconds since Epoch; 0 while it runs none. Inject_Ready
+   --  reads it to tell a worker that will be free in a moment from one
+   --  that is busy computing. Written by the worker, read by wakers.
+   type Stamp is new Long_Long_Integer;
+   type Stamp_Array is array (Active_Worker_Index) of Stamp
+     with Atomic_Components;
+   Running_Since : Stamp_Array := [others => 0];
+
+   Epoch : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
+
+   function Now return Stamp is
+     (Stamp (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Epoch)
+             * 1_000_000_000) + 1);
+
+   --  A woken goroutine waits for the worker it last ran on unless
+   --  that worker has been inside one goroutine for longer than this
+   --  many nanoseconds; then it moves. The default is long (10 ms: a
+   --  worker that long in one goroutine is computing, and without the
+   --  move everything queued behind it would wait as it did before
+   --  goroutines could move at all). It is long because moving is not
+   --  yet cheap: goroutines spread over more workers contend on a
+   --  channel's lock, a protected object that goes to the kernel when
+   --  contended. With the threshold at 100 microseconds worker_pool
+   --  took 10 times as long and chan_sync twice (runtime/PERF.md,
+   --  step 2). ADR-0014 steps 3 and 6 are what let it come down.
+   --  See Set_Move_Threshold in the spec.
+   Busy_Threshold : Stamp := 10_000_000 with Atomic;
+
+   procedure Set_Move_Threshold (After : Duration) is
+   begin
+      Busy_Threshold := Stamp (After * 1_000_000_000);
+   end Set_Move_Threshold;
+
+   --  True when worker Idx has been inside one goroutine for longer
+   --  than Busy_Threshold.
+   function Stuck (Idx : Active_Worker_Index) return Boolean;
+
+   function Stuck (Idx : Active_Worker_Index) return Boolean is
+      Since : constant Stamp := Running_Since (Idx);
+   begin
+      return Since /= 0 and then Now - Since > Busy_Threshold;
+   end Stuck;
+
    protected Run_Queue is
       --  Inject is the public-facing Spawn path; bumps In_Flight and
       --  appends to the shared FIFO Items. Any worker may pop.
       procedure Inject (G : Goroutine_Access);
 
       --  Inject_Local routes G to a specific worker's MPSC Inbox.
-      --  Sub-item 3c moved YIELDED off this path onto the worker's
-      --  thread-local Local list, so today the only caller is Unpark
-      --  from any task (re-enqueue an externally-suspended G).
+      --  Used only to wake a goroutine that is pinned to that worker.
       --  Does NOT touch In_Flight — the goroutine is still alive,
       --  just changing queues.
       procedure Inject_Local (Idx : Active_Worker_Index;
                               G   : Goroutine_Access);
+
+      --  Inject_Ready queues a woken goroutine that may run anywhere.
+      --  Last is the worker it last ran on, and the goroutine goes to
+      --  that worker's Inbox unless the worker is stuck in a goroutine
+      --  that computes (see Busy_Threshold): then it goes to the
+      --  shared FIFO for whichever worker is free first. A goroutine
+      --  that has never run goes to the shared FIFO too. Like
+      --  Inject_Local it leaves In_Flight alone.
+      procedure Inject_Ready (Last : Worker_Index; G : Goroutine_Access);
 
       --  Reap notes a goroutine finished (State => DONE, worker
       --  Free'd it). Decrements In_Flight; may unblock Drain.
@@ -391,6 +490,17 @@ package body Gada.Async.Scheduler is
          Inboxes (Idx).Append (G);
          Inbox_Pending (Idx) := Natural (Inboxes (Idx).Length);
       end Inject_Local;
+
+      procedure Inject_Ready (Last : Worker_Index; G : Goroutine_Access) is
+      begin
+         if Last = Unbound or else Stuck (Last) then
+            Items.Append (G);
+            Items_Pending := Natural (Items.Length);
+         else
+            Inboxes (Last).Append (G);
+            Inbox_Pending (Last) := Natural (Inboxes (Last).Length);
+         end if;
+      end Inject_Ready;
 
       procedure Reap is
       begin
@@ -494,9 +604,8 @@ package body Gada.Async.Scheduler is
    --  Runs on the goroutine's libco stack. The Spawn'd Body_Proc is
    --  dispatched here; on its natural return we set State => DONE before
    --  letting the Gada.Async.Context tail-stub bounce back to the worker.
-   --  Reads Current_Goroutine via TLS — per the pinning invariant the
-   --  goroutine runs on the same OS thread as the worker that just
-   --  Switch_To'd into it.
+   --  Reads Current_Goroutine at entry, on the thread of the worker
+   --  that just Switch_To'd into it.
 
    Unhandled_Hook : Unhandled_Handler := null;
    pragma Atomic (Unhandled_Hook);
@@ -563,6 +672,31 @@ package body Gada.Async.Scheduler is
    --  Inject_Local (Idx, G) on the right inbox.
 
    task type Worker_Task (Idx : Active_Worker_Index);
+
+   --  Test seam; see Set_Parking_Hook in the spec.
+   The_Parking_Hook : Parking_Hook := null;
+   pragma Atomic (The_Parking_Hook);
+
+   procedure Set_Parking_Hook (Hook : Parking_Hook) is
+   begin
+      The_Parking_Hook := Hook;
+   end Set_Parking_Hook;
+
+   --  Queue a goroutine that is off every queue and whose context is
+   --  complete: on its worker's Inbox when pinned, else wherever
+   --  Run_Queue.Inject_Ready puts it.
+   procedure Make_Ready (G : Goroutine_Access);
+
+   procedure Make_Ready (G : Goroutine_Access) is
+      Bound : constant Worker_Index := G.Bound_Worker;
+   begin
+      G.State := READY;
+      if Bound = Unbound then
+         Run_Queue.Inject_Ready (G.Running_On, G);
+      else
+         Run_Queue.Inject_Local (Bound, G);
+      end if;
+   end Make_Ready;
 
    --  ## Collector registration of worker threads
    --
@@ -640,20 +774,14 @@ package body Gada.Async.Scheduler is
             exit when Stop;
          end if;
 
-         --  First pop binds the goroutine to this worker. Subsequent
-         --  re-enqueues (YIELDED → Local, PARKED → external Unpark
-         --  → Inbox(Idx)) preserve this binding so libco cothreads
-         --  stay on the OS thread that allocated their saved
-         --  register state.
-         if G.Bound_Worker = Unbound then
-            G.Bound_Worker := Idx;
-         end if;
-
+         G.Running_On := Idx;
          G.Worker_Ctx := Gada.Async.Context.Active;
          Set_Current_Goroutine (G);
 
          G.State := RUNNING;
+         Running_Since (Idx) := Now;
          Gada.Async.Context.Switch_To (G.Ctx);
+         Running_Since (Idx) := 0;
 
          Set_Current_Goroutine (null);
 
@@ -674,23 +802,25 @@ package body Gada.Async.Scheduler is
                end if;
                Local_Tail := G;
             when PARKED =>
-               --  G is held by whoever owns its Goroutine_Id; Unpark
-               --  will Inject_Local (Idx, G) when ready. Worker just
-               --  picks up the next item without re-enqueueing.
-               null;
-            when READY =>
-               --  Race window: another task fired Unpark between G's
-               --  `State := PARKED` write inside Park and the actual
-               --  `Switch_To` that returned control here. Unpark
-               --  overwrote PARKED with READY and Inject_Local'd G
-               --  back onto our own Inbox already, so the next Pop
-               --  iteration will pick G up. Treating this as a no-op
-               --  is correct — re-enqueueing here would put G in our
-               --  Inbox twice and risk switching into a goroutine
-               --  whose libco context is mid-flight. Closes the race
-               --  the channel-receiver-matches-parked-sender path
-               --  exposes (item 4).
-               null;
+               --  The switch is complete, so the park can be
+               --  committed (see "Parking"). After a successful
+               --  commit another worker may already be running G:
+               --  it must not be touched again here.
+               declare
+                  Hook  : constant Parking_Hook := The_Parking_Hook;
+                  Prior : aliased Park_State := PARKING;
+               begin
+                  if Hook /= null then
+                     Hook.all;
+                  end if;
+                  if not Park_Words.Atomic_Compare_And_Exchange
+                    (G.Park_Word, Prior, PARKED)
+                  then
+                     --  An Unpark came while G was switching out.
+                     G.Park_Word := EMPTY;
+                     Make_Ready (G);
+                  end if;
+               end;
             when DONE =>
                Free_Local_Storage (G);
                Gada.Async.Context.Free (G.Ctx);
@@ -929,42 +1059,74 @@ package body Gada.Async.Scheduler is
    end Yield;
 
    procedure Park is
-      G : constant Goroutine_Access := Current_Goroutine;
+      G     : constant Goroutine_Access := Current_Goroutine;
+      Prior : aliased Park_State := EMPTY;
    begin
       if G = null then
          --  Called from a non-goroutine context. Documented no-op so
          --  generated code can call Park unconditionally.
          return;
       end if;
+      if not Park_Words.Atomic_Compare_And_Exchange
+        (G.Park_Word, Prior, PARKING)
+      then
+         --  NOTIFIED: the Unpark this Park would wait for has already
+         --  happened. Only this goroutine moves the word out of
+         --  NOTIFIED, so a plain store is enough.
+         G.Park_Word := EMPTY;
+         return;
+      end if;
       G.State := PARKED;
       Gada.Async.Context.Switch_To (G.Worker_Ctx);
-      --  Resumed: an external Unpark Inject_Local'd us back to our
-      --  bound worker's Inbox; that worker's Pop returned us; the
-      --  worker stamped State => RUNNING and Switch_To'd into us.
-      --  Body continues from this point.
+      --  Resumed, possibly on another worker's thread: whoever woke us
+      --  queued us, a worker popped us, stamped State => RUNNING and
+      --  switched in. Nothing read from the thread before the switch
+      --  may be used from here on.
    end Park;
 
    procedure Unpark (G : Goroutine_Id) is
+      Seen : aliased Park_State;
    begin
       if G.Ref = null then
          --  No_Goroutine handle; documented no-op.
          return;
       end if;
-      if G.Ref.Bound_Worker = Unbound then
-         --  Goroutine has never run on any worker, so we don't know
-         --  which Inbox to route to. The corresponding Park can only
-         --  have been called from inside the goroutine body, which
-         --  means the goroutine has run at least once and its
-         --  Bound_Worker is set. An Unpark of an unbound goroutine
-         --  is a contract violation by the caller.
-         raise Program_Error
-           with "Gada.Async.Scheduler.Unpark: goroutine has not yet run "
-                & "on any worker; Unpark may only be called after the "
-                & "goroutine has called Park (or otherwise yielded)";
-      end if;
-      G.Ref.State := READY;
-      Run_Queue.Inject_Local (G.Ref.Bound_Worker, G.Ref);
+      loop
+         Seen := G.Ref.Park_Word;
+         case Seen is
+            when EMPTY | PARKING =>
+               --  Not parked yet (or not completely): leave the
+               --  wake-up for Park or for the worker to find.
+               exit when Park_Words.Atomic_Compare_And_Exchange
+                 (G.Ref.Park_Word, Seen, NOTIFIED);
+            when PARKED =>
+               if Park_Words.Atomic_Compare_And_Exchange
+                 (G.Ref.Park_Word, Seen, EMPTY)
+               then
+                  Make_Ready (G.Ref);
+                  exit;
+               end if;
+            when NOTIFIED =>
+               exit;
+         end case;
+      end loop;
    end Unpark;
+
+   procedure Pin is
+      G : constant Goroutine_Access := Current_Goroutine;
+   begin
+      if G /= null then
+         G.Bound_Worker := G.Running_On;
+      end if;
+   end Pin;
+
+   procedure Unpin is
+      G : constant Goroutine_Access := Current_Goroutine;
+   begin
+      if G /= null then
+         G.Bound_Worker := Unbound;
+      end if;
+   end Unpin;
 
    procedure Enter_Syscall is
    begin
@@ -978,8 +1140,7 @@ package body Gada.Async.Scheduler is
    procedure Exit_Syscall (G : Goroutine_Id) is
    begin
       --  Unpark-equivalent. Called from the helper thread (Phase 4)
-      --  or test main task that performed the blocking work; routes
-      --  G back to its bound worker's Inbox via Unpark's contract.
+      --  or test main task that performed the blocking work.
       Unpark (G);
    end Exit_Syscall;
 

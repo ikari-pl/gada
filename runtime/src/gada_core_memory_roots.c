@@ -133,7 +133,7 @@ typedef struct gada_stack {
                     NULL while it has never run */
     ss_stack *secondary; /* its secondary stack */
     void *entry;   /* a coroutine's entry, until it takes it */
-    void *exit_to; /* the libco handle first switched from into it */
+    void *exit_to; /* the libco handle to switch to when the entry returns */
     int running;   /* set during a collection: a stopped thread is on it */
 } gada_stack;
 
@@ -535,7 +535,11 @@ switch_inner(void *from_co, void *to_co, gada_switch_proc do_switch,
         ts.native_co = from_co;
     if (to_co != ts.native_co) {
         gada_stack *t = (gada_stack *)((char *)to_co - GADA_STACK_HDR);
-        if (t->exit_to == NULL)
+        /* Where the coroutine goes when its entry returns: the thread
+           stack that last switched into it, since it may since have
+           moved to another thread (ADR-0014, item 1); failing that, the
+           coroutine that first did. */
+        if (from_co == ts.native_co || t->exit_to == NULL)
             t->exit_to = from_co;
     }
     if (!ts.registered) {

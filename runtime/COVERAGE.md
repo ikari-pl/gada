@@ -96,7 +96,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 809–815)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 939–945)*
 
 ```ada
 begin
@@ -105,13 +105,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 809
-      Run_Queue.Worker_Stopped;            --  line 810
-      Run_Queue.Mark_Shutdown;             --  line 811
-      Run_Queue.Drain;                     --  line 812
-      The_Workers := null;                  --  line 813
-      Run_Queue.Set_Initialised (False);   --  line 814
-      raise;                                --  line 815
+   when others =>                          --  line 939
+      Run_Queue.Worker_Stopped;            --  line 940
+      Run_Queue.Mark_Shutdown;             --  line 941
+      Run_Queue.Drain;                     --  line 942
+      The_Workers := null;                  --  line 943
+      Run_Queue.Set_Initialised (False);   --  line 944
+      raise;                                --  line 945
 end;
 ```
 
@@ -140,16 +140,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 860–862)*
+#### `Spawn` — `Make` failure leak guard  *(lines 990–992)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 860
-      Free_Goroutine (G);  --  line 861
-      raise;                --  line 862
+   when others =>          --  line 990
+      Free_Goroutine (G);  --  line 991
+      raise;                --  line 992
 end;
 ```
 
@@ -166,13 +166,13 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 1110–1113)*
+#### `Block_Forever` — goroutine arm  *(lines 1271–1274)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 1110–1112
+   Park;  --  nothing ever unparks it      --  lines 1271–1273
 end loop;
-end Block_Forever;                        --  line 1113
+end Block_Forever;                        --  line 1274
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine

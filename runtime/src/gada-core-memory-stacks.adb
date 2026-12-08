@@ -59,8 +59,12 @@ package body Gada.Core.Memory.Stacks is
    begin
       Libgc.Gada_Switch
         (From, To, Libgc.Switch_Proc (Do_Switch), Mine.all'Address);
-      --  Back on this stack, on the same thread (coroutines never
-      --  migrate, ADR-0007 section 4), which may have run others.
+      --  Back on this stack. The thread has run other stacks since, and
+      --  it need not be the thread this one was left on (ADR-0014,
+      --  item 1): either way the thread now running this stack must
+      --  use this stack's secondary stack. Set_Sec_Stack finds the
+      --  current task afresh inside the GNAT runtime, so it acts on
+      --  the right one.
       System.Soft_Links.Set_Sec_Stack.all (Mine);
    end Switch;
 

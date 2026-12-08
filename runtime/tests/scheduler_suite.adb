@@ -20,7 +20,9 @@
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
 with Ada.Real_Time;
+with Ada.Synchronous_Task_Control;
 with Ada.Task_Identification;
+with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with Ada.Exceptions;
@@ -672,25 +674,141 @@ package body Scheduler_Suite is
    procedure Self_Test_Unpark_Of_Never_Run is
       Other : Goroutine_Id;
    begin
-      --  Goroutine body running on the only worker (Workers => 1).
-      --  Spawn another goroutine — it goes to the shared Run_Queue
-      --  but cannot be popped because the only worker is currently
-      --  *us* and we have not yielded. Unpark on it must raise
-      --  Program_Error because Bound_Worker is still Unbound.
-      --
-      --  This test deliberately constructs the precondition violation
-      --  inside a goroutine body, where the single-worker invariant
-      --  prevents the obvious race ("worker pops Other before main
-      --  task can Unpark it").
-      Other := Spawn (Increment_Once'Access);
-      begin
-         Unpark (Other);
-         Park_Tracker.Mark ('-');  --  unexpected no-raise
-      exception
-         when Program_Error =>
-            Park_Tracker.Mark ('R');  --  expected raise
-      end;
+      --  Goroutine body running on the only worker (Workers => 1), so
+      --  Other cannot start before this body ends. The Unpark comes
+      --  before Other has run at all; it must be kept, so that Other's
+      --  Park returns at once and nobody has to wake it again.
+      Other := Spawn (Park_Body'Access);
+      Unpark (Other);
+      Park_Tracker.Mark ('U');
    end Self_Test_Unpark_Of_Never_Run;
+
+   --  ## Movable goroutines (ADR-0014, item 1)
+
+   package STC renames Ada.Synchronous_Task_Control;
+
+   function Pthread_Self return System.Address
+     with Import, Convention => C, External_Name => "pthread_self";
+
+   --  Two Unparks of oneself, then a Park: the first is kept and makes
+   --  the Park return at once, the second is absorbed.
+   procedure Self_Unpark_Body;
+
+   procedure Self_Unpark_Body is
+   begin
+      Unpark (Current);
+      Unpark (Current);
+      Park;
+      Park_Tracker.Mark ('a');
+   end Self_Unpark_Body;
+
+   --  The parking window: the hook stops the worker after the parking
+   --  goroutine has switched back to it and before the park is
+   --  committed, and lets the test Unpark in between.
+   Window_Armed   : Boolean := False with Atomic;
+   Window_Entered : STC.Suspension_Object;
+   Window_Release : STC.Suspension_Object;
+
+   procedure Window_Hook;
+
+   procedure Window_Hook is
+   begin
+      if Window_Armed then
+         Window_Armed := False;
+         STC.Set_True (Window_Entered);
+         STC.Suspend_Until_True (Window_Release);
+      end if;
+   end Window_Hook;
+
+   --  A goroutine that parks once and records the thread it ran on
+   --  before and after, and two that keep a worker each busy so the
+   --  test decides which worker is free when the first is woken.
+   Move_Pins      : Boolean := False with Atomic;
+   Move_Parking   : Boolean := False with Atomic;
+   Move_First     : System.Address := System.Null_Address with Atomic;
+   Move_Second    : System.Address := System.Null_Address with Atomic;
+   Holding_First  : Boolean := False with Atomic;
+   Holding_Other  : Boolean := False with Atomic;
+   Release_First  : Boolean := False with Atomic;
+   Release_Other  : Boolean := False with Atomic;
+
+   procedure Move_Body;
+   procedure Hold_Body;
+
+   procedure Move_Body is
+   begin
+      if Move_Pins then
+         Pin;
+      end if;
+      Move_First := Pthread_Self;
+      Move_Parking := True;
+      Park;
+      Move_Second := Pthread_Self;
+      Unpin;
+      Release_First := True;
+   end Move_Body;
+
+   procedure Hold_Body is
+   begin
+      if Pthread_Self = Move_First then
+         Holding_First := True;
+         while not Release_First loop
+            null;
+         end loop;
+      else
+         Holding_Other := True;
+         while not Release_Other loop
+            null;
+         end loop;
+      end if;
+   end Hold_Body;
+
+   --  Park Move_Body on one of two workers, then occupy both workers
+   --  with Hold_Body. Returns with Move_Body parked (or its park in
+   --  progress) and every worker busy.
+   procedure Park_One_And_Hold_Both (Pins : Boolean);
+
+   procedure Park_One_And_Hold_Both (Pins : Boolean) is
+      Unused : Goroutine_Id;
+
+      procedure Wait_For (Flag : not null access function return Boolean;
+                          What : String);
+
+      procedure Wait_For (Flag : not null access function return Boolean;
+                          What : String) is
+      begin
+         for Try in 1 .. 20_000 loop
+            exit when Flag.all;
+            delay 0.0005;
+         end loop;
+         Assert (Flag.all, "timed out waiting for " & What);
+      end Wait_For;
+
+      function Parking return Boolean is (Move_Parking);
+      function One_Held return Boolean is
+        (Holding_First or else Holding_Other);
+      function Both_Held return Boolean is
+        (Holding_First and then Holding_Other);
+   begin
+      Move_Pins     := Pins;
+      Move_Parking  := False;
+      Move_First    := System.Null_Address;
+      Move_Second   := System.Null_Address;
+      Holding_First := False;
+      Holding_Other := False;
+      Release_First := False;
+      Release_Other := False;
+      Shutdown;
+      Init (Workers => 2);
+      The_Parked_Goroutine := Spawn (Move_Body'Access);
+      Wait_For (Parking'Access, "the goroutine to park");
+      --  One holder at a time: whichever worker the first lands on, the
+      --  second can only land on the other.
+      Unused := Spawn (Hold_Body'Access);
+      Wait_For (One_Held'Access, "the first worker to be held");
+      Unused := Spawn (Hold_Body'Access);
+      Wait_For (Both_Held'Access, "both workers to be held");
+   end Park_One_And_Hold_Both;
 
    --  ## Body_That_Raises — covers the Goroutine_Trampoline `when others`
    --
@@ -845,9 +963,25 @@ package body Scheduler_Suite is
          "Unpark on No_Goroutine returns cleanly (documented no-op "
          & "for generated code that may carry a null handle)");
       Register_Routine
-        (T, Test_Unpark_Of_Never_Run_Goroutine_Raises'Access,
-         "Unpark on a goroutine that has never run raises "
-         & "Program_Error — there is no correct routing target");
+        (T, Test_Unpark_Before_Park_Is_Kept'Access,
+         "an Unpark that comes before the Park (even before the"
+         & " goroutine has run) is kept: the Park returns at once");
+      Register_Routine
+        (T, Test_Unpark_In_The_Parking_Window'Access,
+         "an Unpark that arrives after the goroutine switched out and"
+         & " before its worker committed the park still wakes it");
+      Register_Routine
+        (T, Test_Park_Unpark_Pairs_With_The_Window_Held_Open'Access,
+         "8 pairs hand a turn over 2,000 times with Park and Unpark on"
+         & " 4 workers while the parking window is held open");
+      Register_Routine
+        (T, Test_Woken_Goroutine_Moves_To_A_Free_Worker'Access,
+         "a woken goroutine resumes on a free worker's thread, not"
+         & " the busy one it parked on");
+      Register_Routine
+        (T, Test_Pinned_Goroutine_Stays_On_Its_Worker'Access,
+         "a pinned goroutine waits for its own worker and resumes on"
+         & " the same thread");
       Register_Routine
         (T, Test_Enter_Exit_Syscall_Round_Trip'Access,
          "Enter_Syscall suspends the calling goroutine; Exit_Syscall "
@@ -1309,27 +1443,216 @@ package body Scheduler_Suite is
       Assert (True, "Unpark (No_Goroutine) returned cleanly");
    end Test_Unpark_Of_No_Goroutine_Is_Noop;
 
-   procedure Test_Unpark_Of_Never_Run_Goroutine_Raises
+   procedure Test_Unpark_Before_Park_Is_Kept
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
       Unused_G : Goroutine_Id;
    begin
       --  Drives Self_Test_Unpark_Of_Never_Run inside a goroutine on
-      --  the only worker — see that procedure's comment for why this
-      --  shape avoids the obvious race ("worker pops Other before
-      --  main task Unparks").
+      --  the only worker. If the early Unpark were lost, Park_Body
+      --  would park for good and Shutdown would never return.
       Park_Tracker.Reset;
-      Counter := 0;
       Shutdown;
       Init (Workers => 1);
       Unused_G := Spawn (Self_Test_Unpark_Of_Never_Run'Access);
       Shutdown;
-      Assert (Park_Tracker.Sequence = "R",
-              "Expected Park_Tracker = 'R' (Program_Error raised on "
-              & "Unpark of never-run goroutine), got '"
+      Assert (Park_Tracker.Sequence = "U12",
+              "Expected Park_Tracker = 'U12' (Unpark before the"
+              & " goroutine ran, then its Park returning at once), got '"
               & Park_Tracker.Sequence & "'");
-   end Test_Unpark_Of_Never_Run_Goroutine_Raises;
+
+      --  The same on oneself, with a second Unpark that is absorbed.
+      Park_Tracker.Reset;
+      Init (Workers => 1);
+      Unused_G := Spawn (Self_Unpark_Body'Access);
+      Shutdown;
+      Assert (Park_Tracker.Sequence = "a",
+              "Park after Unpark (Current) did not return; got '"
+              & Park_Tracker.Sequence & "'");
+   end Test_Unpark_Before_Park_Is_Kept;
+
+   procedure Test_Unpark_In_The_Parking_Window
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      --  The goroutine has switched back to its worker, and the worker
+      --  has not yet committed the park, when the Unpark arrives. The
+      --  worker must notice and queue the goroutine itself; before
+      --  ADR-0014 the Unpark queued it there and then, which is only
+      --  safe while no other worker can pick it up.
+      Park_Tracker.Reset;
+      Shutdown;
+      Init (Workers => 2);
+      Window_Armed := True;
+      Set_Parking_Hook (Window_Hook'Access);
+      The_Parked_Goroutine := Spawn (Park_Body'Access);
+      STC.Suspend_Until_True (Window_Entered);
+      Assert (Park_Tracker.Sequence = "1",
+              "the hook ran before the goroutine reached Park: '"
+              & Park_Tracker.Sequence & "'");
+      Unpark (The_Parked_Goroutine);
+      STC.Set_True (Window_Release);
+      Shutdown;
+      Set_Parking_Hook (null);
+      Assert (Park_Tracker.Sequence = "12",
+              "a goroutine unparked inside the parking window did not"
+              & " resume; got '" & Park_Tracker.Sequence & "'");
+   end Test_Unpark_In_The_Parking_Window;
+
+   --  Pairs of goroutines hand a turn back and forth with nothing but
+   --  Park and Unpark, on four workers, while a hook makes every
+   --  worker linger between a parking goroutine's switch and the
+   --  commit of its park. Every ordering of Unpark against Park gets
+   --  exercised: before it, inside the window, after it.
+   Pair_Count : constant := 8;
+   Pair_Turns : constant := 2_000;
+
+   type Turn_Array is array (1 .. Pair_Count) of Natural
+     with Atomic_Components;
+   type Id_Array is array (1 .. 2 * Pair_Count) of Goroutine_Id;
+
+   Pair_Turn   : Turn_Array := [others => 0];
+   Pair_Ids    : Id_Array;
+   Pair_Ready  : Boolean := False with Atomic;
+   Pair_Moves  : aliased Atomic_Count := 0;
+   Pair_Done   : aliased Atomic_Count := 0;
+   Linger_Sink : Natural := 0 with Volatile;
+
+   procedure Linger_Hook;
+   procedure Pair_Body;
+
+   procedure Linger_Hook is
+   begin
+      for I in 1 .. 300 loop
+         Linger_Sink := I;
+      end loop;
+   end Linger_Hook;
+
+   procedure Pair_Body is
+      --  Slots 2P-1 and 2P are pair P; the odd one moves on even turns.
+      Slot    : Positive := 1;
+      Pair    : Positive;
+      Parity  : Natural;
+      Partner : Positive;
+      Thread  : System.Address := Pthread_Self;
+   begin
+      while not Pair_Ready loop
+         Yield;
+      end loop;
+      --  Pair_Ids is in spawn order, which is not the order the
+      --  goroutines start in: find this goroutine's own entry.
+      while Pair_Ids (Slot) /= Current loop
+         Slot := Slot + 1;
+      end loop;
+      Pair    := (Slot + 1) / 2;
+      Parity  := (Slot + 1) mod 2;
+      Partner := (if Slot mod 2 = 1 then Slot + 1 else Slot - 1);
+      loop
+         --  A Park may return for an Unpark given on an earlier turn,
+         --  so the turn itself is what is waited for.
+         while Pair_Turn (Pair) < Pair_Turns
+           and then Pair_Turn (Pair) mod 2 /= Parity
+         loop
+            Park;
+            if Pthread_Self /= Thread then
+               Thread := Pthread_Self;
+               Count_Ops.Atomic_Add (Pair_Moves, 1);
+            end if;
+         end loop;
+         exit when Pair_Turn (Pair) >= Pair_Turns;
+         Pair_Turn (Pair) := Pair_Turn (Pair) + 1;
+         Unpark (Pair_Ids (Partner));
+      end loop;
+      Count_Ops.Atomic_Add (Pair_Done, 1);
+      --  Stay alive until every goroutine has made its last Unpark:
+      --  a finished goroutine's record is freed, and the partner's
+      --  final Unpark may still be on its way.
+      while Natural (Pair_Done) < 2 * Pair_Count loop
+         Yield;
+      end loop;
+   end Pair_Body;
+
+   procedure Test_Park_Unpark_Pairs_With_The_Window_Held_Open
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Pair_Turn  := [others => 0];
+      Pair_Ready := False;
+      Pair_Moves := 0;
+      Pair_Done  := 0;
+      Shutdown;
+      Init (Workers => 4);
+      --  Move whenever the last worker is busy, so that wake-ups land
+      --  on other threads as often as they can.
+      Set_Move_Threshold (0.0);
+      Set_Parking_Hook (Linger_Hook'Access);
+      for I in Pair_Ids'Range loop
+         Pair_Ids (I) := Spawn (Pair_Body'Access);
+      end loop;
+      Pair_Ready := True;
+      Shutdown;
+      Set_Parking_Hook (null);
+      Set_Move_Threshold (0.010);
+      Assert (Natural (Pair_Done) = 2 * Pair_Count,
+              "goroutines that finished:" & Pair_Done'Image);
+      for P in Pair_Turn'Range loop
+         Assert (Pair_Turn (P) = Pair_Turns,
+                 "pair" & P'Image & " stopped at turn"
+                 & Natural'Image (Pair_Turn (P)));
+      end loop;
+      Ada.Text_IO.Put_Line
+        ("    [info] wake-ups that resumed on another thread:"
+         & Pair_Moves'Image & " of about"
+         & Integer'Image (Pair_Count * Pair_Turns));
+   end Test_Park_Unpark_Pairs_With_The_Window_Held_Open;
+
+   procedure Test_Woken_Goroutine_Moves_To_A_Free_Worker
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Set_Move_Threshold (0.0);
+      Park_One_And_Hold_Both (Pins => False);
+      --  Free the worker the goroutine did NOT park on, then wake it:
+      --  that worker is the only one that can take it.
+      Release_Other := True;
+      Unpark (The_Parked_Goroutine);
+      Shutdown;
+      Set_Move_Threshold (0.010);
+      Assert (Move_Second /= System.Null_Address,
+              "the woken goroutine did not resume");
+      Assert (Move_Second /= Move_First,
+              "the woken goroutine resumed on the thread it parked on,"
+              & " which was busy");
+   end Test_Woken_Goroutine_Moves_To_A_Free_Worker;
+
+   procedure Test_Pinned_Goroutine_Stays_On_Its_Worker
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      --  Outside a goroutine both are no-ops.
+      Pin;
+      Unpin;
+
+      Set_Move_Threshold (0.0);
+      Park_One_And_Hold_Both (Pins => True);
+      --  The other worker is free and the goroutine's own is busy: a
+      --  pinned goroutine must wait for its own.
+      Release_Other := True;
+      Unpark (The_Parked_Goroutine);
+      delay 0.05;
+      Assert (Move_Second = System.Null_Address,
+              "a pinned goroutine resumed while its worker was busy");
+      Release_First := True;
+      Shutdown;
+      Set_Move_Threshold (0.010);
+      Assert (Move_Second = Move_First,
+              "a pinned goroutine resumed on another thread");
+   end Test_Pinned_Goroutine_Stays_On_Its_Worker;
 
    procedure Test_Enter_Exit_Syscall_Round_Trip
      (T : in out AUnit.Test_Cases.Test_Case'Class)

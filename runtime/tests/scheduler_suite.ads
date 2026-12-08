@@ -44,7 +44,15 @@ package Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Unpark_Of_No_Goroutine_Is_Noop
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Unpark_Of_Never_Run_Goroutine_Raises
+   procedure Test_Unpark_Before_Park_Is_Kept
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Unpark_In_The_Parking_Window
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Park_Unpark_Pairs_With_The_Window_Held_Open
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Woken_Goroutine_Moves_To_A_Free_Worker
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Pinned_Goroutine_Stays_On_Its_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Enter_Exit_Syscall_Round_Trip
      (T : in out AUnit.Test_Cases.Test_Case'Class);

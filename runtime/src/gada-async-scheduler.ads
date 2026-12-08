@@ -12,11 +12,9 @@
 --      (overridable via Init (Workers => N)),
 --    * shared FIFO run queue for fresh spawns,
 --    * worker-local SPSC list for YIELDED self-injection (sub-item 3c),
---    * per-worker MPSC Inbox inside Run_Queue for external Unpark
---      injections (sub-item 3d) — yielded/parked goroutines pin to the
---      worker that first popped them; Park/Unpark route through the
---      same Inbox to preserve the pinning invariant (libco cothreads
---      cannot migrate between OS threads, see ADR-0007 §4),
+--    * goroutines are not bound to a worker (ADR-0014, item 1): a
+--      parked goroutine resumes on whichever worker pops it, unless it
+--      called Pin,
 --    * Spawn / Yield / Init / Shutdown / Park / Unpark / Enter_Syscall
 --      / Exit_Syscall.
 --  Subsequent sub-items extend the body without breaking this spec.
@@ -137,28 +135,52 @@ package Gada.Async.Scheduler is
    --  3d ships Park/Unpark; the higher-level uses arrive in items 4-6.
    procedure Park;
 
-   --  Make the goroutine identified by G eligible to run again. G is
-   --  routed back to the Inbox of its bound worker (the worker that
-   --  first ran it) — libco cothreads cannot migrate between OS
-   --  threads (ADR-0007 §4), so re-enqueueing onto a different worker
-   --  is UB. Calling Unpark on No_Goroutine is a documented no-op.
+   --  Make the goroutine identified by G eligible to run again. It
+   --  resumes on whichever worker takes it next, which need not be the
+   --  one it parked on. Calling Unpark on No_Goroutine is a documented
+   --  no-op.
    --
-   --  Precondition: G must have run at least once on some worker
-   --  (i.e. its Bound_Worker is set). Calling Unpark on a goroutine
-   --  that has never run raises Program_Error — there's no correct
-   --  routing target to guess.
+   --  One Unpark makes one Park return. The two may come in either
+   --  order: an Unpark that arrives before the goroutine has parked
+   --  (or before it has ever run) is kept, and its next Park returns
+   --  at once. A second Unpark before that Park is absorbed, so a
+   --  caller must not count on two Unparks releasing two Parks.
    --
    --  Unpark is callable from any context: from inside a (different)
-   --  goroutine, from a non-worker task, from the main task. The
-   --  protected Inbox handles cross-thread injection.
+   --  goroutine, from a non-worker task, from the main task.
    procedure Unpark (G : Goroutine_Id);
+
+   --  ## Pinning (Go's runtime.LockOSThread)
+   --
+   --  Pin keeps the calling goroutine on the worker, and so the OS
+   --  thread, it is running on: from then on it is woken only there.
+   --  Unpin lets it move again. Both are no-ops outside a goroutine.
+   --  For code that keeps per-thread state of its own across a Park
+   --  (a C library with thread affinity, say).
+   procedure Pin;
+   procedure Unpin;
+
+   --  How long a worker must have been inside one goroutine before a
+   --  goroutine woken for it is given to another worker instead of
+   --  waiting for it. 0.0 moves whenever the worker is busy at all.
+   --  The default is 10 ms; see the body for why it is not shorter
+   --  yet. A tuning knob and a test seam, not part of the Go surface.
+   procedure Set_Move_Threshold (After : Duration);
+
+   --  Test seam. When set, every worker calls Hook after a goroutine
+   --  that is parking has switched back to it and before the worker
+   --  commits the park, which holds open the window in which an
+   --  Unpark finds the goroutine neither running nor parked. Null (the
+   --  default) for normal running.
+   type Parking_Hook is access procedure;
+   procedure Set_Parking_Hook (Hook : Parking_Hook);
 
    --  ## Syscall hand-off API (sub-item 3e)
    --
    --  Enter_Syscall and Exit_Syscall are the runtime-side hooks that
    --  the compiler-emitted I/O wrappers (and any hand-written Ada code
    --  that wants the same shape) call when the calling goroutine is
-   --  about to do work that does NOT happen on its bound worker — most
+   --  about to do work that does NOT happen on its worker — most
    --  notably a blocking syscall dispatched to a helper thread.
    --
    --  Today these are Park / Unpark equivalents (a single Park already

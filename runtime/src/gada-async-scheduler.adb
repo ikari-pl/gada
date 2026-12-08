@@ -105,6 +105,7 @@
 --  for CPU count introspection, and Ada.Containers for the queues.
 
 with Ada.Containers.Doubly_Linked_Lists;
+with Ada.Environment_Variables;
 with Ada.Finalization;
 with Ada.Unchecked_Deallocation;
 with System.Multiprocessors;
@@ -710,10 +711,40 @@ package body Gada.Async.Scheduler is
       Requested_Workers := N;
    end Set_Default_Workers;
 
+   --  GOMAXPROCS from the environment, as Go reads it at start-up:
+   --  a positive decimal number, capped at Max_Workers. Anything else
+   --  (unset, empty, zero, not a number) is 0, meaning "not given",
+   --  which is also how Go treats a value it cannot use.
+   function Workers_From_Environment return Natural is
+      package Env renames Ada.Environment_Variables;
+      Name  : constant String := "GOMAXPROCS";
+      Text  : constant String :=
+        (if Env.Exists (Name) then Env.Value (Name) else "");
+      Value : Natural := 0;
+      Digit : Natural;
+   begin
+      for C of Text loop
+         if C not in '0' .. '9' then
+            return 0;
+         end if;
+         Digit := Character'Pos (C) - Character'Pos ('0');
+         Value := Natural'Min (Max_Workers, Value * 10 + Digit);
+      end loop;
+      return Value;
+   end Workers_From_Environment;
+
    function Default_Workers return Positive is
-     (if Requested_Workers = 0
-      then Positive (System.Multiprocessors.Number_Of_CPUs)
-      else Requested_Workers);
+      From_Environment : constant Natural :=
+        (if Requested_Workers = 0 then Workers_From_Environment else 0);
+   begin
+      if Requested_Workers /= 0 then
+         return Requested_Workers;
+      elsif From_Environment /= 0 then
+         return From_Environment;
+      else
+         return Positive (System.Multiprocessors.Number_Of_CPUs);
+      end if;
+   end Default_Workers;
 
    function Is_Running return Boolean is (Run_Queue.Is_Initialised);
 

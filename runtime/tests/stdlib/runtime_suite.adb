@@ -7,6 +7,7 @@
 
 pragma Warnings (Off, "use of an anonymous access type allocator");
 
+with Ada.Environment_Variables;
 with AUnit.Assertions; use AUnit.Assertions;
 
 with Gada.Async.Channels.Unbounded;
@@ -49,6 +50,9 @@ package body Runtime_Suite is
    begin
       Register_Routine (T, Test_Num_Goroutine'Access, "NumGoroutine");
       Register_Routine (T, Test_GOMAXPROCS'Access, "GOMAXPROCS");
+      Register_Routine
+        (T, Test_GOMAXPROCS_Environment'Access,
+         "GOMAXPROCS from the environment");
       Register_Routine (T, Test_Gosched_And_GC'Access, "Gosched + GC");
    end Register_Tests;
 
@@ -132,6 +136,45 @@ package body Runtime_Suite is
       Assert (Scheduler.Default_Workers = 2, "pre-Init set recorded");
       Scheduler.Set_Default_Workers (0);
    end Test_GOMAXPROCS;
+
+   --  The GOMAXPROCS environment variable sets the default worker
+   --  count, as it does in Go. A value that is not a positive number
+   --  is ignored, a huge one is capped, and Set_Default_Workers wins.
+   procedure Test_GOMAXPROCS_Environment (T : in out
+      AUnit.Test_Cases.Test_Case'Class) is
+      package Env renames Ada.Environment_Variables;
+      Name      : constant String := "GOMAXPROCS";
+      Was_Set   : constant Boolean := Env.Exists (Name);
+      Old_Value : constant String := (if Was_Set then Env.Value (Name) else "");
+      CPUs      : Positive;
+   begin
+      Env.Clear (Name);
+      CPUs := Scheduler.Default_Workers;
+      Env.Set (Name, "3");
+      Assert (Scheduler.Default_Workers = 3, "GOMAXPROCS=3 read");
+      Scheduler.Init;
+      Assert (Scheduler.Live_Workers = 3, "Init used GOMAXPROCS=3");
+      Scheduler.Shutdown;
+      Env.Set (Name, "999999999999999999999999");
+      Assert (Scheduler.Default_Workers = 256, "huge value capped");
+      Env.Set (Name, "0");
+      Assert (Scheduler.Default_Workers = CPUs, "zero ignored");
+      Env.Set (Name, "");
+      Assert (Scheduler.Default_Workers = CPUs, "empty ignored");
+      Env.Set (Name, "4x");
+      Assert (Scheduler.Default_Workers = CPUs, "not a number ignored");
+      Env.Set (Name, "-2");
+      Assert (Scheduler.Default_Workers = CPUs, "negative ignored");
+      Env.Set (Name, "5");
+      Scheduler.Set_Default_Workers (2);
+      Assert (Scheduler.Default_Workers = 2, "explicit setting wins");
+      Scheduler.Set_Default_Workers (0);
+      if Was_Set then
+         Env.Set (Name, Old_Value);
+      else
+         Env.Clear (Name);
+      end if;
+   end Test_GOMAXPROCS_Environment;
 
    procedure Test_Gosched_And_GC (T : in out
       AUnit.Test_Cases.Test_Case'Class) is

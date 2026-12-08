@@ -168,6 +168,34 @@ ceiling locking) is unchanged.
     same-thread hand-off and on compute is a target that is reported,
     not a gate.
 
+11. **Specialisation passes follow the general scheduler.** Where
+    the transpiler proves a narrower case over the whole program, it
+    emits a narrower form than Go's runtime, which must serve every
+    case. Each pass has a conservative proof, falls back to the
+    general form when the proof fails, and is switched off for any
+    item exported to Ada callers or reached by reflection or
+    `unsafe`, since those can supply values the transpiler never
+    saw. A pass ships with a conformance case for the specialised
+    form and one for the fallback, and with a benchmark against Go.
+    The candidates, in order:
+    - *Direct interface calls.* A call through an interface with one
+      possible concrete type becomes a direct call.
+    - *Producer and `range`.* A goroutine that only feeds an
+      unbuffered channel read by one `range` loop becomes a direct
+      switch between the two, without the scheduler.
+    - *One sender, one receiver.* A channel proven to have one of
+      each, and never used in `select`, becomes a lock-free ring.
+    - *Sized stacks.* A goroutine whose call graph is bounded and
+      not recursive is spawned with the stack size GCC reports
+      (`-fcallgraph-info=su`) instead of the default.
+    - *Proved checks.* In `-mode=spark`, a check that `gnatprove`
+      discharges is compiled out.
+    - *Confined locks.* A `sync.Mutex` guarding data that never
+      leaves one goroutine is removed.
+
+    No pass starts before step 5: until then the general costs are
+    2 to 50 times Go's and hide what a pass gains.
+
 ### Order of work
 
 Each step is one PR with benchmark numbers against Go in
@@ -183,6 +211,7 @@ Each step is one PR with benchmark numbers against Go in
 | 5 | Channels, `select`, `sync` (item 6) | no allocation per blocked operation; channel suites pass |
 | 6 | Goroutine reuse (item 7) | spawn at most twice Go's cost; item 10 holds |
 | 7 | Preemption check (item 8) | a goroutine in `for {}` does not stop others from running |
+| 8+ | Specialisation passes (item 11), one PR each | the pass's two conformance cases pass, and its benchmark beats the general form |
 
 ## Consequences
 
@@ -190,7 +219,9 @@ Each step is one PR with benchmark numbers against Go in
   so adding workers stops costing time. Main needs no wait path of
   its own, `select` on main stops polling, and deadlock detection
   becomes exact. Blocking allocates nothing. Hand-written Ada tasks
-  wait on channels without a poll.
+  wait on channels without a poll. The specialisation passes are
+  where GADA can be faster than Go and not only as fast: Go compiles
+  package by package against one general runtime, and has no prover.
 - **What now becomes harder.** The hot paths are lock-free code that
   the Ada type system and SPARK do not check; they need stress tests
   under the race detector and on Linux, and bugs in them are rare
@@ -201,6 +232,9 @@ Each step is one PR with benchmark numbers against Go in
   becomes a goroutine stack, so deep recursion in main depends on
   the 8 MiB reservation until stacks can grow. Coverage of the
   runtime at 100% gets harder for paths that only a race reaches.
+  Every specialisation pass adds a second form of the same Go
+  construct to keep correct, and a wrong proof is silent corruption,
+  so each proof must refuse when in doubt.
 - **What is now off-limits.** Binding a goroutine to a worker, or
   any code that assumes a goroutine resumes on the thread it parked
   on. Protected objects, entries or heap allocation on the spawn,

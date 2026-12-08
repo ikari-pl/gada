@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0014: Scheduler v2 — goroutines move between workers, per-worker queues, main as a goroutine"
-status: proposed
+status: accepted
 created: 2026-12-08
 deciders: [gada-core]
 tags: [runtime, scheduler, concurrency, goroutines, channels, performance]

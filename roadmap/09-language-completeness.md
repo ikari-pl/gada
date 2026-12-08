@@ -834,6 +834,86 @@ a numbered phase.
         part of the type's declaration). Regression tests in
         `compiler/internal/emit/forward_test.go`.
 
+- [ ] **Scheduler v2: goroutines that move between workers (ADR-0014)**
+      *Files:* `runtime/src/gada-async-*`, `runtime/src/gada-core-memory*`, `runtime/src/gada_core_memory_roots.c`, `compiler/internal/emit`, `benchmarks/goroutines`, `tools/bench_goroutines.py`, `tools/modelcheck`, `runtime/PERF.md`
+      *Verify:* every sub-item's command below, then
+      `tools/bench_goroutines.py -n 10 --max-ratio 2`
+      *Done when:* item 10 of
+      [ADR-0014](../docs/adr/0014-scheduler-v2-work-stealing.md) holds.
+      The sub-items are the ADR's steps 0 to 7, one PR each, each with
+      its numbers against Go in `runtime/PERF.md`. Steps 8 and later
+      (experiments to beat Go, specialisation passes) are added here
+      when step 6 lands.
+
+  - [ ] **Step 0: benchmarks against Go**
+        *Files:* `benchmarks/goroutines`, `tools/bench_goroutines.py`, `runtime/PERF.md`
+        *Verify:* `tools/bench_goroutines.py -n 10 -o build/bench`
+        (exits 0 when every program builds on both sides and prints
+        what Go prints), then `benchstat build/bench/go.txt build/bench/gada.txt`
+        *Done when:* Go's runtime benchmark shapes (`CreateGoroutines`,
+        `ChanSync`, `ChanProdCons`, `ChanContended`, `PingPongHog`) and
+        `select`, mutex contention, timers and a pipeline exist as
+        programs both sides build. The tool writes Go's benchmark text
+        format for both sides with wall time, CPU time and peak memory.
+        A wake-up latency histogram is printed. `runtime/PERF.md` has a
+        run on Linux as well as macOS and explains today's memory per
+        parked goroutine from a page map.
+
+  - [ ] **Step 1: `-O2`, abort restrictions, thread-local barrier**
+        *Files:* `runtime/gada_core.gpr`, `runtime/gnat.adc`, `runtime/src/gada-async-scheduler.adb`, `compiler/internal/emit`, `runtime/tests/`
+        *Verify:* `make test && make conformance && make coverage-gate`
+        *Done when:* the runtime and generated programs build at `-O2`
+        (the coverage build stays at `-O0`). `No_Abort_Statements` and
+        `Max_Asynchronous_Select_Nesting => 0` apply program-wide and
+        the binder rejects a unit that violates them. Thread-local
+        state is read through an accessor with an assembler barrier,
+        and a build check fails if a thread-local address is reused
+        across a switch. A test parks a goroutine inside an exception
+        handler and resumes it on another thread.
+
+  - [ ] **Step 2: movable goroutines on the existing queue**
+        *Files:* `runtime/src/gada-async-{scheduler,context}.*`, `runtime/src/gada_core_memory_roots.c`, `runtime/tests/`
+        *Verify:* `make test PKG=async.scheduler` at `-O2` on Linux amd64, Linux arm64 and macOS
+        *Done when:* ADR-0014 item 1 holds: a goroutine is not bound to
+        a worker, a park commits after the switch, a wake-up is claimed
+        through one word, and `LockOSThread` pins. A test hook holds
+        the `PARKING` window open and the stress test passes.
+
+  - [ ] **Step 3: processor records, rings, `Run_Next`, idle protocol**
+        *Files:* `runtime/src/gada-async-*`, `tools/modelcheck`
+        *Verify:* `tools/bench_goroutines.py -n 10 --workers 1,24 ring short_many pingpong_hog`
+        and `make modelcheck`
+        *Done when:* ADR-0014 items 2 to 4 hold. `ring` and
+        `short_many` are no slower with 24 workers than with 1,
+        `pingpong_hog` shows no starvation, and the ring and the park
+        and idle protocols pass GenMC under `rc11`, `imm` and `arm8`.
+
+  - [ ] **Step 4: main as a goroutine**
+        *Files:* `runtime/src/gada-async-scheduler.*`, `compiler/internal/emit`
+        *Verify:* `make conformance` and `! grep -rn Main_Block compiler/internal/emit`
+        *Done when:* ADR-0014 item 5 holds and the conformance counts
+        do not change.
+
+  - [ ] **Step 5: stacks and goroutine reuse**
+        *Files:* `runtime/src/gada-async-context.*`, `runtime/src/gada-core-memory-stacks.*`
+        *Verify:* `tools/bench_goroutines.py -n 10 --max-ratio 2 create` and `make conformance CASE=lang_stack_overflow`
+        *Done when:* ADR-0014 item 7 holds: spawn takes at most twice
+        Go's `CreateGoroutines`, an overflow raises `Storage_Error` on
+        every target, and memory per parked goroutine is reported.
+
+  - [ ] **Step 6: channels, `select` and `sync` without protected objects**
+        *Files:* `runtime/src/gada-async-channels*`, `runtime/src/gada-std-sync*`
+        *Verify:* `tools/bench_goroutines.py -n 10 --max-ratio 2`
+        *Done when:* ADR-0014 item 6 holds, a blocked operation
+        allocates nothing, and item 10 (the bar) holds.
+
+  - [ ] **Step 7: cooperative preemption**
+        *Files:* `compiler/internal/emit`, `runtime/src/gada-async-scheduler.*`, new case `lang_preempt_loop`
+        *Verify:* `make conformance CASE=lang_preempt_loop`
+        *Done when:* ADR-0014 item 8 holds: a goroutine in `for {}`
+        does not stop the others, and the cost of the check on
+        `cpu_baseline` is in `runtime/PERF.md`.
+
 - [ ] **Exit sweep: no phase-deferral diagnostics remain**
       *Files:* `compiler/internal/**`, `docs/imperfections.md`
       *Verify:* the phase exit criterion above.

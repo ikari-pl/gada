@@ -96,7 +96,7 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 939–945)*
+#### `Init` — per-worker `new Worker_Task` rollback  *(lines 964–970)*
 
 ```ada
 begin
@@ -105,13 +105,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 939
-      Run_Queue.Worker_Stopped;            --  line 940
-      Run_Queue.Mark_Shutdown;             --  line 941
-      Run_Queue.Drain;                     --  line 942
-      The_Workers := null;                  --  line 943
-      Run_Queue.Set_Initialised (False);   --  line 944
-      raise;                                --  line 945
+   when others =>                          --  line 964
+      Run_Queue.Worker_Stopped;            --  line 965
+      Run_Queue.Mark_Shutdown;             --  line 966
+      Run_Queue.Drain;                     --  line 967
+      The_Workers := null;                  --  line 968
+      Run_Queue.Set_Initialised (False);   --  line 969
+      raise;                                --  line 970
 end;
 ```
 
@@ -140,16 +140,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 990–992)*
+#### `Spawn` — `Make` failure leak guard  *(lines 1015–1017)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 990
-      Free_Goroutine (G);  --  line 991
-      raise;                --  line 992
+   when others =>          --  line 1015
+      Free_Goroutine (G);  --  line 1016
+      raise;                --  line 1017
 end;
 ```
 
@@ -166,13 +166,13 @@ in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 1271–1274)*
+#### `Block_Forever` — goroutine arm  *(lines 1296–1299)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 1271–1273
+   Park;  --  nothing ever unparks it      --  lines 1296–1298
 end loop;
-end Block_Forever;                        --  line 1274
+end Block_Forever;                        --  line 1299
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine
@@ -183,6 +183,23 @@ The main-task arm (`Main_Block` on an operation that never completes,
 ending in the deadlock report) is covered by `deadlock_suite`
 (`Test_Block_Forever`). Line 1020 is listed because Linux lcov may flag
 the block end after an infinite loop.
+
+#### `Worker_Task` — last-chance handler  *(source markers)*
+
+```ada
+exception
+   when E : others =>
+      Ada.Text_IO.Put_Line (Standard_Error, "fatal error: gada: a scheduler worker ended with ...");
+      GNAT.OS_Lib.OS_Exit (2);
+```
+
+A worker's loop raises nothing in a correct runtime. When it once did
+(an arithmetic overflow in the move-threshold clock, scheduler v2 step
+2), the task ended silently and `Shutdown` waited for it for ever. The
+handler turns such a fault into an immediate exit with a message. It
+ends the process, so no AUnit test can run it and report afterwards,
+and reaching it needs a fault planted in the loop. Excluded with
+`LCOV_EXCL_START` / `LCOV_EXCL_STOP` in the source.
 
 ---
 

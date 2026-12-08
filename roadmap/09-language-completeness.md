@@ -921,9 +921,12 @@ a numbered phase.
         in one goroutine (`Set_Move_Threshold`), because moving freely
         made `worker_pool` ten times slower through contention on the
         channel's protected object; numbers in `runtime/PERF.md`,
-        "Scheduler v2, step 2". Not run: Linux arm64 (the test harness
-        needs Alire, which the benchmark image lacks); Linux amd64 is
-        CI.
+        "Scheduler v2, step 2". Linux arm64: the whole test set four
+        times in a container (GNAT 14), 411 of 411 each; Linux amd64
+        is CI. The first CI run of this step hung: the clock behind
+        the move threshold overflowed nine seconds into a process and
+        the exception ended each worker silently. Fixed, and a worker
+        that raises now ends the program with a message.
 
   - [ ] **Step 3: processor records, rings, `Run_Next`, idle protocol**
         *Files:* `runtime/src/gada-async-*`, `tools/modelcheck`

@@ -126,12 +126,13 @@ with System.Atomic_Operations.Exchange;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
+with GNAT.OS_Lib;
 with Gada.Async.Context;
 with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Process;
 use type System.Address;
-use type Ada.Real_Time.Time;
+use type Ada.Real_Time.Time_Span;
 
 package body Gada.Async.Scheduler is
 
@@ -344,7 +345,7 @@ package body Gada.Async.Scheduler is
    Items_Pending : Natural := 0 with Atomic;
 
    --  When each worker switched into the goroutine it is running, in
-   --  nanoseconds since Epoch; 0 while it runs none. Inject_Ready
+   --  nanoseconds on the monotonic clock; 0 while it runs none. Inject_Ready
    --  reads it to tell a worker that will be free in a moment from one
    --  that is busy computing. Written by the worker, read by wakers.
    type Stamp is new Long_Long_Integer;
@@ -352,11 +353,21 @@ package body Gada.Async.Scheduler is
      with Atomic_Components;
    Running_Since : Stamp_Array := [others => 0];
 
-   Epoch : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
+   --  Whole seconds and the rest are converted apart: a Duration
+   --  holds about nine thousand million nanoseconds' worth of seconds,
+   --  so multiplying one by 10**9 overflows nine seconds in. (The
+   --  first version did that, and the Constraint_Error ended each
+   --  worker without a word once a test run was that old.)
+   function Now return Stamp;
 
    function Now return Stamp is
-     (Stamp (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Epoch)
-             * 1_000_000_000) + 1);
+      Seconds : Ada.Real_Time.Seconds_Count;
+      Rest    : Ada.Real_Time.Time_Span;
+   begin
+      Ada.Real_Time.Split (Ada.Real_Time.Clock, Seconds, Rest);
+      return Stamp (Seconds) * 1_000_000_000
+        + Stamp (Rest / Ada.Real_Time.Nanoseconds (1)) + 1;
+   end Now;
 
    --  A woken goroutine waits for the worker it last ran on unless
    --  that worker has been inside one goroutine for longer than this
@@ -374,7 +385,7 @@ package body Gada.Async.Scheduler is
 
    procedure Set_Move_Threshold (After : Duration) is
    begin
-      Busy_Threshold := Stamp (After * 1_000_000_000);
+      Busy_Threshold := Stamp (Long_Long_Float (After) * 1.0e9);
    end Set_Move_Threshold;
 
    --  True when worker Idx has been inside one goroutine for longer
@@ -836,6 +847,20 @@ package body Gada.Async.Scheduler is
          end case;
       end loop;
       Run_Queue.Worker_Stopped;
+   --  LCOV_EXCL_START — a worker has no business raising. If one does,
+   --  the task would end without a word and Shutdown would wait for it
+   --  for ever, which is how the bug that prompted this handler showed
+   --  itself. End the program instead, as Go does on a runtime fault.
+   --  Not reachable from a test without planting a fault in the loop
+   --  above.
+   exception
+      when E : others =>
+         Ada.Text_IO.Put_Line
+           (Ada.Text_IO.Standard_Error,
+            "fatal error: gada: a scheduler worker ended with "
+            & Ada.Exceptions.Exception_Information (E));
+         GNAT.OS_Lib.OS_Exit (2);
+   --  LCOV_EXCL_STOP
    end Worker_Task;
 
    type Worker_Access is access Worker_Task;

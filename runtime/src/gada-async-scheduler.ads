@@ -328,9 +328,12 @@ package Gada.Async.Scheduler is
 
    --  Worker count a later Init (Workers => 0) uses instead of
    --  Number_Of_CPUs (Go runtime.GOMAXPROCS recorded while the pool
-   --  cannot be resized). 0 restores the Number_Of_CPUs default.
+   --  cannot be resized). 0 restores the default.
    procedure Set_Default_Workers (N : Natural);
-   --  The count Init (Workers => 0) would start right now.
+   --  The count Init (Workers => 0) would start right now: the count
+   --  given to Set_Default_Workers, else the GOMAXPROCS environment
+   --  variable when it holds a positive number (capped at 256, as Go
+   --  reads it at start-up), else Number_Of_CPUs.
    function Default_Workers return Positive;
 
 private

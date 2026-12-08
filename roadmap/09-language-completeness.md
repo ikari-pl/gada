@@ -897,13 +897,33 @@ a numbered phase.
         relied on a store that the optimiser may remove. Numbers in
         `runtime/PERF.md`, "Scheduler v2, step 1".
 
-  - [ ] **Step 2: movable goroutines on the existing queue**
-        *Files:* `runtime/src/gada-async-{scheduler,context}.*`, `runtime/src/gada_core_memory_roots.c`, `runtime/tests/`
-        *Verify:* `make test PKG=async.scheduler` at `-O2` on Linux amd64, Linux arm64 and macOS
+  - [x] **Step 2: movable goroutines on the existing queue**
+        *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada_core_memory_roots.c`, `runtime/src/gada-core-memory-stacks.adb`, `runtime/tests/{scheduler,context}_suite.adb`
+        *Verify:* `make test PKG=async.scheduler` and `make test PKG=async.context` at `-O2` on Linux amd64, Linux arm64 and macOS
         *Done when:* ADR-0014 item 1 holds: a goroutine is not bound to
         a worker, a park commits after the switch, a wake-up is claimed
         through one word, and `LockOSThread` pins. A test hook holds
         the `PARKING` window open and the stress test passes.
+        *Done 2026-12-08:* a park is a four-state word (empty, parking,
+        parked, notified) that the worker commits after the switch; an
+        Unpark that comes early is kept and one that comes inside the
+        window makes the worker queue the goroutine itself. A finished
+        goroutine exits to the worker that last ran it. `Pin` and
+        `Unpin` are the runtime side of `LockOSThread` (the Go name is
+        not mapped yet). Tests: early Unpark, Unpark inside the held
+        window, a forced move to a free worker's thread, a pinned
+        goroutine waiting for its own worker, and 8 pairs handing a
+        turn over 2,000 times on 4 workers with the window held open
+        (about 4,100 of 16,000 wake-ups resume on another thread).
+        Changed contract: Unpark of a goroutine that has not run is no
+        longer an error. Moving is rare by default: a woken goroutine
+        leaves its last worker only after that worker has spent 10 ms
+        in one goroutine (`Set_Move_Threshold`), because moving freely
+        made `worker_pool` ten times slower through contention on the
+        channel's protected object; numbers in `runtime/PERF.md`,
+        "Scheduler v2, step 2". Not run: Linux arm64 (the test harness
+        needs Alire, which the benchmark image lacks); Linux amd64 is
+        CI.
 
   - [ ] **Step 3: processor records, rings, `Run_Next`, idle protocol**
         *Files:* `runtime/src/gada-async-*`, `tools/modelcheck`

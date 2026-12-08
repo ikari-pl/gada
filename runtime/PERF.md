@@ -364,3 +364,57 @@ proves that a function which only computes cannot raise and removes the
 handlers around calls to it, so a stack overflow in such a function
 ends the program as an unhandled `Storage_Error` and not as Go's fatal
 error. The flag's cost was not measured on its own.
+
+### Scheduler v2, step 2: goroutines may move (2026-12-08)
+
+A woken goroutine may now resume on another worker. Same machine and
+method, 10 runs a side, load average about 15. "Step 1" is step 1's run.
+
+| Program | Go | GADA step 1 | GADA step 2 | change | ratio to Go |
+|---|---:|---:|---:|---:|---:|
+| `chan_contended` | 0.073 s | 0.087 s | 0.090 s ± 20% | +4% | 1.2x |
+| `chan_prodcons` | 0.324 s | 1.065 s | 0.827 s ± 30% | no difference | 2.6x |
+| `chan_sync` | 0.046 s | 2.696 s | 2.568 s ± 11% | no difference | 56x |
+| `cpu_baseline` | 0.770 s | 0.418 s | 0.420 s ± 1% | no difference | 0.5x |
+| `create` | 0.148 s | 4.011 s | 3.984 s ± 5% | no difference | 27x |
+| `mutex_contend` | 0.213 s | 0.291 s | 0.288 s ± 11% | no difference | 1.4x |
+| `parked` | 0.018 s | 0.134 s | 0.122 s ± 3% | −9% | 7.0x |
+| `pingpong_hog` | 0.061 s | 1.352 s | 1.423 s ± 5% | no difference | 24x |
+| `pipeline` | 0.085 s | 0.643 s | 0.606 s ± 4% | no difference | 7.1x |
+| `ring` | 0.139 s | 3.523 s | 3.588 s ± 2% | no difference | 26x |
+| `select_fan` | 0.085 s | 1.712 s | 1.123 s ± 18% | −34% | 13x |
+| `short_many` | 0.299 s | 4.442 s | 4.289 s ± 2% | −3% | 14x |
+| `timers` | 0.035 s | 1.986 s | 1.992 s ± 1% | no difference | 57x |
+| `uneven` | 0.189 s | 0.568 s | 0.528 s ± 34% | no difference | 2.8x |
+| `worker_pool` | 0.265 s | 0.507 s | 0.493 s ± 28% | no difference | 1.9x |
+
+The step is about moving being safe, and the table shows it costs
+nothing: no program is slower beyond `chan_contended`'s 4% (3 ms, inside
+its own ±20%). `select_fan`'s gain is most likely step 1's noisy run, not
+this step.
+
+**Moving is rare by default, on purpose.** A woken goroutine goes back
+to the worker it last ran on unless that worker has been inside one
+goroutine for 10 ms (`Set_Move_Threshold`). Shorter settings were
+measured, three runs a side:
+
+| Woken goroutine moves when its last worker… | `worker_pool` | `chan_sync` | `uneven` |
+|---|---:|---:|---:|
+| never (as in step 1) | 0.48 s | 2.0 s | 0.61 s |
+| has run one goroutine for 10 ms (the default) | 0.50 s | 2.6 s | 0.77 s |
+| …for 1 ms | 0.62 s | 2.6 s | 0.71 s |
+| …for 100 µs | 5.9 s | 4.4 s | 0.25 s |
+| is busy at all, or always (shared queue) | 5.6 s | 5.4 to 5.8 s | 0.08 s |
+
+Moving freely makes `uneven` 0.4 times Go's time, because its heavy
+goroutines stop queueing behind each other. It makes `worker_pool` ten
+times slower: its goroutines spread over all 24 workers and then contend
+on the channel's lock, which is a protected object and goes to the
+kernel when contended (a sample shows the threads in
+`__psynch_mutexwait` under `Try_Buffered_Receive` and
+`Try_Buffered_Send`, 40 s of CPU for 5.6 s of wall time). So the
+threshold can come down only when contended channel operations are
+cheap (step 6) and a woken goroutine can stay with its waker (step 3).
+The three-run rows are rough: the first row's `chan_sync` and `uneven`
+differ from step 1's ten-run medians by as much as the rows differ from
+each other.

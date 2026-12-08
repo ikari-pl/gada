@@ -81,92 +81,167 @@ This applies to the hosted profile only. The Ravenscar profile of
 ADR-0004 (one task per goroutine, channels as protected objects with
 ceiling locking) is unchanged.
 
-1. **Goroutines are not bound to a worker.** Any worker may resume
-   any runnable goroutine. Four rules make that safe:
+1. **Goroutines are not bound to a worker by default.** Any worker
+   may resume any runnable goroutine. A goroutine can be pinned to
+   its thread (Go's `runtime.LockOSThread`, and calls into code that
+   needs one thread); a pinned goroutine is never stolen. These rules
+   make movement safe:
    - *Commit after the switch.* A goroutine that parks becomes
      resumable only after its worker has switched off its stack.
      `State` is atomic and changes by compare-and-swap:
      `RUNNING → PARKING` on the goroutine, `PARKING → PARKED` on the
      worker's own stack. An `Unpark` that finds `PARKING` swaps it to
      `READY` and does not enqueue; the worker, whose swap then fails,
-     enqueues it. No two threads are ever on one stack.
+     resumes it directly. No two threads are ever on one stack.
+   - *One claim per park.* A goroutine that waits on several things
+     at once (`select`, a timeout) has one claim word carrying a
+     generation number. A waker must win a compare-and-swap on it
+     before it delivers or unparks; the losers do nothing. Every
+     wait record is unlinked before the frame that holds it returns.
    - *Exit to the current worker.* A finished goroutine switches to
-     the context of the worker it is on, read at that moment. The
-     "first context that entered" recorded in the stack header is no
-     longer used for goroutines.
-   - *No thread-local value is carried across a switch.* Runtime code
-     reads `Current_Goroutine`, the worker record and the C
-     `gada_thread_state` again after every switch, through accessors
-     that are not inlined into the frame that switched. Generated
-     code holds no thread-local addresses.
-   - *No abort.* The runtime and generated programs are compiled
-     with `pragma Restrictions (No_Abort_Statements)` and
-     `(Max_Asynchronous_Select_Nesting => 0)`. Each switch already
-     installs the goroutine's secondary stack on the current task
-     (ADR-0013).
+     the context of the worker it is on, read at that moment.
+   - *Thread-local state is read through a barrier.* GCC keeps the
+     address of a thread-local variable across a call, and removes
+     a second call to an accessor marked `No_Inline` (GNAT 15.1.2,
+     `-O2`, tested 2026-12-08); it has no switch to stop this. Every
+     read of `Current_Goroutine`, the processor record and the C
+     `gada_thread_state` goes through one accessor that passes the
+     address through an empty volatile machine-code statement
+     (`System.Machine_Code.Asm`, the pattern of QEMU's
+     `coroutine-tls.h`). A build check fails on any other
+     thread-local access in the runtime. Generated code holds no
+     thread-local addresses.
+   - *No abort.* `pragma Restrictions (No_Abort_Statements)` and
+     `(Max_Asynchronous_Select_Nesting => 0)` go in the
+     configuration file of the whole program, because GNAT's runtime
+     drops its own deferral only when no unit violates them.
+   - *Nothing per-task is held across a park.* A goroutine does not
+     park inside a protected action or while holding the global
+     task lock. Task attributes and `Current_Task` name the worker
+     and are not used for goroutine state. GNAT's per-task "current
+     exception" record is read by `Reraise` and related routines and
+     may be stale after a park inside a handler, with or without
+     movement; step 1 tests this and fixes what it finds.
 
-2. **Each worker owns a run queue.** A fixed ring of 256 goroutines:
-   the owner pushes and pops without a lock, other workers steal half
-   with compare-and-swap. One global queue under a short lock takes
-   overflow and goroutines made runnable by tasks that are not
-   workers. `Run_Queue`'s protected object keeps only `Init` and
-   `Shutdown`. The queue code lives in one package whose spec states
-   the sequential contract; its body is `SPARK_Mode => Off`.
+2. **Scheduling state lives in processor records that a thread
+   holds.** A processor owns a run queue, the `Run_Next` slot, the
+   goroutine cache (item 7) and a timer heap. There are as many
+   processors as `GOMAXPROCS`; a worker thread holds one while it
+   runs goroutines. Handing a processor to another thread during a
+   blocking call is then an addition, not a redesign. The run queue
+   is a fixed ring of 256: the owner pushes and pops without a lock,
+   other workers steal half with compare-and-swap, and no hot path
+   reads another processor's queue indices. One global queue under
+   a short lock takes overflow and goroutines made runnable by tasks
+   that are not workers. Atomics use GCC's `__atomic` intrinsics with
+   explicit orderings, imported in one package (Ada's
+   `System.Atomic_Operations` is sequentially consistent only). The
+   ring is checked with a model checker for weak memory before it
+   merges; stress tests alone are not accepted. The protected
+   `Run_Queue` keeps only `Init` and `Shutdown`.
 
-3. **A woken or spawned goroutine runs on the thread that woke or
-   spawned it.** Each worker has a `Run_Next` slot. `Unpark` and
-   `Spawn` from a goroutine put the target there; the displaced
-   occupant goes to the tail of the worker's queue. After 61
-   consecutive picks from `Run_Next` and the local queue, a worker
-   takes one goroutine from the global queue first, so nothing waits
-   forever.
+3. **A woken or spawned goroutine runs next on the thread that woke
+   or spawned it, within limits.** `Unpark` and `Spawn` from a
+   goroutine put the target in `Run_Next`; the displaced occupant
+   goes to the tail of the ring.
+   - The occupant shares the time slice of the goroutine that put
+     it there.
+   - After 3 consecutive picks from `Run_Next` the processor takes
+     from the head of its ring, so two goroutines handing off to
+     each other cannot starve it. (Go has no such bound and has an
+     open starvation report, issue 73964.)
+   - After 61 picks in a row from `Run_Next` and the ring, it takes
+     one goroutine from the global queue.
+   - A thief takes `Run_Next` only when it found nothing else and
+     the occupant has waited longer than a threshold.
+   - Filling `Run_Next` does not wake an idle worker; a push to the
+     ring may (item 4).
+   The two numbers and the threshold are starting values, tuned in
+   step 3 against Go's `PingPongHog`.
 
-4. **Idle workers sleep on their own semaphore, and at most one
-   worker searches at a time.** A worker with nothing to run steals,
-   then registers as idle and sleeps. Making a goroutine runnable
-   wakes one idle worker only when no worker is already searching.
-   There is no shared entry that every idle worker waits on.
+4. **Idle workers sleep one by one, and wake-ups are chained.**
+   - A worker with nothing to run becomes a *searcher* and steals,
+     unless searchers already number half the busy processors.
+   - Whoever makes a goroutine runnable enqueues it first and then,
+     if no worker is searching and a processor is idle, wakes one
+     worker as a searcher.
+   - A searcher that finds work stops searching and, if it was the
+     last searcher, wakes another before it runs the work.
+   - A searcher that finds nothing stops searching, then checks
+     every ring, the global queue and the timers once more, and
+     only then sleeps.
+   - A worker sleeps with a deadline: the earliest timer on its
+     processor. One sleeping worker may later wait in a network
+     poller instead; that slot is reserved here and not built.
+   Each worker sleeps on its own futex-style word
+   (`os_sync_wait_on_address` on macOS 14.4 and later), not on a
+   shared entry.
 
 5. **Main is a goroutine.** A generated program starts the scheduler
    and runs `main.main` as the first goroutine on a stack of the
    size the main thread has today (8 MiB, committed lazily). The
    process ends when it returns ([[0011-go-main-return-exit]]).
-   Deadlock is reported when every worker is idle and no waker is
-   armed, which also covers the case where goroutines exist but all
-   are parked.
+   Deadlock is reported when every processor is idle and nothing is
+   armed: no timer, no goroutine in a blocking call, no poller wait
+   and no external waker. That also covers goroutines that exist
+   but are all parked.
 
 6. **Channels, `select` and `sync` use no protected objects and
-   allocate nothing to block.** Each object has a small spin lock
-   that is never held across a switch. The wait record is a field of
-   the blocked operation's frame, linked into the object's list; the
-   collector already scans parked stacks. A task that is not a
+   allocate nothing to block.** The wait record is a field of the
+   blocked operation's frame, linked into the object's list; the
+   collector already scans parked stacks. Each object has a lock
+   that lets one thread spin and makes the rest sleep (the shape Go
+   adopted in 1.24 after its spinning lock collapsed under
+   contention), never held across a switch. A task that is not a
    goroutine (hand-written Ada) blocks through the same record with
-   a suspension object as its wake-up, which replaces `Main_Block`
-   and its poll.
+   a sleep word as its wake-up, which replaces `Main_Block` and its
+   poll.
 
-7. **Dead goroutines are reused.** Each worker keeps up to 64 dead
-   goroutines (record, stack and secondary stack together) and takes
-   one on spawn without the collector's lock. Surplus goes to a
-   global list that a collection trims. A cached stack stays
-   registered with the collector and is marked empty.
+7. **Dead goroutines are reused, and stacks are laid out to touch
+   one page.** Each processor keeps up to 64 dead goroutines
+   (record, stack and secondary stack together), refilled and
+   drained in batches, because the collector's uncollectable
+   allocation always takes its global lock. Stacks come from
+   `mmap` with a guard page below, and the header and secondary
+   stack sit at the hot end so a parked goroutine touches one page.
+   A cached stack stays registered with the collector and is marked
+   empty. An overflow raises `Storage_Error` instead of corrupting
+   the neighbouring block, which closes the imperfection "Goroutine
+   stacks are a fixed 256 KiB with no guard page".
 
-8. **Preemption is a cooperative check on a global flag.** The
-   compiler emits a load and branch of one atomic Boolean at loop
-   back-edges and function entry. A monitor task sets it when a
-   goroutine has run for 10 ms while others wait; the slow path
-   yields only the goroutine that is over its time. This replaces
-   ADR-0004's unbuilt `Maybe_Yield`.
+8. **Preemption is a cooperative check on a global flag, kept out of
+   hot loops.** A monitor task sets one atomic Boolean when a
+   processor's time slice has run 10 ms while others wait; it times
+   the slice, not the goroutine, so a chain through `Run_Next` is
+   caught. The compiler emits a load and branch at function entry
+   and at loop back-edges, except in leaf functions and in loops
+   that already call a function with a check. Counted and `range`
+   loops are split so the inner loop has no check. Go measured an
+   unelided back-edge check at 5% to 10% on average and gave it up;
+   the cost here is reported on `cpu_baseline` in step 7. Signals
+   are not used: a goroutine cannot be switched while it is inside
+   the allocator lock, the GNAT runtime or C code.
 
 9. **`-O2` is the default for the runtime and for generated
    programs.** `-O0` remains for the coverage build.
 
-10. **The bar.** On every program in `benchmarks/goroutines`, with
-    workers equal to `GOMAXPROCS`, on Linux and macOS: GADA takes at
-    most twice Go's time, and no program is slower with N workers
-    than with one. The 5× scheduler exception in ADR-0006 is
-    withdrawn when step 6 below lands. Beating Go on yield, on
-    same-thread hand-off and on compute is a target that is reported,
-    not a gate.
+10. **The bar.** Measured with at least 10 runs a side and
+    `benchstat`, on Linux and macOS, with workers equal to
+    `GOMAXPROCS`:
+    - on every program in `benchmarks/goroutines` and on Go's own
+      runtime benchmark shapes (`CreateGoroutines`, `ChanSync`,
+      `ChanProdCons`, `ChanContended`, `PingPongHog`), GADA takes at
+      most twice Go's time;
+    - no program is slower with N workers than with one;
+    - memory per parked goroutine is reported against the floor of
+      one page: 4 to 8 KiB on Linux amd64, 16 KiB on Apple arm64
+      (about 160 MiB for 10,000 goroutines, where Go uses 33 MiB).
+      Matching Go on memory is not reachable on Apple arm64 with
+      fixed stacks and is not part of the bar.
+    The 5× scheduler exception in ADR-0006 is withdrawn when step 6
+    lands. macOS numbers are indicative: Apple silicon has no thread
+    affinity and mixes core types. Beating Go is a target that is
+    reported, not a gate.
 
 11. **Specialisation passes follow the general scheduler.** Where
     the transpiler proves a narrower case over the whole program, it
@@ -193,7 +268,7 @@ ceiling locking) is unchanged.
     - *Confined locks.* A `sync.Mutex` guarding data that never
       leaves one goroutine is removed.
 
-    No pass starts before step 5: until then the general costs are
+    No pass starts before step 6: until then the general costs are
     2 to 50 times Go's and hide what a pass gains.
 
 ### Order of work
@@ -203,15 +278,16 @@ Each step is one PR with benchmark numbers against Go in
 
 | Step | Content | Done when |
 |---|---|---|
-| 0 | Benchmarks: add `select`, mutex contention, timers, a pipeline, a spawn storm and Go's ping-pong; report spread; a Linux run on a quiet machine | `tools/bench_goroutines.py` prints all of them on both systems |
-| 1 | `-O2` (item 9) and the abort restrictions | `make test`, `make conformance`, `make coverage-gate` pass at `-O2` |
-| 2 | Movable goroutines (item 1) with the existing queue | scheduler suites pass with binding removed; a stress test resumes every goroutine on a worker other than its last |
-| 3 | Per-worker queues, `Run_Next`, idle workers (items 2 to 4) | `ring` and `short_many` are no slower with 24 workers than with 1 |
+| 0 | Benchmarks: Go's runtime benchmark shapes as transpilable programs, plus `select`, mutex contention, timers and a pipeline; Go's benchmark text format from both sides; wall and CPU time, peak memory; a wake-up latency histogram; a quiet Linux machine; a page map of one parked goroutine | every benchmark prints on both systems with intervals; today's memory per goroutine is explained |
+| 1 | `-O2`, the abort restrictions program-wide, the thread-local barrier and its build check, the test of parking inside a handler | `make test`, `make conformance`, `make coverage-gate` pass at `-O2`; the binder rejects a unit that violates the restrictions |
+| 2 | Movable goroutines on the existing queue (item 1), with the pin flag and a test hook that holds the `PARKING` window open | the stress test passes at `-O2` on Linux amd64 and arm64 and on macOS |
+| 3 | Processor records, rings, `Run_Next` with its limits, the idle protocol, sleep with a deadline, per-processor timers (items 2 to 4) | `ring` and `short_many` are no slower with 24 workers than with 1; `PingPongHog` shows no starvation |
 | 4 | Main as a goroutine (item 5) | conformance unchanged; `Main_Block` unused by generated code |
-| 5 | Channels, `select`, `sync` (item 6) | no allocation per blocked operation; channel suites pass |
-| 6 | Goroutine reuse (item 7) | spawn at most twice Go's cost; item 10 holds |
-| 7 | Preemption check (item 8) | a goroutine in `for {}` does not stop others from running |
-| 8+ | Specialisation passes (item 11), one PR each | the pass's two conformance cases pass, and its benchmark beats the general form |
+| 5 | Stacks and goroutine reuse (item 7) | spawn at most twice Go's `CreateGoroutines`; an overflow raises `Storage_Error` on every target; memory per parked goroutine reported |
+| 6 | Channels, `select`, `sync` (item 6) | no allocation per blocked operation; item 10 holds |
+| 7 | Preemption check (item 8) | a goroutine in `for {}` does not stop others; the cost on `cpu_baseline` is reported |
+| 8 | Experiments to beat Go, one PR each, kept only on a significant win: a direct switch from sender to receiver that skips the worker's stack, no context save for a finishing goroutine, a short spin before sleeping, idle workers found without a lock, a lock-free fast path for buffered channels | each reported as a target |
+| 9+ | Specialisation passes (item 11), one PR each | the pass's two conformance cases pass, and its benchmark beats the general form |
 
 ## Consequences
 
@@ -235,9 +311,10 @@ Each step is one PR with benchmark numbers against Go in
   Every specialisation pass adds a second form of the same Go
   construct to keep correct, and a wrong proof is silent corruption,
   so each proof must refuse when in doubt.
-- **What is now off-limits.** Binding a goroutine to a worker, or
-  any code that assumes a goroutine resumes on the thread it parked
-  on. Protected objects, entries or heap allocation on the spawn,
+- **What is now off-limits.** Binding a goroutine to a worker by
+  default, or any code that assumes an unpinned goroutine resumes on
+  the thread it parked on. A thread-local read in the runtime that
+  bypasses the barrier accessor. Protected objects, entries or heap allocation on the spawn,
   yield, park, wake or channel paths of the hosted profile. A
   separate blocking path for main in generated code. Growing stacks,
   a network poller and handing a worker's queue away during a
@@ -266,8 +343,19 @@ is not on the list of causes. Moving goroutines needed no change to
 libco.
 
 **Stack reuse alone.** Tried and measured: no gain while the queue
-lock dominates. It is step 6, after the queues, and is re-measured
+lock dominates. It is step 5, after the queues, and is re-measured
 there.
+
+**Kotlin's lock-free channel algorithm.** Up to 9.8 times faster
+than JVM baselines on 128 threads, but it allocates segments and
+keeps waiters in heap cells, which costs most under a conservative
+collector and breaks "allocate nothing to block".
+
+**Copying parked stacks out** (libaco reaches about 280 bytes per
+parked coroutine). It forbids pointers into a parked frame, which is
+where item 6 keeps its wait records. **Split stacks** are x86 Linux
+only in GCC. **The collector's incremental mode** rescans every
+stack on each cycle regardless.
 
 **Go's design in full** (growing stacks, precise collection,
 signal-based preemption). Closed by ADR-0003 and ADR-0004; this ADR
@@ -284,3 +372,5 @@ takes the scheduling structure and leaves those.
 - `runtime/tests/context_suite.adb`,
   `Test_Context_Moves_Between_Threads` — the premise of item 1.
 - `runtime/PERF.md` — the measurements.
+- `reports/GADA scheduler v2 improvements.md` — the research review
+  of the first draft of this ADR (2026-12-08), with sources.

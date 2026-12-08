@@ -133,6 +133,14 @@ a numbered phase.
       `lang_case_collision`), and renaming them is the case-names item
       below.
 
+- [ ] **Channel receive as an ordinary expression**
+      *Files:* `compiler/internal/emit/emit.go`, new conformance case `lang_recv_expr`
+      *Verify:* `make conformance CASE=lang_recv_expr`
+      *Done when:* `total += <-c`, `f(<-c)`, `x = <-c` and
+      `fmt.Println(<-c)` match `go run`. Today `gada build` rejects a
+      receive in expression position and accepts `v := <-c`. Found
+      writing `benchmarks/goroutines`, 2026-12-02.
+
 - [ ] **Control flow: expression `switch`, general `for` loops, `break`/`continue`/labels**
       *Files:* `compiler/internal/{ir,translate,emit}`, cases `lang_switch`, `lang_for_general`, `lang_break_continue`
       *Verify:* `make conformance CASE=lang_switch,lang_for_general,lang_break_continue`

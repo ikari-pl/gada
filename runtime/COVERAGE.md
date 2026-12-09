@@ -16,7 +16,7 @@ load both files and confirm the entries still apply.
 
 ### `runtime/src/gada-async-context.adb`
 
-#### `Make` — coroutine stack OOM path  *(lines 121–122)*
+#### `Make` — coroutine stack OOM path  *(lines 123–124)*
 
 ```ada
 if System."=" (Stack, System.Null_Address) then
@@ -41,12 +41,12 @@ scheduler (roadmap item 3) will introduce a fault-injection seam
 through which a synthetic NULL can be threaded; once that seam lands
 the exclusion should be removed and the test added.
 
-#### `Trampoline` — tail-loop terminator  *(line 91)*
+#### `Trampoline` — tail-loop terminator  *(line 93)*
 
 ```ada
 loop
    Switch (Gada.Core.Memory.Stacks.Exit_Of (Self));
-end loop;     --  line 91
+end loop;     --  line 93
 ```
 
 `Trampoline` is `pragma No_Return`. The tail loop has no exit branch
@@ -60,18 +60,18 @@ executable but it is unreachable under any input. Excluding it keeps
 the 100% gate honest without forcing dead-code synthesis just to
 satisfy a coverage tool.
 
-#### `Trampoline` — C-boundary exception arm  *(lines 79, 80, 84)*
+#### `Trampoline` — C-boundary exception arm  *(lines 81, 82, 86)*
 
 ```ada
 begin
    Ep.all;
 exception
-   when E : others =>                                 --  line 79
-      Ada.Text_IO.Put_Line                            --  line 80
+   when E : others =>                                 --  line 81
+      Ada.Text_IO.Put_Line                            --  line 82
         (Ada.Text_IO.Standard_Error,
          "Gada.Async.Context.Trampoline: unhandled "
          & "exception from cothread entry: "
-         & Ada.Exceptions.Exception_Information (E)); --  line 84
+         & Ada.Exceptions.Exception_Information (E)); --  line 86
 end;
 ```
 
@@ -96,7 +96,13 @@ Added in PR #3 review feedback (gemini-code-assist comment #1).
 
 ### `runtime/src/gada-async-scheduler.adb`
 
-#### `Init` — per-worker `new Worker_Task` rollback  *(lines 964–970)*
+These four are excluded with `LCOV_EXCL_START` / `LCOV_EXCL_STOP`
+comments in the source (`LCOV_EXCL_LINE` marks a single line), which
+`tools/coverage_gate.sh` reads, not by line number in `tools/coverage_thresholds.toml`: the line
+numbers moved every time code was added above them, and a missed update
+failed the gate in CI.
+
+#### `Init` — per-worker `new Worker_Task` rollback  *(source markers)*
 
 ```ada
 begin
@@ -105,13 +111,13 @@ begin
       The_Workers (I) := new Worker_Task (Idx => I);
    end loop;
 exception
-   when others =>                          --  line 964
-      Run_Queue.Worker_Stopped;            --  line 965
-      Run_Queue.Mark_Shutdown;             --  line 966
-      Run_Queue.Drain;                     --  line 967
-      The_Workers := null;                  --  line 968
-      Run_Queue.Set_Initialised (False);   --  line 969
-      raise;                                --  line 970
+   when others =>
+      Run_Queue.Worker_Stopped;
+      Run_Queue.Mark_Shutdown;
+      Run_Queue.Drain;
+      The_Workers := null;
+      Run_Queue.Set_Initialised (False);
+      raise;
 end;
 ```
 
@@ -140,16 +146,16 @@ lifted to the multi-worker rollback shape in sub-item 3b. Sub-items
 Exit_Syscall surface) shifted the line numbers but did not change
 the arm's structure.
 
-#### `Spawn` — `Make` failure leak guard  *(lines 1015–1017)*
+#### `Spawn` — `Make` failure leak guard  *(source markers)*
 
 ```ada
 begin
    Gada.Async.Context.Make
      (G.Ctx, Goroutine_Trampoline'Access, Stack_Size => 256 * 1024);
 exception
-   when others =>          --  line 1015
-      Free_Goroutine (G);  --  line 1016
-      raise;                --  line 1017
+   when others =>
+      Free_Goroutine (G);
+      raise;
 end;
 ```
 
@@ -160,19 +166,19 @@ The record lives in the collector's uncollectable pool, so nothing
 would ever reclaim it; the explicit free returns it.
 
 This shares a fault-injection prerequisite with the
-`Make` OOM exclusion in `gada-async-context.adb:121` — when the
+`Make` OOM exclusion in `gada-async-context.adb:123` — when the
 Phase 3 seam lands it re-covers both the raise and this cleanup arm
 in a single test.
 
 Added in PR #3 review feedback (gemini-code-assist comment #4).
 
-#### `Block_Forever` — goroutine arm  *(lines 1296–1299)*
+#### `Block_Forever` — goroutine arm  *(source markers)*
 
 ```ada
 loop
-   Park;  --  nothing ever unparks it      --  lines 1296–1298
+   Park;  --  nothing ever unparks it
 end loop;
-end Block_Forever;                        --  line 1299
+end Block_Forever;
 ```
 
 Go's `select {}` in a goroutine blocks it forever. The goroutine
@@ -181,8 +187,9 @@ parks and nothing unparks it, so it is never reaped, and
 wait for it forever: no AUnit test can run this arm and still finish.
 The main-task arm (`Main_Block` on an operation that never completes,
 ending in the deadlock report) is covered by `deadlock_suite`
-(`Test_Block_Forever`). Line 1020 is listed because Linux lcov may flag
-the block end after an infinite loop.
+(`Test_Block_Forever`). The markers reach past the
+procedure's `end` because Linux lcov may flag the block end after an
+infinite loop.
 
 #### `Worker_Task` — last-chance handler  *(source markers)*
 

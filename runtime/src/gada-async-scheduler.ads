@@ -146,6 +146,27 @@ package Gada.Async.Scheduler is
    --  at once. A second Unpark before that Park is absorbed, so a
    --  caller must not count on two Unparks releasing two Parks.
    --
+   --  Two rules for callers follow:
+   --    * Give exactly one Unpark for each wait a goroutine registers,
+   --      and have the goroutine Park exactly once for it. An Unpark
+   --      nobody parks for stays behind and makes the goroutine's next
+   --      Park, for whatever reason, return at once. Channel send and
+   --      receive read their wait slot after one Park without
+   --      checking again, so they would read a slot nobody filled.
+   --      Code that cannot keep the pairing must re-check its
+   --      condition in a loop around Park.
+   --    * Do not Unpark a goroutine that may have finished: its record
+   --      is freed when it ends. Keep an id only for the wait it
+   --      belongs to.
+   --
+   --  Where the goroutine resumes: on the worker it last ran on,
+   --  unless wake-ups have found that worker busy, without a visit to
+   --  the run queue, for longer than the move threshold (below); then
+   --  on whichever worker is free first. Nothing takes work from a
+   --  busy worker yet, so the first goroutine woken for a worker in a
+   --  long computation waits for it, and so does one queued just
+   --  before the computation starts (ADR-0014 step 3).
+   --
    --  Unpark is callable from any context: from inside a (different)
    --  goroutine, from a non-worker task, from the main task.
    procedure Unpark (G : Goroutine_Id);
@@ -160,14 +181,21 @@ package Gada.Async.Scheduler is
    procedure Pin;
    procedure Unpin;
 
-   --  How long a worker must have been inside one goroutine before a
-   --  goroutine woken for it is given to another worker instead of
-   --  waiting for it. 0.0 moves whenever the worker is busy at all.
-   --  The default is 10 ms; see the body for why it is not shorter
-   --  yet. A tuning knob and a test seam, not part of the Go surface.
+   --  ## Tuning and test seams (not part of the Go surface)
+
+   --  How long wake-ups must have seen a worker busy, with no visit
+   --  to the run queue, before a goroutine woken for it is given to
+   --  another worker instead of waiting for it. The time counts from
+   --  the first wake-up that found the worker in that stretch. 0.0 or less moves
+   --  whenever the worker is busy at all; 1.0e9 seconds or more never
+   --  moves. The default is 10 ms; see the body for why it is not
+   --  shorter yet.
    procedure Set_Move_Threshold (After : Duration);
 
-   --  Test seam. When set, every worker calls Hook after a goroutine
+   --  The threshold as stored, in nanoseconds. For tests.
+   function Move_Threshold_Nanoseconds return Long_Long_Integer;
+
+   --  When set, every worker calls Hook after a goroutine
    --  that is parking has switched back to it and before the worker
    --  commits the park, which holds open the window in which an
    --  Unpark finds the goroutine neither running nor parked. Null (the
@@ -202,7 +230,8 @@ package Gada.Async.Scheduler is
    --  perform the blocking operation, or the main task in test code —
    --  performs the blocking work, then calls Exit_Syscall (G) on the
    --  goroutine's saved Goroutine_Id. The goroutine resumes from
-   --  Enter_Syscall on its bound worker.
+   --  Enter_Syscall, possibly on another worker's thread (Pin first
+   --  if it must stay on one).
    --
    --  Enter_Syscall is *not* a no-op-and-do-the-work primitive. The
    --  body itself does no I/O. Per (2), the caller must arrange for

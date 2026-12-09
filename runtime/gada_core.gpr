@@ -139,6 +139,8 @@ library project Gada_Core is
          when "coverage" =>
             for Switches ("gada_core_memory_roots.c") use
               C_Switches & ("-fprofile-arcs", "-ftest-coverage");
+            for Switches ("gada_async_clock.c") use
+              C_Switches & ("-fprofile-arcs", "-ftest-coverage");
       end case;
    end Compiler;
 

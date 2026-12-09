@@ -4,12 +4,14 @@
 --  pass per-cothread state. Make therefore stores the user's entry in the
 --  coroutine's stack header (Gada.Core.Memory.Stacks), and a static
 --  C-convention trampoline calls co_active() to find its own header and
---  dispatches. The header also records who first switched in, which is
---  where the trampoline goes when the entry returns.
+--  dispatches. The header also records where the trampoline goes when
+--  the entry returns: the thread stack that last switched in, or
+--  failing that the cothread that first did
+--  (gada_core_memory_roots.c, switch_inner).
 --
---  Cothreads cannot be switched between OS threads (see
---  Gada.Async.Context.Libco); a header is written by Make before the
---  cothread is handed to the thread that runs it.
+--  A parked cothread may be resumed by another OS thread (ADR-0014,
+--  item 1; Test_Context_Moves_Between_Threads). A header is written
+--  by Make before the cothread is handed to a thread that runs it.
 
 with Ada.Exceptions;
 with Ada.Text_IO;

@@ -138,8 +138,13 @@ ceiling locking) is unchanged.
    runtime. Moving turned out to cost more than this ADR assumed while
    channels are protected objects: with every wake-up free to move,
    `worker_pool` took ten times as long. Until steps 3 and 6 a woken
-   goroutine leaves its last worker only after that worker has spent
-   10 ms in one goroutine (`runtime/PERF.md`, step 2).
+   goroutine leaves its last worker only after wake-ups have seen that
+   worker busy, with no visit to the run queue, for 10 ms
+   (`runtime/PERF.md`, step 2). The worker records nothing when it
+   switches: stamping a clock there made a yield measurably slower. A
+   worker takes from the shared queue ahead of its own inbox on every
+   eighth take, so that a goroutine waiting there cannot starve; item
+   3's 61-pick check replaces this.
 
 2. **Scheduling state lives in processor records that a thread
    holds.** A processor owns a run queue, the `Run_Next` slot, the

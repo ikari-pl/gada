@@ -850,6 +850,8 @@ a numbered phase.
         *Verify:* `tools/bench_goroutines.py -n 10 -o build/bench`
         (exits 0 when every program builds on both sides and prints
         what Go prints), then `benchstat build/bench/go.txt build/bench/gada.txt`
+        (`go install golang.org/x/perf/cmd/benchstat@latest`; the
+        script's header lists the environment it needs)
         *Done when:* Go's runtime benchmark shapes (`CreateGoroutines`,
         `ChanSync`, `ChanProdCons`, `ChanContended`, `PingPongHog`) and
         `select`, mutex contention, timers and a pipeline exist as
@@ -899,7 +901,9 @@ a numbered phase.
 
   - [x] **Step 2: movable goroutines on the existing queue**
         *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada_core_memory_roots.c`, `runtime/src/gada-core-memory-stacks.adb`, `runtime/tests/{scheduler,context}_suite.adb`
-        *Verify:* `make test PKG=async.scheduler` and `make test PKG=async.context` at `-O2` on Linux amd64, Linux arm64 and macOS
+        *Verify:* `make -C runtime test PKG=async.scheduler && make -C runtime test PKG=async.context`
+        (on macOS, on Linux amd64 through CI, and on Linux arm64 in a
+        container with GNAT, gprbuild, libgc and AUnit)
         *Done when:* ADR-0014 item 1 holds: a goroutine is not bound to
         a worker, a park commits after the switch, a wake-up is claimed
         through one word, and `LockOSThread` pins. A test hook holds
@@ -917,8 +921,8 @@ a numbered phase.
         (about 4,100 of 16,000 wake-ups resume on another thread).
         Changed contract: Unpark of a goroutine that has not run is no
         longer an error. Moving is rare by default: a woken goroutine
-        leaves its last worker only after that worker has spent 10 ms
-        in one goroutine (`Set_Move_Threshold`), because moving freely
+        leaves its last worker only after wake-ups have seen that
+        worker busy for 10 ms (`Set_Move_Threshold`), because moving freely
         made `worker_pool` ten times slower through contention on the
         channel's protected object; numbers in `runtime/PERF.md`,
         "Scheduler v2, step 2". Linux arm64: the whole test set four
@@ -927,11 +931,27 @@ a numbered phase.
         the move threshold overflowed nine seconds into a process and
         the exception ended each worker silently. Fixed, and a worker
         that raises now ends the program with a message.
+        *Review, 2026-12-09* (eight reviewers over steps 0 to 2; none
+        found a lost, doubled or premature wake-up): a goroutine in
+        the shared queue could starve behind a worker whose inbox was
+        refilled at every pop, so every eighth take now goes to the
+        shared queue first; the clock stamp at each switch cost 4% of
+        a yield and is gone (the queue counts a worker's visits
+        instead); `Set_Move_Threshold` saturates; coverage exclusions
+        in the scheduler are source markers, not line numbers; tests
+        added for a second Unpark being absorbed, for waiting below
+        the threshold, for moving after it, and for the starvation.
+        Open: `Scheduler_Yield_8W` in `runtime/bench` reads about 65%
+        higher than at step 1 while the one-worker yield is unchanged;
+        six causes were ruled out (`runtime/PERF.md`). Step 3 rewrites
+        the queue that benchmark exercises and must explain or remove
+        the difference.
 
   - [ ] **Step 3: processor records, rings, `Run_Next`, idle protocol**
         *Files:* `runtime/src/gada-async-*`, `tools/modelcheck`
         *Verify:* `tools/bench_goroutines.py -n 10 --workers 1,24 ring short_many pingpong_hog`
-        and `make modelcheck`
+        and `make modelcheck` (a target this step adds, around
+        `tools/modelcheck`; it does not exist yet)
         *Done when:* ADR-0014 items 2 to 4 hold. `ring` and
         `short_many` are no slower with 24 workers than with 1,
         `pingpong_hog` shows no starvation, and the ring and the park

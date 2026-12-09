@@ -626,6 +626,15 @@ package body Context_Suite is
                exit when Mover_Done;
                Mover_Resumer := Active;
                Switch_To (Mover_Ctx);
+               --  Mover is parked inside its handler. Raise and handle
+               --  something else on this thread before it resumes: its
+               --  own occurrence must not be disturbed.
+               begin
+                  raise Constraint_Error with "the runner's own";
+               exception
+                  when Constraint_Error =>
+                     null;
+               end;
                --  Back here, Mover's registers are saved: the other
                --  thread may resume it.
                STC.Set_True (Mover_Turn (Other));

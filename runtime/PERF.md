@@ -364,3 +364,99 @@ proves that a function which only computes cannot raise and removes the
 handlers around calls to it, so a stack overflow in such a function
 ends the program as an unhandled `Storage_Error` and not as Go's fatal
 error. The flag's cost was not measured on its own.
+
+### Scheduler v2, step 2: goroutines may move (2026-12-08, revised 2026-12-09)
+
+A woken goroutine may now resume on another worker. Same machine and
+method, 10 runs a side, load average 10 to 17, at the state of the code
+after the review of 2026-12-09.
+
+| Program | Go | GADA step 2 | ratio to Go | ratio at step 1 |
+|---|---:|---:|---:|---:|
+| `chan_contended` | 0.082 s | 0.103 s ± 7% | 1.3x | 1.2x |
+| `chan_prodcons` | 0.374 s | 1.029 s ± 41% | 2.8x | 3.2x |
+| `chan_sync` | 0.055 s | 3.027 s ± 17% | 55x | 60x |
+| `cpu_baseline` | 0.882 s | 0.484 s ± 2% | 0.5x | 0.5x |
+| `create` | 0.169 s | 4.688 s ± 5% | 28x | 27x |
+| `mutex_contend` | 0.231 s | 0.261 s ± 6% | 1.1x | 1.2x |
+| `parked` | 0.018 s | 0.134 s ± 12% | 7.5x | 7.1x |
+| `pingpong_hog` | 0.060 s | 1.269 s ± 12% | 21x | 22x |
+| `pipeline` | 0.085 s | 0.653 s ± 28% | 7.7x | 7.6x |
+| `ring` | 0.138 s | 3.362 s ± 4% | 24x | 26x |
+| `select_fan` | 0.082 s | 1.097 s ± 100% | 13x | 20x |
+| `short_many` | 0.305 s | 4.382 s ± 1% | 14x | 15x |
+| `timers` | 0.035 s | 1.963 s ± 1% | 56x | 56x |
+| `uneven` | 0.191 s | 0.604 s ± 28% | 3.2x | 3.0x |
+| `worker_pool` | 0.282 s | 0.499 s ± 30% | 1.8x | 1.9x |
+
+The comparison with step 1 is by ratio to the Go runs made beside each
+build, because the two builds were measured in different sessions: in
+this one Go itself ran `cpu_baseline`, which no scheduler change can
+touch, 15% slower than in step 1's. By ratio no program has moved
+beyond its interval. What these programs cannot show is a cost of a few
+nanoseconds per switch: they spend their time in kernel waits. An
+earlier version of this section said the step "costs nothing" on their
+strength; the review found that this was not supported, and it was not
+true.
+
+**Cost per switch**, from the runtime's own micro-benchmarks
+(`make -C runtime bench`), step 1's build and this one alternating, 10
+runs each:
+
+| Benchmark | step 1 | step 2 | |
+|---|---:|---:|---|
+| `Scheduler_Yield` (one worker) | 92.3 ns ± 1% | 91.0 ns ± 2% | −1.5% |
+| `Scheduler_Yield_8W` (32 goroutines, 8 workers) | 62.6 ns ± 37% | 105.6 ns ± 9% | +69% |
+| `Scheduler_Spawn_1W` | 2.44 µs ± 13% | 2.39 µs ± 3% | no difference (8 runs) |
+| `Scheduler_Spawn_NW` | 7.92 µs ± 8% | 8.08 µs ± 3% | no difference (8 runs) |
+
+- As first written, step 2 stamped a clock on every switch into a
+  goroutine, to know how long a worker had been in it. That made a
+  yield 4% slower on one worker (80.9 to 84.2 ns, p < 0.001) and 56%
+  slower on eight. The stamp is gone: the run queue now counts each
+  worker's visits, under the lock those visits already take, and a
+  busy worker that has not come back for the threshold is taken to be
+  in one long run. On one worker a yield costs what it did at step 1.
+- `Scheduler_Yield_8W` is still 69% higher and this is **not
+  explained**. Ruled out, each with a controlled run against a build
+  that differed in that one thing: the clock stamp, a per-worker
+  counter store, the layout of that counter, the store of the last
+  worker into the goroutine record, the new fairness rule in
+  `Take_Ready`, and the exit-target store in the C switch function.
+  The benchmark reports 60 to 100 ns a yield on eight workers where an
+  even spread of its 32 goroutines would give about 10, so most of
+  what it measures is how unevenly the goroutines are taken from the
+  shared queue when it starts, and between runs of one build it ranges
+  over 50% (step 1: 51 to 94 ns in this sample). Step 3 replaces that
+  queue and has to explain or remove the difference.
+
+**Moving is rare by default, on purpose.** A woken goroutine goes back
+to the worker it last ran on unless that worker has been inside one
+goroutine for 10 ms (`Set_Move_Threshold`; as revised, after wake-ups
+have seen that worker busy for 10 ms). Shorter settings were measured,
+three runs a side:
+
+| Woken goroutine moves when its last worker… | `worker_pool` | `chan_sync` | `uneven` |
+|---|---:|---:|---:|
+| never (as in step 1) | 0.48 s | 2.0 s | 0.61 s |
+| has run one goroutine for 10 ms (the default) | 0.50 s | 2.6 s | 0.77 s |
+| …for 1 ms | 0.62 s | 2.6 s | 0.71 s |
+| …for 100 µs | 5.9 s | 4.4 s | 0.25 s |
+| is busy at all, or always (shared queue) | 5.6 s | 5.4 to 5.8 s | 0.08 s |
+
+Moving freely makes `uneven` 0.4 times Go's time, because its heavy
+goroutines stop queueing behind each other. It makes `worker_pool` ten
+times slower: its goroutines spread over all 24 workers and then contend
+on the channel's lock, which is a protected object and goes to the
+kernel when contended (a sample shows the threads in
+`__psynch_mutexwait` under `Try_Buffered_Receive` and
+`Try_Buffered_Send`, 40 s of CPU for 5.6 s of wall time). So the
+threshold can come down only when contended channel operations are
+cheap (step 6) and a woken goroutine can stay with its waker (step 3).
+The three-run rows are rough: the first row's `chan_sync` and `uneven`
+differ from step 1's ten-run medians by as much as the rows differ from
+each other. Only the order-of-magnitude differences mean anything. The
+table was measured with the first routing rule (a clock stamp at each
+switch, time counted from the switch). The rule in the code now counts
+from the first wake-up that finds the worker busy, so its rows would
+move later; it was not remeasured.

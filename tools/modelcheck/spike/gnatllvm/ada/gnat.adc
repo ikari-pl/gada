@@ -1,0 +1,12 @@
+--  Configuration pragmas: keep the generated code free of Ada runtime calls.
+pragma Restrictions (No_Exception_Propagation);
+pragma Restrictions (No_Exception_Handlers);
+pragma Restrictions (No_Secondary_Stack);
+pragma Restrictions (No_Elaboration_Code);
+pragma Restrictions (No_Finalization);
+pragma Restrictions (No_Tasking);
+pragma Restrictions (No_Protected_Types);
+pragma Restrictions (No_Allocators);
+pragma Restrictions (No_Implicit_Heap_Allocations);
+pragma Restrictions (No_Implicit_Dynamic_Code);
+pragma Suppress (All_Checks);

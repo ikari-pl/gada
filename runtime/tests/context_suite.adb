@@ -7,7 +7,9 @@ pragma Warnings (Off, "use of an anonymous access type allocator");
 
 with AUnit.Assertions; use AUnit.Assertions;
 
+with Ada.Exceptions;
 with Ada.Real_Time;
+with Ada.Synchronous_Task_Control;
 with Ada.Text_IO;
 
 with Gada.Async.Context; use Gada.Async.Context;
@@ -287,6 +289,11 @@ package body Context_Suite is
          & "when the user's entry returns without an explicit "
          & "Switch_To (rather than falling off the end of the "
          & "cothread, which is libco-undefined)");
+      Register_Routine
+        (T, Test_Context_Moves_Between_Threads'Access,
+         "a context parked on one thread resumes on another, keeping"
+         & " its secondary stack, its exception handler and its"
+         & " collected memory");
    end Register_Tests;
 
    procedure Test_Make_Free_Round_Trip
@@ -492,5 +499,136 @@ package body Context_Suite is
               "Quiet_Entry did not run inside the cothread");
       Free (C);
    end Test_Entry_Returns_Tail_Yields;
+
+   --  ## A context that changes threads (ADR-0014)
+   --
+   --  Mover runs on a context that two tasks resume in turn, so every
+   --  hop continues on the other thread. Across each hop it holds what
+   --  a goroutine holds when it parks: a String on its secondary stack,
+   --  a collected block only its stack points at, and an exception
+   --  handler it is inside of (it re-raises after the hop). A third
+   --  task collects throughout. The context never returns: its exit
+   --  target is the first thread's own context, which only that thread
+   --  may resume.
+
+   package STC renames Ada.Synchronous_Task_Control;
+
+   Move_Hops : constant := 2_000;
+
+   Mover_Ctx      : Context := Null_Context;
+   Mover_Resumer  : Context := Null_Context with Volatile;
+   Mover_Done     : Boolean := False with Atomic;
+   Mover_Failures : Natural := 0 with Atomic;
+   Mover_Moves    : Natural := 0 with Atomic;
+   Mover_Turn     : array (1 .. 2) of STC.Suspension_Object;
+
+   Move_Probe : exception;
+
+   function Pthread_Self return System.Address
+     with Import, Convention => C, External_Name => "pthread_self";
+
+   function Move_Label (N : Natural) return String is
+     ("hop" & N'Image & " carries this text across the move");
+
+   procedure Mover;
+
+   procedure Mover is
+      use type System.Address;
+      Last : System.Address := Pthread_Self;
+   begin
+      for I in 1 .. Move_Hops loop
+         declare
+            S    : constant String := Move_Label (I);
+            P    : constant System.Address :=
+              Gada.Core.Memory.Allocate (64);
+            Cell : Integer with Import, Address => P;
+         begin
+            Cell := I;
+            begin
+               raise Move_Probe with S;
+            exception
+               when E : Move_Probe =>
+                  Switch_To (Mover_Resumer);
+                  if Ada.Exceptions.Exception_Message (E) /= S then
+                     Mover_Failures := Mover_Failures + 1;
+                  end if;
+                  begin
+                     raise;
+                  exception
+                     when E2 : Move_Probe =>
+                        if Ada.Exceptions.Exception_Message (E2)
+                          /= Move_Label (I)
+                        then
+                           Mover_Failures := Mover_Failures + 1;
+                        end if;
+                  end;
+            end;
+            if S /= Move_Label (I) or else Cell /= I then
+               Mover_Failures := Mover_Failures + 1;
+            end if;
+            if Pthread_Self /= Last then
+               Mover_Moves := Mover_Moves + 1;
+               Last := Pthread_Self;
+            end if;
+         end;
+      end loop;
+      Mover_Done := True;
+      loop
+         Switch_To (Mover_Resumer);
+      end loop;
+   end Mover;
+
+   procedure Test_Context_Moves_Between_Threads
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+   begin
+      Mover_Done := False;
+      Mover_Failures := 0;
+      Mover_Moves := 0;
+      Make (Mover_Ctx, Mover'Access, 256 * 1024);
+      declare
+         task type Runner (Me, Other : Positive);
+         task body Runner is
+         begin
+            Gada.Core.Memory.Register_Thread;
+            loop
+               STC.Suspend_Until_True (Mover_Turn (Me));
+               exit when Mover_Done;
+               Mover_Resumer := Active;
+               Switch_To (Mover_Ctx);
+               --  Back here, Mover's registers are saved: the other
+               --  thread may resume it.
+               STC.Set_True (Mover_Turn (Other));
+            end loop;
+            STC.Set_True (Mover_Turn (Other));
+            Gada.Core.Memory.Unregister_Thread;
+         end Runner;
+
+         task Collector;
+         task body Collector is
+         begin
+            Gada.Core.Memory.Register_Thread;
+            while not Mover_Done loop
+               Gada.Core.Memory.Collect;
+               delay 0.0002;
+            end loop;
+            Gada.Core.Memory.Unregister_Thread;
+         end Collector;
+
+         A : Runner (1, 2);
+         B : Runner (2, 1);
+      begin
+         STC.Set_True (Mover_Turn (1));
+      end;
+      STC.Set_False (Mover_Turn (1));
+      STC.Set_False (Mover_Turn (2));
+      Free (Mover_Ctx);
+      Assert (Mover_Failures = 0,
+              "state lost across a move:" & Mover_Failures'Image);
+      Assert (Mover_Moves = Move_Hops,
+              "hops that changed thread:" & Mover_Moves'Image
+              & " of" & Move_Hops'Image);
+   end Test_Context_Moves_Between_Threads;
 
 end Context_Suite;

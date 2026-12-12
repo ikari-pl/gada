@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 with Gada.Reflect.Interfaces;
@@ -8,8 +9,8 @@ package body P is
    function String (Self : Stringer) return String is abstract;
 
    type Point is new Stringer with record
-      X : Integer;
-      Y : Integer;
+      X : Gada.Core.Ints.Int;
+      Y : Gada.Core.Ints.Int;
    end record;
    overriding function String (Pt : Point) return String;
 

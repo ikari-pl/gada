@@ -1,13 +1,15 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
+with Gada.Core.Process;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
 procedure Main is
 
    type Config is record
-      Width : Integer;
-      Height : Integer;
-      Depth : Integer;
+      Width : Gada.Core.Ints.Int;
+      Height : Gada.Core.Ints.Int;
+      Depth : Gada.Core.Ints.Int;
       Verbose : Boolean;
       Ratio : Long_Float;
    end record;
@@ -43,16 +45,19 @@ begin
             Gada.Reflect.Types.Float_Kind);
       Gada.Reflect.Registry.Register_Type (Meta);
    end;
-   Print (Zero.Width);
-   Print (" ");
-   Print (Zero.Height);
-   Print (" ");
-   Print (Zero.Depth);
-   New_Line;
-   Print (Partial.Width);
-   Print (" ");
-   Print (Partial.Height);
-   Print (" ");
-   Print (Partial.Depth);
-   New_Line;
+   Gada.Core.IO.Print (Zero.Width);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Zero.Height);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Zero.Depth);
+   Gada.Core.IO.New_Line;
+   Gada.Core.IO.Print (Partial.Width);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Partial.Height);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Partial.Depth);
+   Gada.Core.IO.New_Line;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

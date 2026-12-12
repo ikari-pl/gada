@@ -13,7 +13,7 @@ package body Selector_Suite is
 
    --  Single Element_Type instantiation for the whole suite.
    package Bound is new Gada.Async.Channels.Bounded
-     (Element_Type => Integer);
+     (Element_Type => Integer, Default_Element => 0);
 
    package Sel is new Gada.Async.Selector
      (Element_Type    => Integer,

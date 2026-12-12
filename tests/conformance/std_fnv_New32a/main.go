@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"hash/fnv")
+	"hash/fnv"
+)
 
 func main() {
 	x := fnv.New32a()

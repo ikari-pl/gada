@@ -19,6 +19,7 @@ with AUnit.Assertions;
 --  `use` clause inside Register_Tests below.
 
 with Gada.Core.IO;
+with Gada.Core.Ints;
 
 package body IO_Suite is
 
@@ -183,7 +184,7 @@ package body IO_Suite is
       procedure Op;
       procedure Op is
       begin
-         Gada.Core.IO.Print (1_000_000);
+         Gada.Core.IO.Print (Integer'(1_000_000));
          Gada.Core.IO.New_Line;
       end Op;
    begin
@@ -201,7 +202,7 @@ package body IO_Suite is
       procedure Op;
       procedure Op is
       begin
-         Gada.Core.IO.Print (-42);
+         Gada.Core.IO.Print (Integer'(-42));
          Gada.Core.IO.New_Line;
       end Op;
    begin
@@ -249,6 +250,12 @@ package body IO_Suite is
       Register_Routine
         (T, Test_New_Line_Emits_LF'Access,
          "Gada.Core.IO.New_Line emits exactly one LF");
+      Register_Routine
+        (T, Test_Print_Go_Int_Kinds'Access,
+         "Gada.Core.IO.Print renders every Go integer kind as Println");
+      Register_Routine
+        (T, Test_Image_Matches_Print'Access,
+         "Gada.Core.IO.Image renders what Print writes");
    end Register_Tests;
 
    overriding function Name (T : IO_Test) return AUnit.Message_String is
@@ -256,5 +263,71 @@ package body IO_Suite is
    begin
       return AUnit.Format ("Gada.Core.IO suite");
    end Name;
+
+   procedure Test_Print_Go_Int_Kinds
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use Gada.Core.Ints;
+      procedure Op;
+      procedure Op is
+         use Gada.Core.IO;
+      begin
+         Print (Int'First);
+         Print (" ");
+         Print (Int8'First);
+         Print (" ");
+         Print (Int16'(32767));
+         Print (" ");
+         Print (Int32'(-7));
+         Print (" ");
+         Print (Int64'Last);
+         Print (" ");
+         Print (Uint'Last);
+         Print (" ");
+         Print (Uint8'(255));
+         Print (" ");
+         Print (Uint16'(0));
+         Print (" ");
+         Print (Uint32'Last);
+         Print (" ");
+         Print (Uint64'Last);
+         Print (" ");
+         Print (Uintptr'(4096));
+         New_Line;
+      end Op;
+   begin
+      --  Go: fmt.Println(math.MinInt, int8(-128), int16(32767),
+      --  int32(-7), math.MaxInt64, uint(math.MaxUint), uint8(255),
+      --  uint16(0), uint32(math.MaxUint32), uint64(math.MaxUint64),
+      --  uintptr(4096)) on a 64-bit host.
+      AUnit.Assertions.Assert
+        (Capture (Op'Access) =
+           "-9223372036854775808 -128 32767 -7 9223372036854775807 "
+           & "18446744073709551615 255 0 4294967295 "
+           & "18446744073709551615 4096" & Ada.Characters.Latin_1.LF,
+         "Print per Go integer kind: bare digits, sign kept");
+   end Test_Print_Go_Int_Kinds;
+
+   --  Image renders what Print writes, as a String (the compiler
+   --  renders fmt.Println operands that can raise through it first).
+   procedure Test_Image_Matches_Print
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use Gada.Core.Ints;
+      use Gada.Core.IO;
+      Got : constant String :=
+        Image ("s") & " " & Image (Integer'(-3)) & " " & Image (Int'(4))
+        & " " & Image (Int8'First) & " " & Image (Int16'(5))
+        & " " & Image (Int32'(-7)) & " " & Image (Int64'(8))
+        & " " & Image (Uint'(9)) & " " & Image (Uint8'(255))
+        & " " & Image (Uint16'(0)) & " " & Image (Uint32'(1))
+        & " " & Image (Uint64'Last) & " " & Image (Uintptr'(4096));
+   begin
+      AUnit.Assertions.Assert
+        (Got = "s -3 4 -128 5 -7 8 9 255 0 1 18446744073709551615 4096",
+         "Image per kind: " & Got);
+   end Test_Image_Matches_Print;
 
 end IO_Suite;

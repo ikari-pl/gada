@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"strconv")
+	"strconv"
+)
 
 func main() {
 	x := strconv.Itoa(42)

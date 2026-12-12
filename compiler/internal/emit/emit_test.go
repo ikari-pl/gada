@@ -122,6 +122,7 @@ func TestCorpus(t *testing.T) {
 				t.Fatalf("emit: %v", err)
 			}
 			got := buf.Bytes()
+			checkHiddenNames(t, name, string(got))
 
 			adbPath := filepath.Join("testdata", name+".golden.adb")
 			if *updateGolden {
@@ -198,7 +199,7 @@ func TestEmitMainUnitsIface(t *testing.T) {
 		"type Meter is interface;",
 		"is abstract;",
 		"type Gauge is new Meter with record",
-		"overriding function Value (G : Gauge) return Integer;",
+		"overriding function Value (G : Gauge) return Gada.Core.Ints.Int;",
 		"end Main_Types;",
 	} {
 		if !strings.Contains(ads, want) {
@@ -207,7 +208,7 @@ func TestEmitMainUnitsIface(t *testing.T) {
 	}
 	for _, want := range []string{
 		"package body Main_Types is",
-		"overriding function Value (G : Gauge) return Integer is",
+		"overriding function Value (G : Gauge) return Gada.Core.Ints.Int is",
 		"Gada.Reflect.Types.Add_Method",
 		"Gada.Reflect.Registry.Register_Type",
 		"end Main_Types;",
@@ -223,7 +224,7 @@ func TestEmitMainUnitsIface(t *testing.T) {
 	}
 	// The spec must not contain bodies; the main unit must not contain
 	// the type declarations.
-	if strings.Contains(ads, "is abstract;\n   begin") || strings.Contains(ads, "return Integer is\n") {
+	if strings.Contains(ads, "is abstract;\n   begin") || strings.Contains(ads, "return Gada.Core.Ints.Int is\n") {
 		t.Fatalf("main_types.ads unexpectedly contains a body:\n%s", ads)
 	}
 	if strings.Contains(main, "type Meter is interface") {
@@ -319,13 +320,14 @@ func TestErrorCases(t *testing.T) {
 			wantErr: "unknown literal kind",
 		},
 		{
-			name: ":= after non-define",
+			name: ":= in a non-trivial for post",
 			pkg: wrapMain(funcMain(
-				&ir.Assign{Define: false,
-					LHS: []ir.Expr{idn("x")}, RHS: []ir.Expr{litInt("0")}},
-				&ir.Assign{Define: true,
-					LHS: []ir.Expr{idn("y")}, RHS: []ir.Expr{litInt("1")}})),
-			wantErr: ":= outside head of function body",
+				&ir.For{
+					Init: &ir.Assign{Define: true, LHS: []ir.Expr{idn("i")}, RHS: []ir.Expr{litInt("0")}},
+					Cond: &ir.BinOp{Op: "<", X: idn("i"), Y: litInt("3")},
+					Post: &ir.Assign{Define: true, LHS: []ir.Expr{idn("j")}, RHS: []ir.Expr{litInt("1")}},
+				})),
+			wantErr: ":= in this position is not supported",
 		},
 		{
 			name: "multi-value plain assign",
@@ -339,7 +341,7 @@ func TestErrorCases(t *testing.T) {
 			name: "multi-value return",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{litInt("1"), litInt("2")}})),
-			wantErr: "multi-value return",
+			wantErr: "2 operands in a single-result function",
 		},
 		{
 			name: "multi-value return on function signature",
@@ -348,15 +350,15 @@ func TestErrorCases(t *testing.T) {
 				Results: []*ir.Param{{Type: &ir.IntType{}}, {Type: &ir.IntType{}}},
 				Body:    []ir.Stmt{&ir.Return{Results: []ir.Expr{litInt("1")}}},
 			}),
-			wantErr: "multi-value return on two",
+			wantErr: "return in two: one operand for 2 results",
 		},
 		{
 			name: "unsupported binary op",
 			pkg: wrapMain(funcMain(
 				&ir.Return{Results: []ir.Expr{
-					&ir.BinOp{Op: "<<", X: idn("x"), Y: idn("y")},
+					&ir.BinOp{Op: "@", X: idn("x"), Y: idn("y")},
 				}})),
-			wantErr: `unsupported binary op "<<"`,
+			wantErr: `unsupported binary op "@"`,
 		},
 		{
 			name: "unsupported unary op",
@@ -381,19 +383,6 @@ func TestErrorCases(t *testing.T) {
 					&ir.Lit{Kind: ir.LitString, Value: "\"line\\nbreak\""},
 				}})),
 			wantErr: "control characters",
-		},
-		{
-			name: "non-trivial for",
-			pkg: wrapMain(funcMain(&ir.For{
-				Init: &ir.Assign{Define: true,
-					LHS: []ir.Expr{idn("i")},
-					RHS: []ir.Expr{litInt("0")}},
-				Cond: &ir.BinOp{Op: ">", X: idn("i"), Y: idn("n")}, // wrong direction
-				Post: &ir.Assign{Define: false,
-					LHS: []ir.Expr{idn("i")},
-					RHS: []ir.Expr{&ir.BinOp{Op: "+", X: idn("i"), Y: litInt("1")}}},
-			})),
-			wantErr: "trivial integer for-loops",
 		},
 		{
 			name: "missing param type",
@@ -431,12 +420,10 @@ func TestErrorCases(t *testing.T) {
 }
 
 // TestNonTrivialForVariants exercises every clause of matchTrivialFor's
-// rejection logic so the for-loop pattern matcher is pinned by test.
+// rejection logic so the for-loop pattern matcher is pinned by test
+// (a non-matching loop takes the general lowering, forloop.go).
 func TestNonTrivialForVariants(t *testing.T) {
 	t.Parallel()
-	mkBody := func(f *ir.For) *ir.Package {
-		return wrapMain(funcMain(f))
-	}
 	stdInit := &ir.Assign{Define: true,
 		LHS: []ir.Expr{idn("i")}, RHS: []ir.Expr{litInt("0")}}
 	stdCond := &ir.BinOp{Op: "<", X: idn("i"), Y: idn("n")}
@@ -493,10 +480,13 @@ func TestNonTrivialForVariants(t *testing.T) {
 				RHS: []ir.Expr{&ir.BinOp{Op: "+", X: idn("i"), Y: litInt("2")}}}},
 	}
 	for i, f := range cases {
-		err := Package(mkBody(f), &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "trivial integer for-loops") {
-			t.Errorf("case %d: expected trivial-for rejection, got %v", i, err)
+		if _, _, _, ok := matchTrivialFor(f); ok {
+			t.Errorf("case %d: matched as a trivial counting loop", i)
 		}
+	}
+	// The standard shape itself matches.
+	if _, _, _, ok := matchTrivialFor(&ir.For{Init: stdInit, Cond: stdCond, Post: stdPost}); !ok {
+		t.Errorf("standard counting loop not matched")
 	}
 }
 
@@ -605,7 +595,7 @@ func TestVarDeclTypeInference(t *testing.T) {
 		lit  *ir.Lit
 		want string
 	}{
-		{"int", &ir.Lit{Kind: ir.LitInt, Value: "1"}, "X : Integer := 1;"},
+		{"int", &ir.Lit{Kind: ir.LitInt, Value: "1"}, "X : Gada.Core.Ints.Int := 1;"},
 		// (line-wrapped at 80 cols in real output; match the tail)
 		{"string", &ir.Lit{Kind: ir.LitString, Value: `"hi"`}, `Ada.Strings.Unbounded.To_Unbounded_String ("hi");`},
 		{"bool", &ir.Lit{Kind: ir.LitBool, Value: "true"}, "X : Boolean := True;"},
@@ -643,8 +633,8 @@ func TestBinaryOpTranslation(t *testing.T) {
 		{"+", "A + B"}, {"-", "A - B"}, {"*", "A * B"}, {"/", "A / B"},
 		{"<", "A < B"}, {">", "A > B"}, {"<=", "A <= B"}, {">=", "A >= B"},
 		{"==", "A = B"}, {"!=", "A /= B"},
-		{"&&", "A and B"}, {"||", "A or B"},
-		{"%", "A mod B"},
+		{"&&", "A and then B"}, {"||", "A or else B"},
+		{"%", "A rem B"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -779,7 +769,7 @@ func TestSliceElementAssignment(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	got := buf.String()
-	want := "Slices_Of_Integer.Set_Element (S, 0 + 1, 42);"
+	want := "Slices_Of_Int.Set_Element (S, 0 + 1, 42);"
 	if !strings.Contains(got, want) {
 		t.Fatalf("missing %q in output:\n%s", want, got)
 	}
@@ -791,12 +781,10 @@ func TestSliceElementAssignment(t *testing.T) {
 	}
 }
 
-// TestRangeAssignFormRejected pins the Phase 2 emit guard that
-// rejects `for k, v = range m` (Tok=ASSIGN). Define=false would
-// otherwise silently emit an inner `K : T := …` shadow that
-// diverges from Go's "write back to outer k/v each iteration"
-// semantics. Phase 4 widens this to honour the assignment form.
-func TestRangeAssignFormRejected(t *testing.T) {
+// TestRangeAssignForm pins `for k, v = range m` (Tok=ASSIGN): each
+// iteration writes the existing k/v (Go keeps their last values after
+// the loop) instead of declaring an inner shadow.
+func TestRangeAssignForm(t *testing.T) {
 	t.Parallel()
 	pkg := wrapPkg(&ir.Function{
 		Name: "f",
@@ -810,12 +798,20 @@ func TestRangeAssignFormRejected(t *testing.T) {
 		}},
 	})
 	var buf bytes.Buffer
-	err := Package(pkg, &buf)
-	if err == nil {
-		t.Fatalf("expected error, got success:\n%s", buf.String())
+	if err := Package(pkg, &buf); err != nil {
+		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "range with `=`") {
-		t.Fatalf("wrong error: %v", err)
+	out := buf.String()
+	for _, want := range []string{
+		"K := Maps_Of_Int_To_Int.Key (M, Gada_Cursor_1);",
+		"V := Maps_Of_Int_To_Int.Value (M, Gada_Cursor_1);",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "declare\n            K") {
+		t.Fatalf("`=` form must assign, not declare:\n%s", out)
 	}
 }
 
@@ -874,7 +870,7 @@ func TestRangeRestoresLocalTypes(t *testing.T) {
 	got := buf.String()
 	// `len(outerK)` after the range must dispatch to the slice
 	// `Length` call, not error out as a non-determinable instantiation.
-	if !strings.Contains(got, "Slices_Of_Integer.Len (OuterK)") {
+	if !strings.Contains(got, "Slices_Of_Int.Len (OuterK)") {
 		t.Fatalf("expected post-range len to dispatch as slice, got:\n%s", got)
 	}
 }
@@ -956,7 +952,7 @@ func TestChanRecvUnsupportedShapes(t *testing.T) {
 		// gated on the 2-LHS branch in emitVarDecl. A translate bug
 		// that produced CommaOK=true with only 1 LHS would land at the
 		// defensive guard below — surface it loudly rather than silently
-		// emit `V : Integer;` with no OK declaration.
+		// emit `V : Gada.Core.Ints.Int;` with no OK declaration.
 		{"comma-ok with 1 lhs", &ir.Function{
 			Name:   "f",
 			Params: []*ir.Param{{Name: "c", Type: &ir.ChanType{Elem: &ir.IntType{}}}},
@@ -1078,7 +1074,7 @@ func TestChanRecvUnsupportedShapes(t *testing.T) {
 // block per distinct element type the select references. Sub-item
 // (d) replaced the original `null;` body placeholder with the real
 // Case_Array build + Select_One call, so the assertions also check
-// for the Sel_Cases_1 declaration as a proxy for the body lowering
+// for the Gada_Sel_Cases_1 declaration as a proxy for the body lowering
 // having fired — the full body shape lives in select_basic.golden.adb.
 func TestSelectorInstantiationsPrelude(t *testing.T) {
 	t.Parallel()
@@ -1105,12 +1101,12 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Integer is new Gada.Async.Channels.Bounded (Element_Type => Integer);", // may wrap; matched via flattenSpaces below
-			"package Selectors_Of_Integer is new Gada.Async.Selector",
-			"(Element_Type    => Integer,",
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
+			"package Selectors_Of_Int is new Gada.Async.Selector",
+			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",
-			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Bnd             => Channels_Of_Int);",
+			"Gada_Sel_Cases_1 : Selectors_Of_Int.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -1154,12 +1150,12 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 		for _, want := range []string{
 			"with Gada.Async.Channels.Bounded;",
 			"with Gada.Async.Selector;",
-			"package Channels_Of_Integer is new Gada.Async.Channels.Bounded (Element_Type => Integer);", // may wrap; matched via flattenSpaces below
-			"package Selectors_Of_Integer is new Gada.Async.Selector",
-			"(Element_Type    => Integer,",
+			"package Channels_Of_Int is new Gada.Async.Channels.Bounded (Element_Type => Gada.Core.Ints.Int, Default_Element => 0);", // may wrap; matched via flattenSpaces below
+			"package Selectors_Of_Int is new Gada.Async.Selector",
+			"(Element_Type    => Gada.Core.Ints.Int,",
 			"Default_Element => 0,",
-			"Bnd             => Channels_Of_Integer);",
-			"Sel_Cases_1 : Selectors_Of_Integer.Case_Array",
+			"Bnd             => Channels_Of_Int);",
+			"Gada_Sel_Cases_1 : Selectors_Of_Int.Case_Array",
 		} {
 			if !strings.Contains(flattenSpaces(got), flattenSpaces(want)) {
 				t.Fatalf("missing %q in output:\n%s", want, got)
@@ -1177,21 +1173,28 @@ func TestSelectorInstantiationsPrelude(t *testing.T) {
 func TestSelectStmtEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	// 1. Empty select. Go's `select {}` is the deadlock-forever
-	//    shape; emit lowers to Program_Error so the source intent
-	//    is preserved.
+	// 1. Empty select. Go's `select {}` blocks forever while other
+	//    goroutines run (regression: it used to raise at once, so a
+	//    server kept alive by select{} stopped immediately); main opts
+	//    in to deadlock detection so it can end in Go's report.
 	t.Run("empty select", func(t *testing.T) {
 		t.Parallel()
-		pkg := wrapPkg(&ir.Function{
-			Name: "f",
-			Body: []ir.Stmt{&ir.SelectStmt{Cases: nil}},
-		})
+		pkg := &ir.Package{Name: "main", Files: []*ir.File{{Name: "x.go", Decls: []ir.Decl{
+			funcMain(&ir.SelectStmt{Cases: nil}),
+		}}}}
 		var buf bytes.Buffer
 		if err := Package(pkg, &buf); err != nil {
 			t.Fatalf("emit: %v", err)
 		}
-		if !strings.Contains(buf.String(), "raise Program_Error with \"select with no cases") {
-			t.Fatalf("missing empty-select Program_Error in output:\n%s", buf.String())
+		out := buf.String()
+		for _, want := range []string{
+			"with Gada.Async.Scheduler;",
+			"Gada.Async.Scheduler.Set_Deadlock_Detection (True);",
+			"Gada.Async.Scheduler.Block_Forever;",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q in output:\n%s", want, out)
+			}
 		}
 	})
 
@@ -1529,7 +1532,7 @@ func TestSliceEmitErrors(t *testing.T) {
 }
 
 // TestSliceEmptyLitDispatch covers the `[]int{}` empty-literal
-// shortcut which routes to the runtime's `Slices_Of_Integer.Empty`
+// shortcut which routes to the runtime's `Slices_Of_Int.Empty`
 // constant rather than the From_Array call. The corpus uses non-
 // empty literals only, so this is the dedicated assertion.
 func TestSliceEmptyLitDispatch(t *testing.T) {
@@ -1545,8 +1548,8 @@ func TestSliceEmptyLitDispatch(t *testing.T) {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	if !strings.Contains(buf.String(), "return Slices_Of_Integer.Empty;") {
-		t.Fatalf("expected Slices_Of_Integer.Empty dispatch, got:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "return Slices_Of_Int.Empty;") {
+		t.Fatalf("expected Slices_Of_Int.Empty dispatch, got:\n%s", buf.String())
 	}
 }
 
@@ -1569,7 +1572,7 @@ func TestSliceLitInVarDecl(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Xs : Slices_Of_Integer.Slice := Slices_Of_Integer.From_Array ([1, 2]);") {
+	if !strings.Contains(out, "Xs : Slices_Of_Int.Slice := Slices_Of_Int.From_Array ([1, 2]);") {
 		t.Fatalf("expected slice := decl, got:\n%s", out)
 	}
 }
@@ -1623,7 +1626,7 @@ func TestElemBaseNameTable(t *testing.T) {
 		t    ir.Type
 		want string
 	}{
-		{&ir.IntType{}, "Integer"},
+		{&ir.IntType{}, "Int"},
 		{&ir.StringType{}, "String"},
 		{&ir.BoolType{}, "Boolean"},
 		{&ir.Float64Type{}, "Long_Float"},
@@ -2020,9 +2023,8 @@ func TestEmitTypeSwitchDefaultArmVar(t *testing.T) {
 	}
 }
 
-// TestCommaOKAssertDrainOrder pins the head-of-body queue drain order:
-// all pending comma-ok receives first, then all pending comma-ok
-// assertions, each in source order — before any body statement.
+// TestCommaOKAssertDrainOrder pins that head-of-body comma-ok receives
+// and assertions run in source order, before any body statement.
 func TestCommaOKAssertDrainOrder(t *testing.T) {
 	t.Parallel()
 	speaker := &ir.TypeDecl{Name: "Speaker", Underlying: &ir.InterfaceType{Methods: []*ir.MethodSig{{Name: "Speak"}}}}
@@ -2036,8 +2038,7 @@ func TestCommaOKAssertDrainOrder(t *testing.T) {
 				{Name: "s", Type: &ir.NamedType{Name: "Speaker"}},
 			},
 			Body: []ir.Stmt{
-				// Source order: assert, recv, assert — the drain must
-				// still emit the receive first, then both assertions.
+				// Source order: assert, recv, assert.
 				&ir.Assign{Define: true, LHS: []ir.Expr{idn("d"), idn("ok1")},
 					RHS: []ir.Expr{&ir.TypeAssert{X: idn("s"), Type: &ir.NamedType{Name: "Dog"}, CommaOK: true}}},
 				&ir.Assign{Define: true, LHS: []ir.Expr{idn("v"), idn("ok2")},
@@ -2058,8 +2059,8 @@ func TestCommaOKAssertDrainOrder(t *testing.T) {
 	if recv < 0 || assert1 < 0 || assert2 < 0 {
 		t.Fatalf("missing drain statements, got:\n%s", got)
 	}
-	if recv >= assert1 || assert1 >= assert2 {
-		t.Fatalf("drain order = recv@%d assert1@%d assert2@%d, want recv < assert1 < assert2:\n%s", recv, assert1, assert2, got)
+	if assert1 >= recv || recv >= assert2 {
+		t.Fatalf("drain order = recv@%d assert1@%d assert2@%d, want assert1 < recv < assert2:\n%s", recv, assert1, assert2, got)
 	}
 }
 
@@ -2250,7 +2251,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 		{
 			name: "range over unknown ident",
@@ -2264,7 +2265,7 @@ func TestMapEmitErrors(t *testing.T) {
 					},
 				},
 			}),
-			wantErr: "range supports only map values in Phase 2",
+			wantErr: "range expression has no known type",
 		},
 	}
 	for _, tc := range cases {
@@ -2292,7 +2293,7 @@ func TestMapKeyValueBaseNameTable(t *testing.T) {
 		t    ir.Type
 		want string
 	}{
-		{&ir.IntType{}, "Integer"},
+		{&ir.IntType{}, "Int"},
 		{&ir.BoolType{}, "Boolean"},
 		{&ir.Float64Type{}, "Long_Float"},
 	}
@@ -2387,8 +2388,8 @@ func TestMapInstantiationViaResultType(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Maps_Of_Integer_To_Boolean") {
-		t.Fatalf("expected Maps_Of_Integer_To_Boolean instantiation, got:\n%s", out)
+	if !strings.Contains(out, "Maps_Of_Int_To_Boolean") {
+		t.Fatalf("expected Maps_Of_Int_To_Boolean instantiation, got:\n%s", out)
 	}
 	if !strings.Contains(out, "Default_Value => False") {
 		t.Fatalf("expected Default_Value => False, got:\n%s", out)
@@ -2415,7 +2416,7 @@ func TestMapLitNonEmptyInVarDecl(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "M : Maps_Of_Integer_To_Integer.Map :=") {
+	if !strings.Contains(out, "M : Maps_Of_Int_To_Int.Map :=") {
 		t.Fatalf("expected map := decl, got:\n%s", out)
 	}
 	if !strings.Contains(flattenSpaces(out), "From_Pairs ([(K => 1, V => 2)])") {
@@ -2512,7 +2513,7 @@ func TestDeferPanicEmitErrors(t *testing.T) {
 					Args: []ir.Expr{litInt("5")},
 				}}},
 			}),
-			wantErr: "must be a plain function name",
+			wantErr: "goroutine's callee must be a top-level function",
 		},
 		{
 			// go g(1, 2) but g declares a single parameter.
@@ -2623,13 +2624,13 @@ func TestDeferAndPanicCombined(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Defer_Closure_1") {
-		t.Fatalf("expected Defer_Closure_1, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Defer_Closure_1") {
+		t.Fatalf("expected Gada_Defer_Closure_1, got:\n%s", out)
 	}
-	if !strings.Contains(out, "Panic_Of_Integer.Do_Panic (99);") {
+	if !strings.Contains(flattenSpaces(out), "Panic_Of_Any.Do_Panic (Gada.Std.Any_Values.To_Any (Gada.Core.Ints.Int'(99)));") {
 		t.Fatalf("expected Do_Panic (99), got:\n%s", out)
 	}
-	if !strings.Contains(out, "return False;") {
+	if !strings.Contains(out, "Gada_Result : Boolean := False;") || !strings.Contains(out, "return Gada_Result;") {
 		t.Fatalf("expected default-return False on exception path, got:\n%s", out)
 	}
 }
@@ -2648,9 +2649,8 @@ func TestDeferInNestedBlocks(t *testing.T) {
 				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("a")}}},
 				Else: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("b")}}},
 			},
-			&ir.For{
-				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}},
-			},
+			&ir.SelectStmt{Cases: []*ir.SelectCase{{Kind: ir.SelectCaseDefault,
+				Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
 		},
 	})
 	var buf bytes.Buffer
@@ -2658,9 +2658,30 @@ func TestDeferInNestedBlocks(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Defer_Closure_1", "Defer_Closure_2", "Defer_Closure_3"} {
+	for _, want := range []string{"Gada_Defer_Closure_1", "Gada_Defer_Closure_2", "Gada_Defer_Closure_3",
+		"if Gada_Defer_Armed_1 then", "Gada_Defer_Armed_3 := True;"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %s, got:\n%s", want, out)
+		}
+	}
+}
+
+// TestDeferInLoopRejected: a defer that runs once per iteration needs a
+// dynamic list of deferred calls (closures item); it is rejected rather
+// than run once at exit.
+func TestDeferInLoopRejected(t *testing.T) {
+	t.Parallel()
+	for _, loop := range []ir.Stmt{
+		&ir.For{Body: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}},
+		&ir.RangeStmt{KeyName: "_", X: idn("s"), XType: &ir.SliceType{Elem: &ir.IntType{}},
+			Body: []ir.Stmt{&ir.If{Cond: &ir.Lit{Kind: ir.LitBool, Value: "true"},
+				Then: []ir.Stmt{&ir.DeferStmt{Call: &ir.Call{Fun: idn("c")}}}}}},
+	} {
+		pkg := wrapPkg(&ir.Function{Name: "f", Body: []ir.Stmt{loop}})
+		var buf bytes.Buffer
+		err := Package(pkg, &buf)
+		if err == nil || !strings.Contains(err.Error(), "defer inside a loop is not supported yet") {
+			t.Fatalf("got %v", err)
 		}
 	}
 }
@@ -2907,7 +2928,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	t.Parallel()
 	e := newEmitter("p", &ir.File{})
 
-	// Unnamed parameter -> Arg_1.
+	// Unnamed parameter -> Gada_Arg_1.
 	spec, err := e.interfaceMethodSpec("Writer", &ir.MethodSig{
 		Name:   "Write",
 		Params: []*ir.Param{{Type: &ir.IntType{}}},
@@ -2915,7 +2936,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "procedure Write (Self : Writer; Arg_1 : Integer) is abstract;"; spec != want {
+	if want := "procedure Write (Self : Writer; Gada_Arg_1 : Gada.Core.Ints.Int) is abstract;"; spec != want {
 		t.Fatalf("spec = %q, want %q", spec, want)
 	}
 
@@ -2937,7 +2958,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "procedure M (Self : I; Self_2 : Integer) is abstract;"; spec != want {
+	if want := "procedure M (Self : I; Self_2 : Gada.Core.Ints.Int) is abstract;"; spec != want {
 		t.Fatalf("spec = %q, want %q", spec, want)
 	}
 
@@ -2948,7 +2969,7 @@ func TestInterfaceMethodSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "procedure M (Self : I; X : Integer; X_2 : Integer) is abstract;"; spec != want {
+	if want := "procedure M (Self : I; X : Gada.Core.Ints.Int; X_2 : Gada.Core.Ints.Int) is abstract;"; spec != want {
 		t.Fatalf("spec = %q, want %q", spec, want)
 	}
 
@@ -3011,7 +3032,7 @@ func TestOverridingSpecs(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []string{
-		"overriding function Read (C : C) return Integer;",
+		"overriding function Read (C : C) return Gada.Core.Ints.Int;",
 		"overriding procedure Close (C : C);",
 	}
 	if len(specs) != len(want) {
@@ -3042,8 +3063,8 @@ func TestOverridingSpecs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(specs) != 1 || specs[0] != "overriding function Read (Self : C) return Integer;" {
-		t.Fatalf("specs = %v, want [overriding function Read (Self : C) return Integer;]", specs)
+	if len(specs) != 1 || specs[0] != "overriding function Read (Self : C) return Gada.Core.Ints.Int;" {
+		t.Fatalf("specs = %v, want [overriding function Read (Self : C) return Gada.Core.Ints.Int;]", specs)
 	}
 }
 
@@ -3060,7 +3081,7 @@ func TestSubpHeaderMethod(t *testing.T) {
 		Name: "Read", Receiver: &ir.Receiver{Name: "b", Type: "Buffer"},
 		Results: []*ir.Param{{Type: &ir.IntType{}}},
 	})
-	if !ok || h != "overriding function Read (B : Buffer) return Integer is" {
+	if !ok || h != "overriding function Read (B : Buffer) return Gada.Core.Ints.Int is" {
 		t.Fatalf("named-receiver header = %q ok=%v", h, ok)
 	}
 
@@ -3224,11 +3245,11 @@ func TestGoArgsUnnamedParam(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Anon_1 : Integer;") {
-		t.Fatalf("expected synthetic Anon_1 component for unnamed param, got:\n%s", out)
+	if !strings.Contains(out, "Gada_Anon_1 : Gada.Core.Ints.Int;") {
+		t.Fatalf("expected synthetic Gada_Anon_1 component for unnamed param, got:\n%s", out)
 	}
-	if !strings.Contains(out, "G (Anon_1);") {
-		t.Fatalf("expected call G (Anon_1), got:\n%s", out)
+	if !strings.Contains(out, "G (Gada_Anon_1);") {
+		t.Fatalf("expected call G (Gada_Anon_1), got:\n%s", out)
 	}
 }
 
@@ -3813,5 +3834,25 @@ func TestWave4CryptoEmit(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("output missing %q, got:\n%s", want, got)
 		}
+	}
+}
+
+// TestPrintlnLongLiteralTerminates is the regression test for the line
+// wrapper looping forever: when the only legal break sits inside the
+// continuation indent (a string literal longer than the column limit
+// after `(`), breaking would not shorten the line. The line is emitted
+// as-is instead.
+func TestPrintlnLongLiteralTerminates(t *testing.T) {
+	t.Parallel()
+	e := newEmitter("p", &ir.File{})
+	e.indent = 3
+	lit := `"` + strings.Repeat("x", 90) + `"`
+	e.println("Err := Unmarshal (To_Bytes (" + lit + "), Q, Err);")
+	out := e.buf.String()
+	if !strings.Contains(out, lit) {
+		t.Errorf("literal split or lost:\n%s", out)
+	}
+	if strings.Count(out, "\n") > 4 {
+		t.Errorf("wrapper produced runaway lines:\n%s", out)
 	}
 }

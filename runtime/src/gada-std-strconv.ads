@@ -1,10 +1,12 @@
 --  Gada.Std.Strconv — the Go `strconv` package, ported (Phase 5 wave 1).
 --
---  Go `int` maps to Ada Integer and Go `float64` to Long_Float (the
---  compiler's fixed mapping), so Itoa/Atoi use Integer and the float
---  functions use Long_Float (IEEE-754 binary64 on the GNAT targets we
---  build for). Special float values follow Go's exact spellings:
---  "NaN", "+Inf", "-Inf".
+--  Go `int` maps to Gada.Core.Ints.Int (ADR-0012) and Go `float64` to
+--  Long_Float (the compiler's fixed mapping). Itoa/Atoi carry an int
+--  *value*, so they take Int itself, not Integer: a Go int outside
+--  Integer must convert as Go does, not raise. The float functions use
+--  Long_Float (IEEE-754 binary64 on the GNAT targets we build for).
+--  Special float values follow Go's exact spellings: "NaN", "+Inf",
+--  "-Inf".
 --
 --  Errors follow Go's *NumError shape: a tagged type deriving from
 --  Gada.Std.Errors.Error whose Unwrap returns the sentinel Err_Syntax /
@@ -23,6 +25,7 @@
 --  choosing 'e' when the exponent is < -4 or >= 6, exactly like Go).
 
 with Ada.Strings.Unbounded;
+with Gada.Core.Ints;
 with Gada.Std.Errors;
 
 package Gada.Std.Strconv is
@@ -55,12 +58,12 @@ package Gada.Std.Strconv is
    overriding function Message (E : Num_Error) return String;
 
    --  Go: func Itoa(i int) string
-   function Itoa (I : Integer) return String;
+   function Itoa (I : Gada.Core.Ints.Int) return String;
 
    --  Go: func Atoi(s string) (int, error) — base 10, optional sign,
-   --  no whitespace/underscores. Range errors clamp to Integer'First /
-   --  Integer'Last and report Err_Range (Go's behavior).
-   procedure Atoi (S : String; Value : out Integer;
+   --  no whitespace/underscores. Range errors clamp to Int'First /
+   --  Int'Last (Go's int range) and report Err_Range (Go's behavior).
+   procedure Atoi (S : String; Value : out Gada.Core.Ints.Int;
                    Err : out Gada.Std.Errors.Error_Access);
 
    --  Go: func FormatFloat(f float64, fmt byte, prec, bitSize int) string

@@ -24,6 +24,8 @@ package Net_Suite is
    procedure Test_Lookup_Host (T : in out
       AUnit.Test_Cases.Test_Case'Class);
    procedure Test_TCP_Echo (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Blocked_Calls_Survive_Collections
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_TCP_Errors (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_UDP (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Listen_Errors (T : in out

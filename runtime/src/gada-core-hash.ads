@@ -35,6 +35,8 @@
 
 with Interfaces;
 
+with Gada.Core.Ints;
+
 package Gada.Core.Hash with SPARK_Mode => On is
 
    --  Knuth's golden-ratio multiplicative constant (= 2^64 / phi).
@@ -44,6 +46,9 @@ package Gada.Core.Hash with SPARK_Mode => On is
      16#9E37_79B9_7F4A_7C15#;
 
    function Hash_Integer (K : Integer) return Interfaces.Unsigned_64;
+
+   --  Go `int` map keys (ADR-0012: `int` is Gada.Core.Ints.Int).
+   function Hash_Int (K : Gada.Core.Ints.Int) return Interfaces.Unsigned_64;
 
    function Hash_Boolean (K : Boolean) return Interfaces.Unsigned_64;
 

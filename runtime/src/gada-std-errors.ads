@@ -51,6 +51,10 @@ package Gada.Std.Errors is
    --  a subprogram cannot share the type's name (homograph rule).
    function Message (E : Error) return String;
 
+   --  Go's %v of an error value (fmt.Println(err)): "<nil>" for the nil
+   --  error, else its Error() text (dispatching on E's dynamic type).
+   function Image (E : Error_Access) return String;
+
    --  errors.Unwrap(err) — a *dispatching* primitive of Error, so a
    --  derived error type can override it exactly like Go's
    --  `Unwrap() error` method; the default returns the Cause (or

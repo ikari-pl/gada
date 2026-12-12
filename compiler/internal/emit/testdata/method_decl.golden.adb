@@ -1,13 +1,14 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
 package body P is
 
    type Counter is record
-      N : Integer;
+      N : Gada.Core.Ints.Int;
    end record;
 
-   function Zero return Integer is
+   function Zero return Gada.Core.Ints.Int is
    begin
       return 0;
    end Zero;

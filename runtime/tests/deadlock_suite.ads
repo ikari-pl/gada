@@ -32,4 +32,7 @@ package Deadlock_Suite is
    procedure Test_Disabled_And_Returning_Handler (T : in out
       AUnit.Test_Cases.Test_Case'Class);
 
+   procedure Test_Block_Forever (T : in out
+      AUnit.Test_Cases.Test_Case'Class);
+
 end Deadlock_Suite;

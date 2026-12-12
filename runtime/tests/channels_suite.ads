@@ -49,11 +49,17 @@ package Channels_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Main_Task_Send_Polls_When_Full
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Main_Task_Receive_Is_Woken
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Main_Task_Receive_Polls_Until_Send
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Main_Task_Send_Poll_Raises_On_Close
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Main_Task_Receive_Poll_Closed_Gives_False
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Park_Sender_Race_Does_Not_Strand_Sender
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Closed_Receive_Delivers_Record_And_String_Zero
      (T : in out AUnit.Test_Cases.Test_Case'Class);
 
 end Channels_Suite;

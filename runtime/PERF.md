@@ -95,6 +95,68 @@ bench`. The B/op column reports 0 across all three rows because
 benchstat-format `B/op` column is computed from `GC_get_total_bytes`
 deltas which exclude that pool — see Phase 2 ledger note above.
 
+### Collector-aware context switch (2026-12-02)
+
+The first version, measured in this section, took libgc's allocator lock on
+every switch (ADR-0013, "Collector roots") and restores the goroutine's secondary stack. `make -C runtime
+bench` on the dev host, with other load on the machine:
+`Scheduler_Yield` 281 ns, `Scheduler_Yield_8W` 1028 ns
+(32 goroutines on 8 workers, wall time over all yields).
+
+Scaling, from a throwaway program: W workers, four goroutines each,
+300,000 yields per goroutine, best of three. Values are wall time divided
+by all yields, so perfect scaling would divide the first column by W.
+"Before" is 2ab32f3, which had no collector roots. The Linux numbers are
+from an emulated amd64 container.
+
+| ns per yield | 1 worker | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| macOS arm64, before | 196 | 256 | 481 | 537 |
+| macOS arm64, after | 279 | 384 | 696 | 958 |
+| Linux amd64, before | 277 | 356 | 514 | 675 |
+| Linux amd64, after | 368 | 550 | 1005 | 1504 |
+
+Spawning and collecting, same host, one `make -C runtime bench` run each
+(load average 6 to 10, so treat differences under about 10% as noise).
+"Before" is a939dd8, which has no collector roots.
+
+| ns per operation | before | after |
+|---|---:|---:|
+| `Scheduler_Spawn_1W` (spawn to reap, 1 worker) | 3214 | 4513 |
+| `Scheduler_Spawn_NW` (one worker per CPU) | 8510 | 9246 |
+| `Scheduler_GC_10K_Parked` (one collection, 10,000 parked goroutines) | - | 7,525,793 |
+
+Later the same day the lock and the protected hash map in
+`Context.Switch_To` were removed. Same host, load average 8 to 10, median of
+three runs of `make -C runtime bench`, with native Go 1.27.4 beside it:
+
+| ns per operation | with the lock | now | Go |
+|---|---:|---:|---:|
+| `Scheduler_Yield` | 275 | 110 | 64 |
+| `Scheduler_Yield_8W` | 1013 | 103 | 279 |
+| `Scheduler_Spawn_1W` | 4513 | 2787 | 432 |
+| `Scheduler_Spawn_NW` | 9246 | 8977 | 332 |
+| `Scheduler_GC_10K_Parked` | 7,525,793 | 8,682,701 | 20,845,000 |
+
+The Go column is not like for like: `runtime.Gosched` uses Go's global run
+queue and `Yield` a worker-local one, and the collectors do different work.
+
+### Waking the main task (2026-12-02)
+
+A main task blocked on a channel used to poll it every millisecond. Now each
+channel wakes it (`Scheduler.Main_Waiter`). `tools/bench_goroutines.py`,
+three runs per side, same host and load as above. "Before" is the lock-free
+switch without this change.
+
+| Program | before | after | Go |
+|---|---:|---:|---:|
+| `worker_pool` | 2.816 s | 0.749 s | 0.271 s |
+| `parked` | 0.138 s | 0.146 s | 0.022 s |
+| `short_many` | 4.667 s | 4.646 s | 0.303 s |
+| `ring` | 3.692 s | 3.848 s | 0.137 s |
+
+`select` on the main task still polls.
+
 ## How to add a row
 
 1. Implement the unit under test in `runtime/src/`.
@@ -106,3 +168,295 @@ deltas which exclude that pool — see Phase 2 ledger note above.
    [ADR-0006 §"Named exceptions"](../docs/adr/0006-runtime-performance-bar.md).
 5. Cross-link the benchmark from the relevant roadmap item's
    `Done YYYY-MM-DD:` notes.
+
+### Realistic goroutine programs against Go (2026-12-02)
+
+`tools/bench_goroutines.py` builds the Go programs in
+`benchmarks/goroutines` with `go` and with `gada` and alternates the runs.
+Apple M2 Ultra (24 CPUs), Go 1.27.4, GNAT 15.1, load average 8 to 14 (39 at
+the start of the first column's run). Median wall time; the last column is a
+scratch build with both the runtime and the generated code at `-O2` instead
+of `-O0`. Five runs per side, three for `-O2`.
+
+| Program | Go | GADA (d45cc2f) | ratio | GADA at `-O2` | ratio |
+|---|---:|---:|---:|---:|---:|
+| `cpu_baseline` (no goroutines) | 0.764 s | 1.801 s | 2.4x | 0.405 s | 0.5x |
+| `parked` (10,000 blocked) | 0.019 s | 0.226 s | 11.9x | 0.156 s | 9.3x |
+| `ring` (token between two) | 0.139 s | 3.994 s | 28.7x | 3.752 s | 24.5x |
+| `short_many` (500,000 short) | 0.289 s | 5.318 s | 18.4x | 4.628 s | 16.1x |
+| `uneven` (pinned heavy ones) | 0.211 s | 4.472 s | 21.2x | 0.797 s | 4.2x |
+| `worker_pool` (32 workers) | 0.285 s | 2.812 s | 9.9x | 2.837 s | 10.0x |
+
+Ratios compare with the Go runs made beside each GADA build. Peak memory of
+`parked` is 578 MiB (422 at `-O2`) against Go's 33.
+
+Sampling `ring` shows nearly all thread samples in `__psynch_cvwait`: the two
+goroutines are bound to different workers, so each hand-off puts one thread
+to sleep and wakes another through the kernel.
+
+### Scheduler v2, step 0: the starting point (2026-12-08)
+
+[ADR-0014](../docs/adr/0014-scheduler-v2-work-stealing.md) sets a bar of
+twice Go's time on every program below. These are the numbers before any
+of its steps, at commit 01c7033 plus the tools of this step. Runtime and
+generated code are at `-O0`, the current default.
+
+`tools/bench_goroutines.py -n 10 -o build/bench` produced them. It builds
+each program in `benchmarks/goroutines` with `go` and with `gada`,
+alternates the runs, and writes one line per run in Go's benchmark format,
+so `benchstat build/bench/go.txt build/bench/gada.txt` gives intervals.
+Each run is a whole process and includes its start-up. The nine programs
+added in this step are `create`, `chan_sync`, `chan_prodcons`,
+`chan_contended` and `pingpong_hog` (after Go's runtime benchmarks of
+those names) and `select_fan`, `mutex_contend`, `timers` and `pipeline`.
+
+Median wall time of 10 runs a side, with `benchstat`'s interval, and the
+ratio of the medians. Every difference has p ≤ 0.003.
+
+macOS: Apple M2 Ultra, 24 workers, Go 1.27.4, GNAT 15.1, load average 7 to
+10 from other work.
+
+| Program | Go | GADA | ratio | CPU s Go / GADA | peak MiB Go / GADA |
+|---|---:|---:|---:|---:|---:|
+| `chan_contended` | 0.073 s ± 2% | 0.224 s ± 2% | 3.1x | 0.12 / 1.54 | 5.2 / 5.1 |
+| `chan_prodcons` | 0.333 s ± 9% | 1.026 s ± 29% | 3.1x | 1.56 / 10.66 | 5.9 / 5.9 |
+| `chan_sync` | 0.047 s ± 25% | 3.183 s ± 8% | 68x | 0.29 / 12.12 | 5.4 / 5.8 |
+| `cpu_baseline` | 0.778 s ± 2% | 1.879 s ± 1% | 2.4x | 0.77 / 1.87 | 4.6 / 2.0 |
+| `create` | 0.149 s ± 2% | 4.062 s ± 8% | 27x | 0.24 / 5.39 | 11.2 / 5.4 |
+| `mutex_contend` | 0.240 s ± 12% | 0.463 s ± 14% | 1.9x | 1.23 / 1.78 | 5.1 / 5.3 |
+| `parked` | 0.018 s ± 14% | 0.156 s ± 8% | 8.5x | 0.07 / 0.38 | 33.2 / 577.3 |
+| `pingpong_hog` | 0.061 s ± 2% | 1.499 s ± 8% | 25x | 0.30 / 2.81 | 5.0 / 5.2 |
+| `pipeline` | 0.085 s ± 16% | 0.775 s ± 12% | 9.1x | 0.16 / 2.24 | 4.8 / 5.0 |
+| `ring` | 0.138 s ± 2% | 3.649 s ± 2% | 26x | 0.21 / 4.58 | 4.7 / 4.9 |
+| `select_fan` | 0.082 s ± 12% | 1.072 s ± 7% | 13x | 0.19 / 2.08 | 4.8 / 17.4 |
+| `short_many` | 0.301 s ± 5% | 4.621 s ± 6% | 15x | 1.64 / 14.72 | 16.1 / 7.2 |
+| `timers` | 0.036 s ± 5% | 1.989 s ± 3% | 55x | 0.07 / 1.04 | 11.4 / 119.9 |
+| `uneven` | 0.185 s ± 7% | 3.589 s ± 21% | 19x | 3.51 / 7.55 | 7.1 / 18.5 |
+| `worker_pool` | 0.273 s ± 3% | 0.752 s ± 8% | 2.7x | 1.28 / 2.95 | 6.3 / 6.7 |
+
+Linux: Ubuntu 24.04 arm64 in Docker on the same machine (10 CPUs given to
+the virtual machine, so 10 workers), Go 1.27.4, GNAT 13.3. The image is
+`tools/bench/Dockerfile`.
+
+| Program | Go | GADA | ratio | CPU s Go / GADA | peak MiB Go / GADA |
+|---|---:|---:|---:|---:|---:|
+| `chan_contended` | 0.056 s ± 9% | 0.232 s ± 11% | 4.1x | 0.07 / 0.71 | 2.7 / 5.6 |
+| `chan_prodcons` | 0.159 s ± 2% | 0.669 s ± 43% | 4.2x | 0.22 / 2.28 | 2.8 / 6.0 |
+| `chan_sync` | 0.043 s ± 19% | 1.863 s ± 21% | 43x | 0.25 / 3.34 | 2.9 / 5.7 |
+| `cpu_baseline` | 0.769 s ± 1% | 1.900 s ± 2% | 2.5x | 0.77 / 1.90 | 2.3 / 4.1 |
+| `create` | 0.118 s ± 6% | 9.419 s ± 16% | 80x | 0.10 / 6.83 | 7.8 / 5.6 |
+| `mutex_contend` | 0.072 s ± 15% | 0.151 s ± 15% | 2.1x | 0.13 / 0.24 | 2.5 / 5.7 |
+| `parked` | 0.015 s ± 25% | 0.195 s ± 4% | 13x | 0.02 / 0.39 | 29.2 / 278.3 |
+| `pingpong_hog` | 0.055 s ± 6% | 2.179 s ± 86% | 40x | 0.25 / 2.66 | 2.5 / 5.6 |
+| `pipeline` | 0.048 s ± 3% | 0.760 s ± 4% | 16x | 0.05 / 1.17 | 2.3 / 5.6 |
+| `ring` | 0.091 s ± 11% | 8.376 s ± 14% | 92x | 0.09 / 5.80 | 2.3 / 5.6 |
+| `select_fan` | 0.059 s ± 7% | 18.178 s ± 26% | 310x | 0.06 / 3.74 | 2.3 / 30.0 |
+| `short_many` | 0.181 s ± 7% | 5.025 s ± 3% | 28x | 0.27 / 10.80 | 11.5 / 36.8 |
+| `timers` | 0.066 s ± 9% | 11.678 s ± 1% | 176x | 0.06 / 0.78 | 8.9 / 34.5 |
+| `uneven` | 0.356 s ± 4% | 2.621 s ± 37% | 7.4x | 3.24 / 7.96 | 3.5 / 11.5 |
+| `worker_pool` | 0.092 s ± 3% | 0.508 s ± 5% | 5.5x | 0.12 / 1.41 | 2.7 / 6.4 |
+
+What the tables show:
+
+- Only `mutex_contend` on macOS is inside the bar. Programs that never
+  park (`chan_contended`, `mutex_contend`, `worker_pool`,
+  `chan_prodcons`) are within about 5 times. Programs where every
+  operation parks or spawns are 13 to 310 times slower.
+- Linux is worse than macOS wherever a thread has to be woken: `ring`,
+  `create`, `select_fan` and `timers`. In `select_fan` and `timers` the
+  CPU time is a small part of the wall time (3.7 s of 18 s, 0.8 s of
+  11.7 s), so the time goes in waiting, not computing. The cause has not
+  been looked into.
+- `cpu_baseline` has no goroutines. Its 2.4 times is the cost of `-O0`;
+  the earlier `-O2` build ran it in half of Go's time.
+
+Not done as the ADR asks: neither machine was quiet. The macOS host was
+running other work and the Linux numbers come from a virtual machine on
+it. They are good for ratios this large, and will not do for judging a
+change of a few percent.
+
+**Wake-up latency.** `tools/bench_goroutines.py --latency` runs
+`benchmarks/latency/wake`: the time from a send to the parked receiver
+running again, 5,000 samples, with the sender asleep for 200 µs before
+each send so that the receiver's worker is idle. One run each.
+
+| | Go, half of samples under | Go, 99% under | GADA, half under | GADA, 99% under |
+|---|---:|---:|---:|---:|
+| macOS | 1 µs | 8 µs | 32 µs | 128 µs |
+| Linux | 4 µs | 32 µs | 64 µs | 512 µs |
+
+The bounds are the histogram's, which doubles from row to row.
+
+**Memory of a parked goroutine.** `tools/bench_pagemap.py` (Linux; `docker
+run --rm -v "$PWD":/src:ro gada-bench pagemap`) holds 10,000 goroutines
+parked on a channel and reads the kernel's page map.
+
+| | Go | GADA |
+|---|---:|---:|
+| resident per goroutine, Linux, 4 KiB pages | 3.0 KiB | 28.6 KiB |
+| of which stack | | 20.0 KiB |
+| of which everything else | | 8.6 KiB |
+
+Each stack is a 256 KiB block from `malloc`, which the C library maps on
+its own, so only the pages a goroutine touched are resident. Of the
+10,000 stacks, 5,000 have 3 resident pages (one at the low end, where the
+stack's header and libco's saved registers sit, and two at the high end,
+where the frames are) and 5,000 have 5 or 9. Why half of them touch more
+has not been looked into. The grid of stacks in the page map is fitted,
+not read from the allocator, so the split between the two ends of one
+stack is approximate; the totals are not.
+
+Nearly all of the other 8.6 KiB is in the C heap (80 MiB resident), where
+every goroutine has an 8 KiB secondary stack and its smaller blocks. How
+the 8.6 KiB divides between them was not measured.
+
+On macOS the same program peaks at 577 MiB, 58 KiB per goroutine. Pages
+there are 16 KiB, so the same three pages of stack cost 48 KiB. ADR-0014
+item 7 moves the header to the end the frames are on, which makes one
+page the floor for the stack.
+
+Go's worker count is read from the `GOMAXPROCS` environment variable, and
+as of this step GADA's is too (`Gada.Async.Scheduler.Default_Workers`),
+so `tools/bench_goroutines.py --workers 1,24` runs both sides at each
+count.
+
+### Scheduler v2, step 1: `-O2` (2026-12-08)
+
+The runtime and generated programs now build at `-O2` (the coverage
+build stays at `-O0`). Same machine and method as step 0, 10 runs a side.
+The machine was busier than for step 0 (load average 15 to 29), and the
+`-O0` column is step 0's run, not one made beside this one.
+
+| Program | Go | GADA `-O0` (step 0) | GADA `-O2` | change | ratio to Go |
+|---|---:|---:|---:|---:|---:|
+| `chan_contended` | 0.072 s | 0.224 s | 0.087 s ± 2% | −61% | 1.2x |
+| `chan_prodcons` | 0.337 s | 1.026 s | 1.065 s ± 28% | no difference | 3.2x |
+| `chan_sync` | 0.045 s | 3.183 s | 2.696 s ± 14% | −15% | 60x |
+| `cpu_baseline` | 0.766 s | 1.879 s | 0.418 s ± 1% | −78% | 0.5x |
+| `create` | 0.148 s | 4.062 s | 4.011 s ± 5% | no difference | 27x |
+| `mutex_contend` | 0.237 s | 0.463 s | 0.291 s ± 13% | −37% | 1.2x |
+| `parked` | 0.019 s | 0.156 s | 0.134 s ± 7% | −14% | 7.1x |
+| `pingpong_hog` | 0.060 s | 1.499 s | 1.352 s ± 10% | −10% | 22x |
+| `pipeline` | 0.084 s | 0.775 s | 0.643 s ± 24% | −17% | 7.6x |
+| `ring` | 0.137 s | 3.649 s | 3.523 s ± 16% | −3% | 26x |
+| `select_fan` | 0.086 s | 1.072 s | 1.712 s ± 66% | +60% | 20x |
+| `short_many` | 0.307 s | 4.621 s | 4.442 s ± 3% | −4% | 15x |
+| `timers` | 0.036 s | 1.989 s | 1.986 s ± 2% | no difference | 56x |
+| `uneven` | 0.189 s | 3.589 s | 0.568 s ± 38% | −84% | 3.0x |
+| `worker_pool` | 0.274 s | 0.752 s | 0.507 s ± 16% | −33% | 1.9x |
+
+"No difference" is `benchstat`'s verdict (p > 0.05). Four programs are
+now inside the bar of twice Go's time: `cpu_baseline`, `chan_contended`,
+`mutex_contend` and `worker_pool`. These are the ones whose time is in
+computing. The ones whose time is in parking, waking and spawning did
+not move, which is what steps 2 to 6 are for.
+
+`select_fan` got slower and its runs range from 1.1 s to 3.1 s. Whether
+that is `-O2` or the busier machine was not separated; it is one of the
+two programs step 0 already flagged.
+
+Peak memory of `parked` fell from 577 MiB to 421 MiB. The likely reason
+is that optimised frames are smaller, so each stack touches fewer 16 KiB
+pages; the page map was not rerun to confirm it.
+
+Generated code is built with `-fno-ipa-pure-const`. Without it GCC
+proves that a function which only computes cannot raise and removes the
+handlers around calls to it, so a stack overflow in such a function
+ends the program as an unhandled `Storage_Error` and not as Go's fatal
+error. The flag's cost was not measured on its own.
+
+### Scheduler v2, step 2: goroutines may move (2026-12-08, revised 2026-12-09)
+
+A woken goroutine may now resume on another worker. Same machine and
+method, 10 runs a side, load average 10 to 17, at the state of the code
+after the review of 2026-12-09.
+
+| Program | Go | GADA step 2 | ratio to Go | ratio at step 1 |
+|---|---:|---:|---:|---:|
+| `chan_contended` | 0.082 s | 0.103 s ± 7% | 1.3x | 1.2x |
+| `chan_prodcons` | 0.374 s | 1.029 s ± 41% | 2.8x | 3.2x |
+| `chan_sync` | 0.055 s | 3.027 s ± 17% | 55x | 60x |
+| `cpu_baseline` | 0.882 s | 0.484 s ± 2% | 0.5x | 0.5x |
+| `create` | 0.169 s | 4.688 s ± 5% | 28x | 27x |
+| `mutex_contend` | 0.231 s | 0.261 s ± 6% | 1.1x | 1.2x |
+| `parked` | 0.018 s | 0.134 s ± 12% | 7.5x | 7.1x |
+| `pingpong_hog` | 0.060 s | 1.269 s ± 12% | 21x | 22x |
+| `pipeline` | 0.085 s | 0.653 s ± 28% | 7.7x | 7.6x |
+| `ring` | 0.138 s | 3.362 s ± 4% | 24x | 26x |
+| `select_fan` | 0.082 s | 1.097 s ± 100% | 13x | 20x |
+| `short_many` | 0.305 s | 4.382 s ± 1% | 14x | 15x |
+| `timers` | 0.035 s | 1.963 s ± 1% | 56x | 56x |
+| `uneven` | 0.191 s | 0.604 s ± 28% | 3.2x | 3.0x |
+| `worker_pool` | 0.282 s | 0.499 s ± 30% | 1.8x | 1.9x |
+
+The comparison with step 1 is by ratio to the Go runs made beside each
+build, because the two builds were measured in different sessions: in
+this one Go itself ran `cpu_baseline`, which no scheduler change can
+touch, 15% slower than in step 1's. By ratio no program has moved
+beyond its interval. What these programs cannot show is a cost of a few
+nanoseconds per switch: they spend their time in kernel waits. An
+earlier version of this section said the step "costs nothing" on their
+strength; the review found that this was not supported, and it was not
+true.
+
+**Cost per switch**, from the runtime's own micro-benchmarks
+(`make -C runtime bench`), step 1's build and this one alternating, 10
+runs each:
+
+| Benchmark | step 1 | step 2 | |
+|---|---:|---:|---|
+| `Scheduler_Yield` (one worker) | 92.3 ns ± 1% | 91.0 ns ± 2% | −1.5% |
+| `Scheduler_Yield_8W` (32 goroutines, 8 workers) | 62.6 ns ± 37% | 105.6 ns ± 9% | +69% |
+| `Scheduler_Spawn_1W` | 2.44 µs ± 13% | 2.39 µs ± 3% | no difference (8 runs) |
+| `Scheduler_Spawn_NW` | 7.92 µs ± 8% | 8.08 µs ± 3% | no difference (8 runs) |
+
+- As first written, step 2 stamped a clock on every switch into a
+  goroutine, to know how long a worker had been in it. That made a
+  yield 4% slower on one worker (80.9 to 84.2 ns, p < 0.001) and 56%
+  slower on eight. The stamp is gone: the run queue now counts each
+  worker's visits, under the lock those visits already take, and a
+  busy worker that has not come back for the threshold is taken to be
+  in one long run. On one worker a yield costs what it did at step 1.
+- `Scheduler_Yield_8W` is still 69% higher and this is **not
+  explained**. Ruled out, each with a controlled run against a build
+  that differed in that one thing: the clock stamp, a per-worker
+  counter store, the layout of that counter, the store of the last
+  worker into the goroutine record, the new fairness rule in
+  `Take_Ready`, and the exit-target store in the C switch function.
+  The benchmark reports 60 to 100 ns a yield on eight workers where an
+  even spread of its 32 goroutines would give about 10, so most of
+  what it measures is how unevenly the goroutines are taken from the
+  shared queue when it starts, and between runs of one build it ranges
+  over 50% (step 1: 51 to 94 ns in this sample). Step 3 replaces that
+  queue and has to explain or remove the difference.
+
+**Moving is rare by default, on purpose.** A woken goroutine goes back
+to the worker it last ran on unless that worker has been inside one
+goroutine for 10 ms (`Set_Move_Threshold`; as revised, after wake-ups
+have seen that worker busy for 10 ms). Shorter settings were measured,
+three runs a side:
+
+| Woken goroutine moves when its last worker… | `worker_pool` | `chan_sync` | `uneven` |
+|---|---:|---:|---:|
+| never (as in step 1) | 0.48 s | 2.0 s | 0.61 s |
+| has run one goroutine for 10 ms (the default) | 0.50 s | 2.6 s | 0.77 s |
+| …for 1 ms | 0.62 s | 2.6 s | 0.71 s |
+| …for 100 µs | 5.9 s | 4.4 s | 0.25 s |
+| is busy at all, or always (shared queue) | 5.6 s | 5.4 to 5.8 s | 0.08 s |
+
+Moving freely makes `uneven` 0.4 times Go's time, because its heavy
+goroutines stop queueing behind each other. It makes `worker_pool` ten
+times slower: its goroutines spread over all 24 workers and then contend
+on the channel's lock, which is a protected object and goes to the
+kernel when contended (a sample shows the threads in
+`__psynch_mutexwait` under `Try_Buffered_Receive` and
+`Try_Buffered_Send`, 40 s of CPU for 5.6 s of wall time). So the
+threshold can come down only when contended channel operations are
+cheap (step 6) and a woken goroutine can stay with its waker (step 3).
+The three-run rows are rough: the first row's `chan_sync` and `uneven`
+differ from step 1's ten-run medians by as much as the rows differ from
+each other. Only the order-of-magnitude differences mean anything. The
+table was measured with the first routing rule (a clock stamp at each
+switch, time counted from the switch). The rule in the code now counts
+from the first wake-up that finds the worker busy, so its rows would
+move later; it was not remeasured.

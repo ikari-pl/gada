@@ -16,7 +16,7 @@
               "kind": "Param",
               "name": "",
               "type": {
-                "kind": "IntType"
+                "kind": "BoolType"
               }
             }
           ],
@@ -25,9 +25,18 @@
               "kind": "Return",
               "results": [
                 {
-                  "kind": "BuiltinCall",
-                  "name": "recover",
-                  "args": null
+                  "kind": "BinOp",
+                  "op": "!=",
+                  "x": {
+                    "kind": "BuiltinCall",
+                    "name": "recover",
+                    "args": null
+                  },
+                  "y": {
+                    "kind": "Lit",
+                    "litKind": "nil",
+                    "value": "nil"
+                  }
                 }
               ]
             }

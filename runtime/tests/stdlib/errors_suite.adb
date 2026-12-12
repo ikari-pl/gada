@@ -53,6 +53,9 @@ package body Errors_Suite is
       Assert (E /= No_Error, "New_K must not return No_Error");
       Assert (Message (E.all) = "boom",
               "Message() must return the message, got: " & Message (E.all));
+      --  Image is fmt.Println's %v of an error: its text, or <nil>.
+      Assert (Image (E) = "boom", "Image of an error is its text");
+      Assert (Image (No_Error) = "<nil>", "Image of the nil error");
    end Test_New_Error_Message;
 
    procedure Test_Unwrap_No_Cause (T : in out

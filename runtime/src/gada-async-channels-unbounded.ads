@@ -25,17 +25,12 @@
 --      and consumes the head node (libgc reclaims it). Receive on an
 --      empty *open* buffer parks the calling goroutine via
 --      Gada.Async.Scheduler.Park; a subsequent Send wakes it. Receive
---      on an empty *closed* buffer returns OK => False with V left
---      unmodified — Go's zero-value-with-ok-false semantics. The
---      caller is responsible for V := <Element_Type's zero> at the
---      use site; Ada cannot synthesise a portable zero for an
---      opaque generic private type, and Phase 4's compiler emit
---      zeroes V at the lowering of `v, ok := <-c` because the v
---      binding is locally declared in the Go source.
+--      on an empty *closed* buffer returns OK => False with
+--      V := Default_Element — Go's zero-value-with-ok-false
+--      semantics.
 --
 --    * Close marks the channel closed. All parked Receives wake with
---      OK => False (and V left unmodified — see the closed-empty
---      Receive note above for the rationale). Subsequent
+--      OK => False and V := Default_Element. Subsequent
 --      Send raises Channel_Closed (Go panic-equivalent). Subsequent
 --      Close raises Channel_Closed (matches Go's panic-on-double-
 --      close, mirrored from Channels.Bounded).
@@ -55,6 +50,14 @@ with Gada.Async.Scheduler;
 
 generic
    type Element_Type is private;
+   --  The element type's Go zero value. A receive from a closed,
+   --  drained channel delivers it (Go: "a receive operation on a
+   --  closed channel ... yield[s] the zero value for the channel's
+   --  type"). Ada cannot synthesise a zero for a private formal, and
+   --  leaving V unwritten is not an option: a by-copy V (every scalar)
+   --  is copied back on return, so an unwritten out parameter hands
+   --  the caller stack garbage whatever it held before the call.
+   Default_Element : Element_Type;
 package Gada.Async.Channels.Unbounded is
 
    --  Opaque handle. Underlying Channel_Record lives on the heap
@@ -80,8 +83,8 @@ package Gada.Async.Channels.Unbounded is
    procedure Send (C : Channel; V : Element_Type);
 
    --  Receive from C. Returns (head_of_buffer, OK => True) on
-   --  success; blocks (parks) on empty-open; returns (default
-   --  Element_Type, OK => False) on empty-closed. The parking path
+   --  success; blocks (parks) on empty-open; returns
+   --  (Default_Element, OK => False) on empty-closed. The parking path
    --  is only meaningful inside a goroutine; from a non-goroutine
    --  context an empty-open Receive timed-polls until a value arrives
    --  or the channel closes — Go's main-task receive semantics.
@@ -115,7 +118,7 @@ package Gada.Async.Channels.Unbounded is
    --  callers that need to catch both can `with` both packages and
    --  match each Channel_Closed separately, or wrap Receive/Send in
    --  a thin adapter.
-   Channel_Closed : exception;
+   Channel_Closed : exception renames Gada.Async.Channels.Channel_Closed;
 
 private
 

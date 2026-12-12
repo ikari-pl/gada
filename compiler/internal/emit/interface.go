@@ -145,7 +145,7 @@ func methodParamName(goName string, index int) string {
 	if goName != "" {
 		return adaIdent(goName)
 	}
-	return fmt.Sprintf("Arg_%d", index+1)
+	return fmt.Sprintf("Gada_Arg_%d", index+1)
 }
 
 // uniqueParamName returns base, or base with a numeric suffix, so its

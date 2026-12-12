@@ -1,7 +1,13 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Process;
 with Gada.Async.Scheduler;
 
 procedure Main is
+
+   procedure Gada_Go_Closure_1;
+
+   procedure Worker;
+   procedure Helper;
 
    procedure Worker is
    begin
@@ -9,14 +15,16 @@ procedure Main is
    end Worker;
 
    procedure Helper is
-      procedure Go_Closure_1 is
-      begin
-         Worker;
-      end Go_Closure_1;
-      Unused_G : Gada.Async.Scheduler.Goroutine_Id;
+      Gada_Unused_G : Gada.Async.Scheduler.Goroutine_Id;
    begin
-      Unused_G := Gada.Async.Scheduler.Spawn (Go_Closure_1'Unrestricted_Access);
+      Gada_Unused_G := Gada.Async.Scheduler.Spawn
+            (Gada_Go_Closure_1'Unrestricted_Access);
    end Helper;
+
+   procedure Gada_Go_Closure_1 is
+   begin
+      Worker;
+   end Gada_Go_Closure_1;
 
 begin
    Gada.Async.Scheduler.Init;

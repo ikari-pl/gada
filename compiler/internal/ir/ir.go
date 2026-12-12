@@ -26,6 +26,7 @@ package ir
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Package is the top-level IR node: one Go package becomes one Ada
@@ -64,6 +65,22 @@ type Function struct {
 	Body     []Stmt
 }
 
+// initFuncPrefix starts the hidden name of a package's `func init()`.
+// `·` is not a Go identifier character, so no user function can carry
+// it; the emitter's hidden-name mapping turns it into the Ada
+// identifier Gada_Init_<n>.
+const initFuncPrefix = "gada·Init_"
+
+// InitFuncName is the IR name of the package's n-th `func init()`
+// (1-based, in source order). Go allows any number of init funcs and
+// forbids naming them, so each gets a distinct hidden name.
+func InitFuncName(n int) string { return fmt.Sprintf("%s%d", initFuncPrefix, n) }
+
+// IsInitFunc reports whether f is one of the package's init funcs.
+func (f *Function) IsInitFunc() bool {
+	return f.Receiver == nil && strings.HasPrefix(f.Name, initFuncPrefix)
+}
+
 func (*Function) irDecl()          {}
 func (*Function) NodeKind() string { return "Function" }
 
@@ -94,6 +111,22 @@ type TypeDecl struct {
 func (*TypeDecl) irDecl()          {}
 func (*TypeDecl) NodeKind() string { return "TypeDecl" }
 
+// VarDecl is one package-level `var` name. Type is the variable's Go
+// type (from *types.Info); Value is its initialiser, nil for the zero
+// value. `var a, b = 1, 2` yields one VarDecl per name. Package-level
+// constants have no IR node: the translator inlines each use as a
+// literal of the constant's value.
+type VarDecl struct {
+	Name  string
+	Type  Type
+	Value Expr
+}
+
+func (*VarDecl) irDecl() {}
+
+// NodeKind implements Node.
+func (*VarDecl) NodeKind() string { return "VarDecl" }
+
 // Param is one parameter or named result.
 //
 // Phase 1 keeps it minimal: a name (possibly empty for unnamed
@@ -116,6 +149,19 @@ type Assign struct {
 	LHS    []Expr
 	Define bool
 	RHS    []Expr
+	// Types is parallel to LHS for a define: the Go type of each newly
+	// declared name, resolved from *types.Info (nil entries for `_`,
+	// for names the define re-assigns, and when translating without
+	// info). The emitter falls back on it when it cannot type a `:=`
+	// target from the RHS shape alone. For the plain `_ = expr` it
+	// holds expr's type (the emitter evaluates expr into a throw-away
+	// object of that type).
+	Types []Type
+	// Redeclared is parallel to LHS for a define: true for a name the
+	// `:=` re-assigns rather than declares (Go's redeclaration rule,
+	// `n, err := g()` with err already in the same scope — e.g. a
+	// named result). Nil without *types.Info.
+	Redeclared []bool
 }
 
 func (*Assign) irStmt()          {}
@@ -124,6 +170,9 @@ func (*Assign) NodeKind() string { return "Assign" }
 // If is a Go `if`/`else` chain. `else if` is represented by Else
 // containing a single nested If.
 type If struct {
+	// Init is the optional simple statement of `if init; cond {…}`
+	// (nil when absent); names it declares scope over the whole chain.
+	Init Stmt
 	Cond Expr
 	Then []Stmt
 	Else []Stmt
@@ -160,10 +209,20 @@ func (*Return) NodeKind() string { return "Return" }
 // (resolved from *types.Info at translate time) so the emitter can
 // declare `:=` targets — one entry for single-value calls, two for the
 // `(T, error)` out-call shape (`data, err := os.ReadFile(p)`).
+// ParamTypes, when set, holds the Go type of the parameter each Arg
+// binds to (nil where the IR does not model it); the emitter uses it to
+// convert at a runtime boundary, e.g. a Go `int` argument to a stdlib
+// port that takes Ada Integer (ADR-0012 decision 6).
+//
+// Lit is set when Fun names a local bound once to a non-escaping
+// function literal (`inc := func() {…}; inc()`): the callee's body is
+// known, so the emitter can tell whether it calls recover() itself.
 type Call struct {
 	Fun         Expr
 	Args        []Expr
 	ResultTypes []Type
+	ParamTypes  []Type
+	Lit         *FuncLit
 }
 
 func (*Call) irStmt()          {}
@@ -211,6 +270,12 @@ const (
 type Lit struct {
 	Kind  LitKind
 	Value string
+	// Type is the sized or unsigned integer kind of a folded typed
+	// constant (`const c uint64 = 1<<64 - 1`), nil for an untyped
+	// literal and for Go int. A use with no type context of its own
+	// (an operand of fmt.Println) types the literal by it, so a value
+	// outside Go int's range still resolves.
+	Type Type
 }
 
 func (*Lit) irExpr()          {}
@@ -236,6 +301,14 @@ type BinOp struct {
 	Op string
 	X  Expr
 	Y  Expr
+	// Type is the operation's Go result type when *types.Info resolved
+	// it (nil otherwise); the emitter needs it where the Ada operator
+	// differs by operand type (string `+` is Ada `&`).
+	Type Type
+	// CountType is the Go type of a shift's count (`<<`, `>>`), nil
+	// for other operators or without type information: the emitter
+	// converts the count to the Natural that Shl/Shr take by it.
+	CountType Type
 }
 
 func (*BinOp) irExpr()          {}
@@ -376,18 +449,34 @@ func (*StructLit) NodeKind() string { return "StructLit" }
 // means the corresponding bound was absent or blank-identifier in
 // the source). Define discriminates `:=` (true) from `=` (false).
 //
-// Phase 2 emits range-over-map; range-over-slice arrives when the
-// emitter learns the integer-index iteration shape.
+// XType is the Go type of the range expression (from *types.Info:
+// a MapType, SliceType, StringType, IntType for Go 1.22 range-over-int,
+// or ChanType). It selects the iteration shape and types the bound
+// names; nil without type information, when the emitter falls back to
+// the type it tracks for an identifier X.
 type RangeStmt struct {
 	KeyName   string
 	ValueName string
 	Define    bool
 	X         Expr
+	XType     Type
 	Body      []Stmt
 }
 
 func (*RangeStmt) irStmt()          {}
 func (*RangeStmt) NodeKind() string { return "RangeStmt" }
+
+// Branch is Go `break` or `continue` (Tok "break" / "continue") inside
+// a loop. Label is the target loop's label; empty for the bare form.
+type Branch struct {
+	Tok   string
+	Label string
+}
+
+func (*Branch) irStmt() {}
+
+// NodeKind returns the JSON envelope tag for Branch.
+func (*Branch) NodeKind() string { return "Branch" }
 
 // DeferStmt is Go `defer f(args)`. Call captures the receiver and
 // arguments at the defer site (Go's defer evaluates the call's
@@ -405,12 +494,57 @@ func (*RangeStmt) NodeKind() string { return "RangeStmt" }
 // fires — Ada finalises in reverse declaration order at scope exit
 // *including under exception unwind*, which is exactly Go's LIFO
 // defer-during-panic semantics with no defer-chain bookkeeping.
+//
+// ArgTypes is the Go type of each argument of Call, as *types.Info
+// gives it (an entry is nil for a type the IR does not model, and the
+// slice is nil without type info). The emitter evaluates the arguments
+// into captures of these types when the defer statement runs.
+//
+// Locals names the variables of the enclosing function's body that the
+// deferred call reaches when it runs at exit (a deferred literal's
+// captures, or a local bound to a literal used as the callee); its
+// arguments are evaluated at the defer statement and do not count. The
+// translator guarantees each is declared in the function's top-level
+// block; the emitter checks that each is declared in the function's
+// declarative region, which is where the deferred call is hoisted to.
 type DeferStmt struct {
-	Call Stmt
+	Call     Stmt
+	ArgTypes []Type
+	Locals   []string
 }
 
 func (*DeferStmt) irStmt()          {}
 func (*DeferStmt) NodeKind() string { return "DeferStmt" }
+
+// FuncLit is a Go function literal that cannot outlive the frame that
+// creates it (ADR-0013 decisions 1 and 2): the operand of a `defer`,
+// called immediately (`func(){…}()`), or bound once to a local that is
+// only ever called. Every other literal escapes and is rejected by the
+// translator, so the emitter lowers each FuncLit to a nested Ada
+// subprogram that reaches the enclosing variables by up-level access
+// (capture by reference).
+//
+// Name is the subprogram's Go-side name: the local's name for a bound
+// literal, else the hidden FuncLitName(n).
+type FuncLit struct {
+	Name    string
+	Params  []*Param
+	Results []*Param
+	Body    []Stmt
+}
+
+func (*FuncLit) irExpr() {}
+
+// NodeKind implements Node.
+func (*FuncLit) NodeKind() string { return "FuncLit" }
+
+// funcLitPrefix starts the hidden name of an unbound function literal;
+// like initFuncPrefix, `·` keeps it out of the Go identifier space.
+const funcLitPrefix = "gada·Lit_"
+
+// FuncLitName is the IR name of the file's n-th unbound function
+// literal (1-based, in translation order).
+func FuncLitName(n int) string { return fmt.Sprintf("%s%d", funcLitPrefix, n) }
 
 // GoStmt is Go `go f(args)`. Same Call-as-Stmt shape as DeferStmt
 // because Go's grammar accepts any call expression after either
@@ -604,6 +738,20 @@ func (*BuiltinCall) irExpr()          {}
 func (*BuiltinCall) irStmt()          {}
 func (*BuiltinCall) NodeKind() string { return "BuiltinCall" }
 
+// Convert is a Go conversion `T(x)` between numeric types: To is T,
+// From the operand's type (both from *types.Info). Integer conversions
+// truncate or sign-extend and never panic (ADR-0012 decision 4).
+type Convert struct {
+	X    Expr
+	To   Type
+	From Type
+}
+
+func (*Convert) irExpr() {}
+
+// NodeKind returns the JSON envelope tag for Convert.
+func (*Convert) NodeKind() string { return "Convert" }
+
 // Type is the sealed interface for type references. Phase 1 covers
 // the four Go basic types the corpus uses; named, struct, slice,
 // map, channel, and function types arrive in later phases.
@@ -612,8 +760,13 @@ type Type interface {
 	NodeKind() string
 }
 
-// IntType is Go `int` (translates to Ada `Integer`).
-type IntType struct{}
+// IntType is a Go integer type other than byte/uint8: Kind is "" for
+// `int` and otherwise the Go type name ("int8", "int16", "int32" — also
+// `rune` —, "int64", "uint", "uint16", "uint32", "uint64", "uintptr").
+// Each maps to its own Gada.Core.Ints type (ADR-0012).
+type IntType struct {
+	Kind string
+}
 
 func (*IntType) irType()          {}
 func (*IntType) NodeKind() string { return "IntType" }
@@ -656,6 +809,16 @@ func (*ErrorType) irType() {}
 
 // NodeKind returns the JSON envelope tag for ErrorType.
 func (*ErrorType) NodeKind() string { return "ErrorType" }
+
+// AnyType is Go's empty interface (`any`, `interface{}`) as a value
+// type: the value recover() returns and panic() takes. Translates to
+// Gada.Std.Any_Values.Any_Value (a dynamic type plus a value, or nil).
+type AnyType struct{}
+
+func (*AnyType) irType() {}
+
+// NodeKind returns the JSON envelope tag for AnyType.
+func (*AnyType) NodeKind() string { return "AnyType" }
 
 // NamedType is a reference to a defined type by name — a struct or
 // interface declared elsewhere in the file (`type Point struct {…}`,
@@ -793,6 +956,12 @@ func unmarshalDecl(raw json.RawMessage) (Decl, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "VarDecl":
+		var n VarDecl
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	default:
 		return nil, fmt.Errorf("ir: unknown decl kind %q", env.Kind)
 	}
@@ -850,6 +1019,12 @@ func unmarshalStmt(raw json.RawMessage) (Stmt, error) {
 		return &n, nil
 	case "RangeStmt":
 		var n RangeStmt
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
+	case "Branch":
+		var n Branch
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, err
 		}
@@ -975,6 +1150,12 @@ func unmarshalExpr(raw json.RawMessage) (Expr, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "Convert":
+		var n Convert
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	case "MapLit":
 		var n MapLit
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -995,6 +1176,12 @@ func unmarshalExpr(raw json.RawMessage) (Expr, error) {
 			return nil, err
 		}
 		return &n, nil
+	case "FuncLit":
+		var n FuncLit
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &n, nil
 	default:
 		return nil, fmt.Errorf("ir: unknown expr kind %q", env.Kind)
 	}
@@ -1009,7 +1196,13 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 	}
 	switch env.Kind {
 	case "IntType":
-		return &IntType{}, nil
+		var n struct {
+			Kind string `json:"intKind"`
+		}
+		if err := json.Unmarshal(raw, &n); err != nil {
+			return nil, err
+		}
+		return &IntType{Kind: n.Kind}, nil
 	case "StringType":
 		return &StringType{}, nil
 	case "BoolType":
@@ -1020,6 +1213,8 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 		return &ByteType{}, nil
 	case "ErrorType":
 		return &ErrorType{}, nil
+	case "AnyType":
+		return &AnyType{}, nil
 	case "NamedType":
 		var n NamedType
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -1069,6 +1264,27 @@ func unmarshalType(raw json.RawMessage) (Type, error) {
 
 // unmarshalStmtList preserves the nil-vs-empty distinction so
 // round-trips remain reflect.DeepEqual-stable.
+// unmarshalNullableTypes decodes a type list whose entries may be JSON
+// null (an unknown or not-applicable type).
+func unmarshalNullableTypes(raws []json.RawMessage) ([]Type, error) {
+	if raws == nil {
+		return nil, nil
+	}
+	out := make([]Type, 0, len(raws))
+	for _, r := range raws {
+		if string(r) == "null" {
+			out = append(out, nil)
+			continue
+		}
+		t, err := unmarshalType(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func unmarshalStmtList(raws []json.RawMessage) ([]Stmt, error) {
 	if raws == nil {
 		return nil, nil
@@ -1213,6 +1429,39 @@ func (f *Function) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON encodes a FuncLit with its "kind" envelope tag.
+func (f *FuncLit) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind    string   `json:"kind"`
+		Name    string   `json:"name"`
+		Params  []*Param `json:"params"`
+		Results []*Param `json:"results"`
+		Body    []Stmt   `json:"body"`
+	}{"FuncLit", f.Name, f.Params, f.Results, f.Body})
+}
+
+// UnmarshalJSON decodes a FuncLit, its body through the stmt envelope.
+func (f *FuncLit) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Name    string            `json:"name"`
+		Params  []*Param          `json:"params"`
+		Results []*Param          `json:"results"`
+		Body    []json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	f.Name = aux.Name
+	f.Params = aux.Params
+	f.Results = aux.Results
+	body, err := unmarshalStmtList(aux.Body)
+	if err != nil {
+		return err
+	}
+	f.Body = body
+	return nil
+}
+
 func (r *Receiver) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Kind    string `json:"kind"`
@@ -1276,11 +1525,13 @@ func (p *Param) UnmarshalJSON(b []byte) error {
 
 func (a *Assign) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind   string `json:"kind"`
-		LHS    []Expr `json:"lhs"`
-		Define bool   `json:"define"`
-		RHS    []Expr `json:"rhs"`
-	}{"Assign", a.LHS, a.Define, a.RHS})
+		Kind       string `json:"kind"`
+		LHS        []Expr `json:"lhs"`
+		Define     bool   `json:"define"`
+		RHS        []Expr `json:"rhs"`
+		Types      []Type `json:"types,omitempty"`
+		Redeclared []bool `json:"redeclared,omitempty"`
+	}{"Assign", a.LHS, a.Define, a.RHS, a.Types, a.Redeclared})
 }
 
 func (a *Assign) UnmarshalJSON(b []byte) error {
@@ -1288,11 +1539,19 @@ func (a *Assign) UnmarshalJSON(b []byte) error {
 		LHS    []json.RawMessage `json:"lhs"`
 		Define bool              `json:"define"`
 		RHS    []json.RawMessage `json:"rhs"`
+		Types  []json.RawMessage `json:"types"`
+		Redecl []bool            `json:"redeclared"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	a.Define = aux.Define
+	a.Redeclared = aux.Redecl
+	types, err := unmarshalNullableTypes(aux.Types)
+	if err != nil {
+		return err
+	}
+	a.Types = types
 	lhs, err := unmarshalExprList(aux.LHS)
 	if err != nil {
 		return err
@@ -1312,11 +1571,13 @@ func (s *If) MarshalJSON() ([]byte, error) {
 		Cond Expr   `json:"cond"`
 		Then []Stmt `json:"then"`
 		Else []Stmt `json:"else"`
-	}{"If", s.Cond, s.Then, s.Else})
+		Init Stmt   `json:"init,omitempty"`
+	}{"If", s.Cond, s.Then, s.Else, s.Init})
 }
 
 func (s *If) UnmarshalJSON(b []byte) error {
 	var aux struct {
+		Init json.RawMessage   `json:"init"`
 		Cond json.RawMessage   `json:"cond"`
 		Then []json.RawMessage `json:"then"`
 		Else []json.RawMessage `json:"else"`
@@ -1324,6 +1585,11 @@ func (s *If) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	init, err := unmarshalOptionalStmt(aux.Init)
+	if err != nil {
+		return err
+	}
+	s.Init = init
 	cond, err := unmarshalOptionalExpr(aux.Cond)
 	if err != nil {
 		return err
@@ -1409,11 +1675,13 @@ func (s *Return) UnmarshalJSON(b []byte) error {
 
 func (s *Call) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind        string `json:"kind"`
-		Fun         Expr   `json:"fun"`
-		Args        []Expr `json:"args"`
-		ResultTypes []Type `json:"resultTypes,omitempty"`
-	}{"Call", s.Fun, s.Args, s.ResultTypes})
+		Kind        string   `json:"kind"`
+		Fun         Expr     `json:"fun"`
+		Args        []Expr   `json:"args"`
+		ResultTypes []Type   `json:"resultTypes,omitempty"`
+		ParamTypes  []Type   `json:"paramTypes,omitempty"`
+		Lit         *FuncLit `json:"lit,omitempty"`
+	}{"Call", s.Fun, s.Args, s.ResultTypes, s.ParamTypes, s.Lit})
 }
 
 func (s *Call) UnmarshalJSON(b []byte) error {
@@ -1421,10 +1689,13 @@ func (s *Call) UnmarshalJSON(b []byte) error {
 		Fun         json.RawMessage   `json:"fun"`
 		Args        []json.RawMessage `json:"args"`
 		ResultTypes []json.RawMessage `json:"resultTypes"`
+		ParamTypes  []json.RawMessage `json:"paramTypes"`
+		Lit         *FuncLit          `json:"lit"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	s.Lit = aux.Lit
 	fun, err := unmarshalOptionalExpr(aux.Fun)
 	if err != nil {
 		return err
@@ -1441,6 +1712,17 @@ func (s *Call) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		s.ResultTypes = append(s.ResultTypes, t)
+	}
+	for _, pt := range aux.ParamTypes {
+		if string(pt) == "null" {
+			s.ParamTypes = append(s.ParamTypes, nil)
+			continue
+		}
+		t, err := unmarshalType(pt)
+		if err != nil {
+			return err
+		}
+		s.ParamTypes = append(s.ParamTypes, t)
 	}
 	return nil
 }
@@ -1514,19 +1796,28 @@ func (e *BinOp) MarshalJSON() ([]byte, error) {
 		Op   string `json:"op"`
 		X    Expr   `json:"x"`
 		Y    Expr   `json:"y"`
-	}{"BinOp", e.Op, e.X, e.Y})
+		Type Type   `json:"type,omitempty"`
+	}{"BinOp", e.Op, e.X, e.Y, e.Type})
 }
 
 func (e *BinOp) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Op string          `json:"op"`
-		X  json.RawMessage `json:"x"`
-		Y  json.RawMessage `json:"y"`
+		Op   string          `json:"op"`
+		X    json.RawMessage `json:"x"`
+		Y    json.RawMessage `json:"y"`
+		Type json.RawMessage `json:"type"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
 	e.Op = aux.Op
+	if len(aux.Type) > 0 {
+		t, err := unmarshalType(aux.Type)
+		if err != nil {
+			return err
+		}
+		e.Type = t
+	}
 	x, err := unmarshalOptionalExpr(aux.X)
 	if err != nil {
 		return err
@@ -1596,8 +1887,15 @@ func (e *Selector) UnmarshalJSON(b []byte) error {
 // `{"kind":"<TypeName>"}`. They have no UnmarshalJSON: the dispatcher
 // in unmarshalType constructs them directly.
 
-func (*IntType) MarshalJSON() ([]byte, error) {
-	return []byte(`{"kind":"IntType"}`), nil
+// MarshalJSON emits IntType; plain `int` keeps the payload-free form.
+func (t *IntType) MarshalJSON() ([]byte, error) {
+	if t.Kind == "" {
+		return []byte(`{"kind":"IntType"}`), nil
+	}
+	return json.Marshal(struct {
+		Kind    string `json:"kind"`
+		IntKind string `json:"intKind"`
+	}{"IntType", t.Kind})
 }
 
 func (*StringType) MarshalJSON() ([]byte, error) {
@@ -1620,6 +1918,11 @@ func (*ByteType) MarshalJSON() ([]byte, error) {
 // MarshalJSON emits the payload-free JSON envelope for ErrorType.
 func (*ErrorType) MarshalJSON() ([]byte, error) {
 	return []byte(`{"kind":"ErrorType"}`), nil
+}
+
+// MarshalJSON emits the payload-free JSON envelope for AnyType.
+func (*AnyType) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"AnyType"}`), nil
 }
 
 func (t *NamedType) MarshalJSON() ([]byte, error) {
@@ -1831,6 +2134,43 @@ func (d *TypeDecl) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	d.Underlying = u
+	return nil
+}
+
+// MarshalJSON encodes a VarDecl with its "VarDecl" kind tag.
+func (d *VarDecl) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind  string `json:"kind"`
+		Name  string `json:"name"`
+		Type  Type   `json:"type"`
+		Value Expr   `json:"value,omitempty"`
+	}{"VarDecl", d.Name, d.Type, d.Value})
+}
+
+// UnmarshalJSON decodes a VarDecl; the type is required.
+func (d *VarDecl) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Name  string          `json:"name"`
+		Type  json.RawMessage `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	d.Name = aux.Name
+	if len(aux.Type) == 0 || string(aux.Type) == "null" {
+		return fmt.Errorf("ir: VarDecl %q missing type", aux.Name)
+	}
+	t, err := unmarshalType(aux.Type)
+	if err != nil {
+		return err
+	}
+	d.Type = t
+	v, err := unmarshalOptionalExpr(aux.Value)
+	if err != nil {
+		return err
+	}
+	d.Value = v
 	return nil
 }
 
@@ -2196,8 +2536,9 @@ func (s *RangeStmt) MarshalJSON() ([]byte, error) {
 		ValueName string `json:"valueName"`
 		Define    bool   `json:"define"`
 		X         Expr   `json:"x"`
+		XType     Type   `json:"xType,omitempty"`
 		Body      []Stmt `json:"body"`
-	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.Body})
+	}{"RangeStmt", s.KeyName, s.ValueName, s.Define, s.X, s.XType, s.Body})
 }
 
 func (s *RangeStmt) UnmarshalJSON(b []byte) error {
@@ -2206,10 +2547,18 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 		ValueName string            `json:"valueName"`
 		Define    bool              `json:"define"`
 		X         json.RawMessage   `json:"x"`
+		XType     json.RawMessage   `json:"xType"`
 		Body      []json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
+	}
+	if len(aux.XType) != 0 && string(aux.XType) != "null" {
+		t, err := unmarshalType(aux.XType)
+		if err != nil {
+			return err
+		}
+		s.XType = t
 	}
 	s.KeyName = aux.KeyName
 	s.ValueName = aux.ValueName
@@ -2227,20 +2576,51 @@ func (s *RangeStmt) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (s *DeferStmt) MarshalJSON() ([]byte, error) {
+// MarshalJSON encodes a Branch with its kind envelope.
+func (s *Branch) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		Call Stmt   `json:"call"`
-	}{"DeferStmt", s.Call})
+		Kind  string `json:"kind"`
+		Tok   string `json:"tok"`
+		Label string `json:"label,omitempty"`
+	}{"Branch", s.Tok, s.Label})
 }
 
-func (s *DeferStmt) UnmarshalJSON(b []byte) error {
+// UnmarshalJSON decodes a Branch, rejecting a tok other than break or
+// continue.
+func (s *Branch) UnmarshalJSON(b []byte) error {
 	var aux struct {
-		Call json.RawMessage `json:"call"`
+		Tok   string `json:"tok"`
+		Label string `json:"label"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
+	if aux.Tok != "break" && aux.Tok != "continue" {
+		return fmt.Errorf("ir: Branch tok %q is not break or continue", aux.Tok)
+	}
+	s.Tok, s.Label = aux.Tok, aux.Label
+	return nil
+}
+
+func (s *DeferStmt) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind     string   `json:"kind"`
+		Call     Stmt     `json:"call"`
+		ArgTypes []Type   `json:"argTypes,omitempty"`
+		Locals   []string `json:"locals,omitempty"`
+	}{"DeferStmt", s.Call, s.ArgTypes, s.Locals})
+}
+
+func (s *DeferStmt) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		Call     json.RawMessage   `json:"call"`
+		ArgTypes []json.RawMessage `json:"argTypes"`
+		Locals   []string          `json:"locals"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	s.Locals = aux.Locals
 	if len(aux.Call) == 0 || string(aux.Call) == "null" {
 		return fmt.Errorf("ir: DeferStmt missing call")
 	}
@@ -2249,6 +2629,17 @@ func (s *DeferStmt) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	s.Call = c
+	for _, raw := range aux.ArgTypes {
+		if string(raw) == "null" {
+			s.ArgTypes = append(s.ArgTypes, nil)
+			continue
+		}
+		t, err := unmarshalType(raw)
+		if err != nil {
+			return err
+		}
+		s.ArgTypes = append(s.ArgTypes, t)
+	}
 	return nil
 }
 
@@ -2548,5 +2939,48 @@ func (s *SelectStmt) UnmarshalJSON(b []byte) error {
 		cases = append(cases, sc)
 	}
 	s.Cases = cases
+	return nil
+}
+
+// MarshalJSON emits a Convert with its operand and both types.
+func (e *Convert) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		X    Expr   `json:"x"`
+		To   Type   `json:"to"`
+		From Type   `json:"from"`
+	}{"Convert", e.X, e.To, e.From})
+}
+
+// UnmarshalJSON decodes a Convert; x and to are required.
+func (e *Convert) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		X    json.RawMessage `json:"x"`
+		To   json.RawMessage `json:"to"`
+		From json.RawMessage `json:"from"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if len(aux.X) == 0 || string(aux.X) == "null" ||
+		len(aux.To) == 0 || string(aux.To) == "null" {
+		return fmt.Errorf("ir: Convert missing x or to")
+	}
+	x, err := unmarshalExpr(aux.X)
+	if err != nil {
+		return err
+	}
+	to, err := unmarshalType(aux.To)
+	if err != nil {
+		return err
+	}
+	e.X, e.To = x, to
+	if len(aux.From) > 0 && string(aux.From) != "null" {
+		from, err := unmarshalType(aux.From)
+		if err != nil {
+			return err
+		}
+		e.From = from
+	}
 	return nil
 }

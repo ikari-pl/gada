@@ -23,10 +23,12 @@
 --     Make (Ctx_Pong, Pong'Access);
 --     Switch_To (Ctx_Pong);   --  Pong starts running here.
 --
---  Single-thread caveat: libco's default build is per-OS-thread.
---  Contexts created on one Ada task cannot be switched to from
---  another. Cross-thread coordination is the Phase 3 scheduler's
---  job; Context itself stays thread-bound.
+--  Threads: a context runs on one OS thread at a time, and Active is
+--  per thread (libco is built with LIBCO_MP). A context that has
+--  switched away may be switched to from another thread
+--  (Test_Context_Moves_Between_Threads; ADR-0014, item 1). Making
+--  sure it has finished switching away first is the caller's job:
+--  the scheduler does it with its park protocol.
 
 with System;
 
@@ -51,6 +53,12 @@ package Gada.Async.Context is
    --  later make this configurable per-spawn). Entry_Point runs only
    --  when the context is first switched to; Make itself does not
    --  transfer control.
+   --
+   --  Collector: call Gada.Core.Memory.Initialize on the main thread
+   --  before the first Make (Scheduler.Init does). A thread that runs
+   --  coroutines holding collected memory must be registered
+   --  (Gada.Core.Memory.Register_Thread; scheduler workers are): the
+   --  stacks of an unregistered thread's coroutines are not scanned.
    procedure Make
      (C           : out Context;
       Entry_Point : Entry_Procedure;
@@ -68,7 +76,8 @@ package Gada.Async.Context is
    --  Suspend the caller and resume Target. Returns when some other
    --  context switches back. Switching to the active context is a
    --  no-op (libco swaps to itself); switching to Null_Context is a
-   --  precondition violation.
+   --  precondition violation. It takes no lock: a collection may stop the
+   --  thread anywhere in it.
    procedure Switch_To (Target : Context)
      with Pre => Target /= Null_Context;
 
@@ -76,7 +85,8 @@ package Gada.Async.Context is
    --  Calling Free on Null_Context is a no-op (idempotent
    --  half-init / half-teardown). Calling Free on the active context
    --  is a precondition violation — libco would free its own stack
-   --  out from under the running code.
+   --  out from under the running code. Free a context that has run on
+   --  the thread that ran it, as the scheduler's workers do.
    procedure Free (C : in out Context)
      with Pre => C = Null_Context or else C /= Active;
 

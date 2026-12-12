@@ -196,14 +196,24 @@ func TestErrorCases(t *testing.T) {
 		// Top-level constructs. (`type` declarations are supported as of
 		// Phase 4 — see the type_decl corpus fixture and the two cases
 		// below — so only var / const remain deferred.)
-		{"top var", `package p; var x = 1`, "Phase 1"},
-		{"top const", `package p; const c = 1`, "Phase 1"},
+		{"top var without info", `package p; var x = 1`, "needs *types.Info"},
+		{"top const without info", `package p; const c = 1`, "needs *types.Info"},
+		{"local const without info", `package p
+func f() { const c = 1 }`, "const with type information"},
 		// A type decl whose underlying type emit can't render yet rejects
 		// at transType rather than producing a half-formed TypeDecl.
 		{"type decl func underlying", `package p
 type Handler func()`, "unsupported type expr"},
 		{"struct embedded field", `package p
 type E struct{ int }`, "embedded/anonymous struct fields"},
+		// A defined type over a sized/unsigned integer kind has no Ada
+		// type yet; its uses would silently become Go int.
+		{"defined int16 type", `package p
+type Celsius int16`, "a defined type over int16 is not supported yet"},
+		{"defined uint64 type", `package p
+type Big uint64`, "over uint64"},
+		{"defined byte type", `package p
+type B byte`, "over byte"},
 		{"embedded interface", `package p
 type RW interface{ Reader }`, "embedded interfaces not supported"},
 		{"interface method bad param", `package p
@@ -211,12 +221,20 @@ type I interface{ M(x complex128) }`, "unsupported type"},
 		{"interface method bad result", `package p
 type I interface{ M() complex128 }`, "unsupported type"},
 		// Statement-level features that are out of Phase 1 scope.
-		{"compound assign", `package p
-func f() { x := 1; x += 1 }`, "assign token"},
-		{"increment stmt", `package p
-func f() { x := 1; x++ }`, "unsupported stmt"},
-		{"if init", `package p
-func f() { if x := 1; x > 0 {} }`, "if-with-init"},
+		{"compound assign multi", `package p
+func f() { x, y := 1, 2; x, y += 1, 2 }`, "exactly one operand"},
+		{"increment of call operand", `package p
+func g() int { return 0 }
+func f(a []int) { a[g()]++ }`, "evaluated twice"},
+		{"compound assign to call operand", `package p
+func g() int { return 0 }
+func f(a []int) { a[g()] += 2 }`, "evaluated twice"},
+		{"compound assign bad rhs", `package p
+func f() { x := 1; x += 1i }`, "literal kind"},
+		{"increment bad operand", `package p
+func f() { (1i)++ }`, "literal kind"},
+		{"if init bad stmt", `package p
+func f() { if x := 1i; true {} }`, "literal kind"},
 		{"go with bad call subexpr", `package p
 func f() { go g(1i) }`, "literal kind"},
 		{"go panic with bad subexpr", `package p
@@ -353,9 +371,9 @@ func f() { []int{1i} = nil }`, "literal kind"},
 		{"if cond err", `package p
 func f() { if 1i {} }`, "literal kind"},
 		{"if then err", `package p
-func f() { if true { x++ } }`, "unsupported stmt"},
+func f() { if true { goto L } }`, "goto is not supported yet"},
 		{"if else block err", `package p
-func f() { if true {} else { x++ } }`, "unsupported stmt"},
+func f() { if true {} else { goto L } }`, "goto is not supported yet"},
 		{"if nested else err", `package p
 func f() { if true {} else if 1i {} }`, "literal kind"},
 		{"for init err", `package p
@@ -365,12 +383,12 @@ func f() { for ; 1i; {} }`, "literal kind"},
 		{"for post err", `package p
 func f() { for ; ; x = 1i {} }`, "literal kind"},
 		{"for body err", `package p
-func f() { for { x++ } }`, "unsupported stmt"},
+func f() { for { goto L } }`, "goto is not supported yet"},
 		// Range-statement edge cases.
 		{"range x bad", `package p
 func f() { for k := range (1i) { _ = k } }`, "literal kind"},
 		{"range body err", `package p
-func f(m map[int]int) { for range m { x++ } }`, "unsupported stmt"},
+func f(m map[int]int) { for range m { goto L } }`, "goto is not supported yet"},
 	}
 
 	for _, tc := range cases {
@@ -671,15 +689,19 @@ func TestTransStructTypeNilFields(t *testing.T) {
 func TestUnsupportedBuiltinTypes(t *testing.T) {
 	t.Parallel()
 	denied := []string{
-		"int8", "int16", "int32", "int64",
-		"uint", "uint16", "uint32", "uint64", "uintptr",
-		"rune", "float32", "complex64", "complex128",
+		"float32", "complex64", "complex128",
 		"any", "comparable",
 	}
 	// Phase 5 wave 1 promotes byte/uint8 (→ ByteType) and error
 	// (→ ErrorType) from the denylist to supported types.
+	// The numeric-types item promotes every sized integer kind
+	// (ADR-0012), rune included, to IntType.
 	supported := map[string]string{
 		"byte": "ByteType", "uint8": "ByteType", "error": "ErrorType",
+		"int8": "IntType", "int16": "IntType", "int32": "IntType",
+		"int64": "IntType", "uint": "IntType", "uint16": "IntType",
+		"uint32": "IntType", "uint64": "IntType", "uintptr": "IntType",
+		"rune": "IntType",
 	}
 	for name, want := range supported {
 		name, want := name, want

@@ -18,8 +18,8 @@ package body Deadlock_Suite is
    package Time renames Gada.Std.Time;
    use type Time.Duration;
 
-   package Unb is new Gada.Async.Channels.Unbounded (Integer);
-   package Bnd is new Gada.Async.Channels.Bounded (Integer);
+   package Unb is new Gada.Async.Channels.Unbounded (Integer, 0);
+   package Bnd is new Gada.Async.Channels.Bounded (Integer, 0);
    package Sel is new Gada.Async.Selector
      (Element_Type => Integer, Default_Element => 0, Bnd => Bnd);
 
@@ -70,6 +70,8 @@ package body Deadlock_Suite is
                         "pending timer / live goroutine: no report");
       Register_Routine (T, Test_Disabled_And_Returning_Handler'Access,
                         "detection off by default; handler return");
+      Register_Routine (T, Test_Block_Forever'Access,
+                        "main select {}: blocks, then deadlock exit 2");
    end Register_Tests;
 
    procedure Test_Unbounded_Receive (T : in out
@@ -233,5 +235,26 @@ package body Deadlock_Suite is
       end;
       Assert (Last_Code = 2, "select reported before raising");
    end Test_Disabled_And_Returning_Handler;
+
+   --  Go's `select {}` in main: it never completes, so once nothing can
+   --  make progress main ends in the deadlock report (exit 2); under a
+   --  returning exit handler Block_Forever returns.
+   procedure Test_Block_Forever (T : in out
+      AUnit.Test_Cases.Test_Case'Class) is
+   begin
+      Arm;
+      begin
+         Scheduler.Block_Forever;
+         Assert (False, "select {} with nothing else alive must report");
+      exception
+         when Exit_Called =>
+            null;
+      end;
+      Assert (Last_Code = 2, "select {} deadlock exits 2");
+      Last_Code := -1;
+      Process.Set_Exit_Handler (Record_Only'Access);
+      Scheduler.Block_Forever;
+      Assert (Last_Code = 2, "returning handler: reported, then returns");
+   end Test_Block_Forever;
 
 end Deadlock_Suite;

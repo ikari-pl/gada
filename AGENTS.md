@@ -193,7 +193,10 @@ When picking up a task:
    (`make coverage-gate`). Both must be green.
 
 6. **Mark the item `[x]`** in the relevant phase file under
-   `roadmap/`. Commit. Commit message format:
+   `roadmap/`. If the item changes what a user can do, or how GADA
+   differs from Go, update `docs/index.md` (the GitHub Pages site) in
+   the same PR, including the conformance pass count and its
+   *Last updated* line. Commit. Commit message format:
 
    ```
    <area>: <one-line summary>

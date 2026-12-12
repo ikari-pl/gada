@@ -151,7 +151,7 @@ package body Gada.Std.Http is
             Append (Acc, Byte_Vectors.Element (Buf, I));
          end loop;
          Hd := Index (Acc, CRLF & CRLF);
-         exit when Hd > 0;
+         exit when Hd in 1 .. 1_048_576;  --  else too large (below)
          if Length (Acc) > 1_048_576 then
             Err := New_K ("http: header section too large");
             return;

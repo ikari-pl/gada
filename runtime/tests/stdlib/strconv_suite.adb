@@ -6,10 +6,12 @@ with AUnit.Assertions; use AUnit.Assertions;
 with Ada.Strings.Unbounded;
 with Ada.Unchecked_Conversion;
 with Interfaces;
+with Gada.Core.Ints;
 with Gada.Std.Errors;
 with Gada.Std.Strconv; use Gada.Std.Strconv;
 
 use type Gada.Std.Errors.Error_Access;
+use type Gada.Core.Ints.Int;
 
 package body Strconv_Suite is
 
@@ -51,12 +53,17 @@ package body Strconv_Suite is
       Assert (Itoa (0) = "0", "Itoa 0");
       Assert (Itoa (42) = "42", "Itoa 42");
       Assert (Itoa (-7) = "-7", "Itoa -7");
-      Assert (Itoa (Integer'Last) = "2147483647", "Itoa Integer'Last");
-      Assert (Itoa (Integer'First) = "-2147483648", "Itoa Integer'First");
+      --  Go int's full range (64 bits on the hosts we test), not
+      --  Integer's: 1 << 40 is an ordinary int.
+      Assert (Itoa (2 ** 40) = "1099511627776", "Itoa 1<<40");
+      Assert (Itoa (Gada.Core.Ints.Int'Last) = "9223372036854775807",
+              "Itoa Int'Last");
+      Assert (Itoa (Gada.Core.Ints.Int'First) = "-9223372036854775808",
+              "Itoa Int'First");
    end Test_Itoa;
 
    procedure Test_Atoi_Ok (T : in out AUnit.Test_Cases.Test_Case'Class) is
-      V : Integer;
+      V : Gada.Core.Ints.Int;
       E : Errors.Error_Access;
    begin
       Atoi ("42", V, E);
@@ -67,14 +74,21 @@ package body Strconv_Suite is
       Assert (V = 13 and E = Errors.No_Error, "Atoi +13");
       Atoi ("007", V, E);
       Assert (V = 7 and E = Errors.No_Error, "Atoi 007 = 7");
-      Atoi ("2147483647", V, E);
-      Assert (V = Integer'Last and E = Errors.No_Error, "Atoi max ok");
-      Atoi ("-2147483648", V, E);
-      Assert (V = Integer'First and E = Errors.No_Error, "Atoi min ok");
+      Atoi ("5000000000", V, E);
+      Assert (V = 5_000_000_000 and E = Errors.No_Error,
+              "Atoi beyond Integer ok");
+      Atoi ("9223372036854775807", V, E);
+      Assert (V = Gada.Core.Ints.Int'Last and E = Errors.No_Error,
+              "Atoi max ok");
+      Atoi ("-9223372036854775808", V, E);
+      Assert (V = Gada.Core.Ints.Int'First and E = Errors.No_Error,
+              "Atoi min ok");
+      Atoi ("-0", V, E);
+      Assert (V = 0 and E = Errors.No_Error, "Atoi -0 = 0");
    end Test_Atoi_Ok;
 
    procedure Test_Atoi_Syntax (T : in out AUnit.Test_Cases.Test_Case'Class) is
-      V : Integer;
+      V : Gada.Core.Ints.Int;
       E : Errors.Error_Access;
    begin
       Atoi ("", V, E);
@@ -94,18 +108,21 @@ package body Strconv_Suite is
    end Test_Atoi_Syntax;
 
    procedure Test_Atoi_Range (T : in out AUnit.Test_Cases.Test_Case'Class) is
-      V : Integer;
+      V : Gada.Core.Ints.Int;
       E : Errors.Error_Access;
    begin
       Atoi ("99999999999999999999", V, E);
-      Assert (V = Integer'Last, "overflow clamps to max");
+      Assert (V = Gada.Core.Ints.Int'Last, "overflow clamps to max");
       Assert (Errors.Is_K (E, Err_Range), "overflow: Is Err_Range");
       Atoi ("-99999999999999999999", V, E);
-      Assert (V = Integer'First, "underflow clamps to min");
+      Assert (V = Gada.Core.Ints.Int'First, "underflow clamps to min");
       Assert (Errors.Is_K (E, Err_Range), "underflow: Is Err_Range");
-      Atoi ("2147483648", V, E);
-      Assert (V = Integer'Last and Errors.Is_K (E, Err_Range),
+      Atoi ("9223372036854775808", V, E);
+      Assert (V = Gada.Core.Ints.Int'Last and Errors.Is_K (E, Err_Range),
               "max+1 clamps with Err_Range");
+      Atoi ("-9223372036854775809", V, E);
+      Assert (V = Gada.Core.Ints.Int'First and Errors.Is_K (E, Err_Range),
+              "min-1 clamps with Err_Range");
    end Test_Atoi_Range;
 
    procedure Test_Format_Float_G (T : in out
@@ -411,7 +428,7 @@ package body Strconv_Suite is
 
    procedure Test_Num_Error_Is_As (T : in out
       AUnit.Test_Cases.Test_Case'Class) is
-      V : Integer;
+      V : Gada.Core.Ints.Int;
       E : Errors.Error_Access;
       Tgt : aliased Num_Error;
       TA  : constant access Errors.Error'Class := Tgt'Access;

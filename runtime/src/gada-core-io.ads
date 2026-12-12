@@ -14,7 +14,10 @@
 --  Layering: `Gada.Core.IO` lives strictly in the *Core* layer (see
 --  `AGENTS.md` §"The runtime is layered"), so it must not pull in
 --  `Gada.Async` or `Gada.Reflect`. Standard-library `Ada.Text_IO` (and
---  `Ada.Strings.Fixed` for integer trimming) are the only dependencies.
+--  `Ada.Strings.Fixed` for integer trimming) are the only dependencies,
+--  plus `Gada.Core.Ints` for the Go integer kinds (ADR-0012).
+
+with Gada.Core.Ints;
 
 package Gada.Core.IO is
 
@@ -31,6 +34,41 @@ package Gada.Core.IO is
    --  `fmt.Println` prints bare digits, so this trims that blank.
    --  Negative values keep their `-` (there is no leading blank to
    --  trim).
+
+   --  One overload per Go integer kind (docs/adr/0012): the decimal
+   --  value with no leading blank, as Go's `fmt.Println` prints every
+   --  integer type. The emitter types each operand, so an integer
+   --  literal argument is qualified (`Gada.Core.Ints.Int'(5)`) and
+   --  never ambiguous between these and Print (Integer).
+   procedure Print (Item : Gada.Core.Ints.Int);
+   procedure Print (Item : Gada.Core.Ints.Int8);
+   procedure Print (Item : Gada.Core.Ints.Int16);
+   procedure Print (Item : Gada.Core.Ints.Int32);
+   procedure Print (Item : Gada.Core.Ints.Int64);
+   procedure Print (Item : Gada.Core.Ints.Uint);
+   procedure Print (Item : Gada.Core.Ints.Uint8);
+   procedure Print (Item : Gada.Core.Ints.Uint16);
+   procedure Print (Item : Gada.Core.Ints.Uint32);
+   procedure Print (Item : Gada.Core.Ints.Uint64);
+   procedure Print (Item : Gada.Core.Ints.Uintptr);
+
+   --  The text the matching Print writes, as a String. fmt.Println
+   --  evaluates every operand before printing any (an operand that
+   --  panics prints nothing), so the compiler renders operands that
+   --  can raise through these first, then prints the strings.
+   function Image (Text : String) return String;
+   function Image (Item : Integer) return String;
+   function Image (Item : Gada.Core.Ints.Int) return String;
+   function Image (Item : Gada.Core.Ints.Int8) return String;
+   function Image (Item : Gada.Core.Ints.Int16) return String;
+   function Image (Item : Gada.Core.Ints.Int32) return String;
+   function Image (Item : Gada.Core.Ints.Int64) return String;
+   function Image (Item : Gada.Core.Ints.Uint) return String;
+   function Image (Item : Gada.Core.Ints.Uint8) return String;
+   function Image (Item : Gada.Core.Ints.Uint16) return String;
+   function Image (Item : Gada.Core.Ints.Uint32) return String;
+   function Image (Item : Gada.Core.Ints.Uint64) return String;
+   function Image (Item : Gada.Core.Ints.Uintptr) return String;
 
    procedure New_Line;
    --  Write a single line terminator (LF on Unix) to the current

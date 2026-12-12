@@ -76,6 +76,11 @@ in `Gada.Async`:
    - Goroutine stacks are registered with libgc as alternate
      scanning roots when the goroutine is suspended (per
      [[0003-gc-boehm-for-v1]]).
+   - *Amended 2026-12-02:* the protocol actually built is in
+     [[0013-closure-representation]], "Collector roots" (a root hook
+     plus the live stack reported at each switch). The stack-overflow
+     check above is not built: see `docs/imperfections.md`, "Goroutine
+     stacks are a fixed 256 KiB with no guard page".
 
 2. **Ravenscar profile (opt-in): one-task-per-goroutine.**
    - The M:N scheduler is compiled out. `Gada.Async` builds

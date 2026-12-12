@@ -1,8 +1,9 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
-	"encoding/binary")
+)
 
 func main() {
 	x := binary.BigEndian.Uint32([]byte{0, 0, 1, 2})

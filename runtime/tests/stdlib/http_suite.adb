@@ -151,8 +151,12 @@ package body Http_Suite is
    --  response. With Tolerate_Write_Error the write error is ignored
    --  (used for the oversized-header case, where the server rejects
    --  and closes while the client is still sending).
+   --  Split_At > 0 writes Req_Text (1 .. Split_At), waits, then writes
+   --  the rest, so the server has consumed the first part before the
+   --  second arrives in one read.
    function Do_Request (Req_Text : String;
-                        Tolerate_Write_Error : Boolean := False)
+                        Tolerate_Write_Error : Boolean := False;
+                        Split_At : Natural := 0)
                        return String is
       C    : Conn;
       Err  : Errors.Error_Access;
@@ -169,7 +173,17 @@ package body Http_Suite is
          delay 0.001;
       end loop;
       Assert (Err = Errors.No_Error, "dial server: " & Err_Text (Err));
-      C.all.Write (To_Bytes (Req_Text), N, Err);
+      if Split_At in 1 .. Req_Text'Length - 1 then
+         C.all.Write (To_Bytes (Req_Text (Req_Text'First
+                                          .. Req_Text'First + Split_At - 1)),
+                      N, Err);
+         delay 0.2;
+         C.all.Write (To_Bytes (Req_Text (Req_Text'First + Split_At
+                                          .. Req_Text'Last)),
+                      N, Err);
+      else
+         C.all.Write (To_Bytes (Req_Text), N, Err);
+      end if;
       if not Tolerate_Write_Error then
          Assert (Err = Errors.No_Error,
                  "write request: " & Err_Text (Err));
@@ -232,6 +246,10 @@ package body Http_Suite is
       Register_Routine (T, Test_Listen_Error'Access, "listen on busy port");
       Register_Routine (T, Test_Not_Found'Access, "404 before handlers");
       Register_Routine (T, Test_Bad_Requests'Access, "400 bad requests");
+      Register_Routine (T, Test_Oversized_Header_In_Final_Read'Access,
+                        "400 for a header section over 1 MiB whose "
+                        & "terminator arrives in the read that crosses "
+                        & "the limit");
       Register_Routine (T, Test_Client_404'Access, "client GET 404");
       Register_Routine (T, Test_Client_Errors'Access, "client error paths");
       Register_Routine (T, Test_Echo_And_Catchall'Access,
@@ -353,6 +371,35 @@ package body Http_Suite is
    --  Client against the real server with an empty mux: a 404 status
    --  parses into Resp.StatusCode (must run before any "/" handler is
    --  registered).
+   --  Regression: the 1 MiB header limit was checked only while no
+   --  header terminator had been seen, so a section whose terminator
+   --  arrived in the same read that crossed the limit was accepted
+   --  (Test_Bad_Requests' 1.1 MB header then got 404 for "/" whenever
+   --  the server's reads happened to be full 64 KiB chunks, i.e. under
+   --  load). Here the first write stops just under the limit and the
+   --  rest — limit crossing and terminator — arrives in one read.
+   procedure Test_Oversized_Header_In_Final_Read
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Line : constant String := "GET / HTTP/1.1" & CRLF & "X-Pad: ";
+      Pad  : constant String (1 .. 1_048_600 - Line'Length) :=
+        (others => 'A');
+      Req  : constant String := Line & Pad & CRLF & CRLF;
+   begin
+      Trace ("Test_Oversized_Header_In_Final_Read");
+      Start_Server;
+      declare
+         R : constant String := Do_Request
+           (Req, Tolerate_Write_Error => True, Split_At => 1_048_500);
+      begin
+         Assert (Ada.Strings.Fixed.Index (R, "HTTP/1.1 400") = 1,
+                 "expected 400 for a header section over 1 MiB, got: "
+                 & R (R'First .. Natural'Min (R'Last, R'First + 40)));
+      end;
+      Stop_Server;
+   end Test_Oversized_Header_In_Final_Read;
+
    procedure Test_Client_404 (T : in out AUnit.Test_Cases.Test_Case'Class) is
       pragma Unreferenced (T);
       Resp : Response_Access;

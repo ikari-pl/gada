@@ -1,8 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
-	"encoding/json")
+)
 
 func main() {
 	x, err := json.Marshal(map[string]int{"a": 1})

@@ -41,11 +41,30 @@ with a live ticker hung instead of crashing.
    panic wrapper), because OS_Exit skips Main's own finalization.
 3. **An exception escaping main** (an unrecovered panic, or any Ada
    runtime check — Go's runtime errors) goes to
-   `Gada.Core.Process.Unhandled`, which prints GNAT's own report line
-   (`raised NAME : message`) to standard error and exits with Go's
-   panic status **2**. This handler is emitted for every main that
-   owns runtime tasks or uses panic/recover; a panic recovered by
-   main's defers still returns normally.
+   `Gada.Core.Process.Unhandled` (a runtime check: first stderr line
+   `panic: runtime error: <message>`) or `Unhandled_Panic` (a
+   `panic(v)`: `panic: <v>`, the value's image travelling as the
+   exception message), which then print GNAT's own report line
+   (`raised NAME : message`) and exit with Go's panic status **2**.
+   *Amended 2026-12-01 (Phase 9 round-3 review):* this handler was
+   first emitted only for mains that own runtime tasks or use
+   panic/recover, so a task-free program's runtime error (an index
+   out of range, a negative shift) ended through GNAT's last-chance
+   handler with status 1. It is now emitted for every Go main; it
+   costs one `with Gada.Core.Process` (no scheduler). A panic
+   recovered by main's defers still returns normally (status 0), and
+   an explicit exit (`Finish (N)`, the path `os.Exit` must take) ends
+   the process without raising, so the handler never rewrites its
+   status.
+   *Amended 2026-12-01 (panic(any)/recover() item):* in a program that
+   can panic, main's handler is `Panic_Of_Any.Main_Exit`: an
+   unrecovered Go panic (a `panic(v)`, a runtime error, or a panic
+   escaping a deferred call, which Ada delivers as `Program_Error`)
+   goes to `Unhandled_Panic (Message, E)`, whose first line is Go's
+   `panic: <v>` with the `[recovered]` / aborted-panic chain; a
+   recovered one returns; any other exception still goes to
+   `Unhandled`, whose text is `Gada.Core.Process.Runtime_Error_Text`
+   (Go's wording for divide-by-zero and index checks).
    **An early `return` in main** must reach Exit_Main too: when main
    contains one, its body is wrapped in a `Go_Main_Body : loop` and
    the return lowers to `exit Go_Main_Body;`, which leaves the defer

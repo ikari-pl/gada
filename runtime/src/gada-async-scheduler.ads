@@ -12,11 +12,9 @@
 --      (overridable via Init (Workers => N)),
 --    * shared FIFO run queue for fresh spawns,
 --    * worker-local SPSC list for YIELDED self-injection (sub-item 3c),
---    * per-worker MPSC Inbox inside Run_Queue for external Unpark
---      injections (sub-item 3d) — yielded/parked goroutines pin to the
---      worker that first popped them; Park/Unpark route through the
---      same Inbox to preserve the pinning invariant (libco cothreads
---      cannot migrate between OS threads, see ADR-0007 §4),
+--    * goroutines are not bound to a worker (ADR-0014, item 1): a
+--      parked goroutine resumes on whichever worker pops it, unless it
+--      called Pin,
 --    * Spawn / Yield / Init / Shutdown / Park / Unpark / Enter_Syscall
 --      / Exit_Syscall.
 --  Subsequent sub-items extend the body without breaking this spec.
@@ -42,7 +40,11 @@
 --  to depend on `Gada.Async.Context`. Channels, select, and timers
 --  build on Park/Unpark exposed here, not on the raw context API.
 
+with Ada.Exceptions;
 with System;
+with System.Atomic_Operations.Integer_Arithmetic;
+
+with Gada.Core.Memory.Pools;
 
 package Gada.Async.Scheduler is
 
@@ -75,7 +77,16 @@ package Gada.Async.Scheduler is
 
    --  Closure-carrying Spawn. Identical to the no-arg form but stashes
    --  an opaque per-spawn payload pointer the goroutine body can read
-   --  back via Closure (Current). This is the seam the compiler lowers
+   --  back via Closure (Current). The goroutine's record, which holds
+   --  Closure until the body reads it, is scanned by the collector; a
+   --  payload that holds collected pointers must itself be scanned
+   --  memory (the compiler allocates `go f(x, y)` records from
+   --  Gada.Core.Memory.Pools.Scanned). Nothing checks this: a payload
+   --  from a plain `new` whose collected pointers are held nowhere else
+   --  can lose them before the body reads it, so hand-written callers
+   --  declare the payload's access type with
+   --  `Storage_Pool => Gada.Core.Memory.Pools.Scanned` (or pass memory
+   --  from Allocate_Uncollectable). This is the seam the compiler lowers
    --  `go f(x, y)` onto: the generated Allocate_Closure_<n> helper
    --  heap-allocates a record holding x and y *at the spawn site*
    --  (matching Go's "args evaluated at the go statement" rule), passes
@@ -124,28 +135,80 @@ package Gada.Async.Scheduler is
    --  3d ships Park/Unpark; the higher-level uses arrive in items 4-6.
    procedure Park;
 
-   --  Make the goroutine identified by G eligible to run again. G is
-   --  routed back to the Inbox of its bound worker (the worker that
-   --  first ran it) — libco cothreads cannot migrate between OS
-   --  threads (ADR-0007 §4), so re-enqueueing onto a different worker
-   --  is UB. Calling Unpark on No_Goroutine is a documented no-op.
+   --  Make the goroutine identified by G eligible to run again. It
+   --  resumes on whichever worker takes it next, which need not be the
+   --  one it parked on. Calling Unpark on No_Goroutine is a documented
+   --  no-op.
    --
-   --  Precondition: G must have run at least once on some worker
-   --  (i.e. its Bound_Worker is set). Calling Unpark on a goroutine
-   --  that has never run raises Program_Error — there's no correct
-   --  routing target to guess.
+   --  One Unpark makes one Park return. The two may come in either
+   --  order: an Unpark that arrives before the goroutine has parked
+   --  (or before it has ever run) is kept, and its next Park returns
+   --  at once. A second Unpark before that Park is absorbed, so a
+   --  caller must not count on two Unparks releasing two Parks.
+   --
+   --  Two rules for callers follow:
+   --    * Give exactly one Unpark for each wait a goroutine registers,
+   --      and have the goroutine Park exactly once for it. An Unpark
+   --      nobody parks for stays behind and makes the goroutine's next
+   --      Park, for whatever reason, return at once. Channel send and
+   --      receive read their wait slot after one Park without
+   --      checking again, so they would read a slot nobody filled.
+   --      Code that cannot keep the pairing must re-check its
+   --      condition in a loop around Park.
+   --    * Do not Unpark a goroutine that may have finished: its record
+   --      is freed when it ends. Keep an id only for the wait it
+   --      belongs to.
+   --
+   --  Where the goroutine resumes: on the worker it last ran on,
+   --  unless wake-ups have found that worker busy, without a visit to
+   --  the run queue, for longer than the move threshold (below); then
+   --  on whichever worker is free first. Nothing takes work from a
+   --  busy worker yet, so the first goroutine woken for a worker in a
+   --  long computation waits for it, and so does one queued just
+   --  before the computation starts (ADR-0014 step 3).
    --
    --  Unpark is callable from any context: from inside a (different)
-   --  goroutine, from a non-worker task, from the main task. The
-   --  protected Inbox handles cross-thread injection.
+   --  goroutine, from a non-worker task, from the main task.
    procedure Unpark (G : Goroutine_Id);
+
+   --  ## Pinning (Go's runtime.LockOSThread)
+   --
+   --  Pin keeps the calling goroutine on the worker, and so the OS
+   --  thread, it is running on: from then on it is woken only there.
+   --  Unpin lets it move again. Both are no-ops outside a goroutine.
+   --  For code that keeps per-thread state of its own across a Park
+   --  (a C library with thread affinity, say).
+   procedure Pin;
+   procedure Unpin;
+
+   --  ## Tuning and test seams (not part of the Go surface)
+
+   --  How long wake-ups must have seen a worker busy, with no visit
+   --  to the run queue, before a goroutine woken for it is given to
+   --  another worker instead of waiting for it. The time counts from
+   --  the first wake-up that found the worker in that stretch. 0.0 or less moves
+   --  whenever the worker is busy at all; 1.0e9 seconds or more never
+   --  moves. The default is 10 ms; see the body for why it is not
+   --  shorter yet.
+   procedure Set_Move_Threshold (After : Duration);
+
+   --  The threshold as stored, in nanoseconds. For tests.
+   function Move_Threshold_Nanoseconds return Long_Long_Integer;
+
+   --  When set, every worker calls Hook after a goroutine
+   --  that is parking has switched back to it and before the worker
+   --  commits the park, which holds open the window in which an
+   --  Unpark finds the goroutine neither running nor parked. Null (the
+   --  default) for normal running.
+   type Parking_Hook is access procedure;
+   procedure Set_Parking_Hook (Hook : Parking_Hook);
 
    --  ## Syscall hand-off API (sub-item 3e)
    --
    --  Enter_Syscall and Exit_Syscall are the runtime-side hooks that
    --  the compiler-emitted I/O wrappers (and any hand-written Ada code
    --  that wants the same shape) call when the calling goroutine is
-   --  about to do work that does NOT happen on its bound worker — most
+   --  about to do work that does NOT happen on its worker — most
    --  notably a blocking syscall dispatched to a helper thread.
    --
    --  Today these are Park / Unpark equivalents (a single Park already
@@ -167,7 +230,8 @@ package Gada.Async.Scheduler is
    --  perform the blocking operation, or the main task in test code —
    --  performs the blocking work, then calls Exit_Syscall (G) on the
    --  goroutine's saved Goroutine_Id. The goroutine resumes from
-   --  Enter_Syscall on its bound worker.
+   --  Enter_Syscall, possibly on another worker's thread (Pin first
+   --  if it must stay on one).
    --
    --  Enter_Syscall is *not* a no-op-and-do-the-work primitive. The
    --  body itself does no I/O. Per (2), the caller must arrange for
@@ -212,6 +276,28 @@ package Gada.Async.Scheduler is
      (Addr      : System.Address;
       Finalizer : Storage_Finalizer := null);
 
+   --  ## Unrecovered panics in goroutines
+   --
+   --  Go ends the whole program when a panic in any goroutine is not
+   --  recovered: the goroutine's deferred calls run, "panic: <v>" goes
+   --  to standard error and the process exits with status 2. When a
+   --  goroutine body raises, the scheduler therefore calls the
+   --  installed Unhandled_Handler with the occurrence, still on that
+   --  goroutine (so its per-goroutine panic state is readable), and
+   --  never lets the exception reach libco's C entry. With no handler
+   --  installed it calls Gada.Core.Process.Unhandled, which reports a
+   --  runtime error and exits 2. A generated program that has a
+   --  Gada.Core.Panic instance installs that instance's Goroutine_Exit,
+   --  which also knows Go panic values and their report chain.
+   --
+   --  The handler is expected to end the process; if it returns or
+   --  raises (an AUnit exit seam does), the goroutine is reaped as if
+   --  it had returned.
+   type Unhandled_Handler is access procedure
+     (E : Ada.Exceptions.Exception_Occurrence);
+
+   procedure Set_Unhandled_Handler (H : Unhandled_Handler);
+
    --  Block until every spawned goroutine has finished, then tear
    --  down the worker pool. After Shutdown returns, Init must be
    --  called again before any Spawn. Calling Shutdown without a
@@ -228,7 +314,8 @@ package Gada.Async.Scheduler is
    --  ## Main-task blocking and deadlock detection
    --
    --  A non-goroutine caller (the main task) cannot Park, so blocking
-   --  channel operations poll instead (Main_Block). Go aborts with
+   --  channel operations wait in Main_Block instead: woken by the other
+   --  side, with a poll as the fallback. Go aborts with
    --  "fatal error: all goroutines are asleep - deadlock!" when main
    --  blocks and nothing can ever wake it; GADA reports the same, but
    --  only when it can *prove* it, and only once a generated main has
@@ -265,34 +352,79 @@ package Gada.Async.Scheduler is
    --  end the process with status 2 (Gada.Core.Process.Finish).
    procedure Report_Deadlock;
 
+   --  What a non-goroutine task waits on, one per channel. Notify after
+   --  any operation that may let a blocked one on the same object
+   --  proceed; it costs one atomic read when nobody waits.
+   type Main_Waiter is limited private;
+   procedure Notify (W : in out Main_Waiter);
+
    --  Main-task wait loop shared by every blocking channel operation:
    --  calls Try until it returns True (the operation completed — got a
-   --  value, stored one, or observed close), sleeping Main_Poll_Interval
-   --  between attempts, and calls Report_Deadlock when progress is
-   --  provably impossible (see above).
+   --  value, stored one, or observed close), and calls Report_Deadlock
+   --  when progress is provably impossible (see above). Between attempts
+   --  it spins briefly, then sleeps until Notify (W) or, as the fallback
+   --  the deadlock check needs, for Main_Poll_Interval.
    generic
       with function Try return Boolean;
-   procedure Main_Block;
+   procedure Main_Block (W : in out Main_Waiter);
+
+   --  Go's `select {}`: block forever. A goroutine parks and is never
+   --  woken; main waits in Main_Block on an operation that never
+   --  completes, so once nothing else can make progress it ends in
+   --  Go's deadlock report, and while other goroutines run they do.
+   procedure Block_Forever;
 
    --  True between Init and Shutdown.
    function Is_Running return Boolean;
 
    --  Worker count a later Init (Workers => 0) uses instead of
    --  Number_Of_CPUs (Go runtime.GOMAXPROCS recorded while the pool
-   --  cannot be resized). 0 restores the Number_Of_CPUs default.
+   --  cannot be resized). 0 restores the default.
    procedure Set_Default_Workers (N : Natural);
-   --  The count Init (Workers => 0) would start right now.
+   --  The count Init (Workers => 0) would start right now: the count
+   --  given to Set_Default_Workers, else the GOMAXPROCS environment
+   --  variable when it holds a positive number (capped at 256, as Go
+   --  reads it at start-up), else Number_Of_CPUs.
    function Default_Workers return Positive;
 
 private
+
+   type Waiter_Count is new Integer with Atomic;
+   package Waiter_Ops is
+     new System.Atomic_Operations.Integer_Arithmetic (Waiter_Count);
+
+   --  Opened stays set until a sleeper takes it, so a Notify that comes
+   --  just before the sleep is not lost.
+   protected type Gate is
+      procedure Open;
+      entry Wait;
+   private
+      Opened : Boolean := False;
+   end Gate;
+
+   type Main_Waiter is limited record
+      Waiting : aliased Waiter_Count := 0;
+      G       : Gate;
+   end record;
 
    --  A Goroutine_Id is a thin wrapper around the heap-allocated
    --  Goroutine_Record (defined in the body). The wrapper exists so
    --  we can stash an Id in a hashed map keyed on something other
    --  than its address later (item 3d's Unpark needs to find a
    --  goroutine by handle without traversing the run queue).
+   --
+   --  Goroutine records live in the collector's uncollectable pool:
+   --  scanned like collected memory, freed explicitly at reap. A record
+   --  holds the spawn payload pointer (and, with escaping closures, the
+   --  closure object) from Spawn until the goroutine runs; on the Ada
+   --  heap that pointer would be invisible to the collector, and what
+   --  it points at could be collected before the goroutine starts.
    type Goroutine_Record;
-   type Goroutine_Access is access all Goroutine_Record;
+   type Goroutine_Access is access all Goroutine_Record
+     with Storage_Pool => Gada.Core.Memory.Pools.Scanned;
+   --  The body converts this type to and from System.Address to keep
+   --  the running goroutine in Gada.Async.Thread_Local.
+   pragma No_Strict_Aliasing (Goroutine_Access);
 
    type Goroutine_Id is record
       Ref : Goroutine_Access := null;

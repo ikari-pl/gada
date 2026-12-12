@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"strconv")
+	"strconv"
+)
 
 func main() {
 	x, err := strconv.ParseInt("123", 10, 64)

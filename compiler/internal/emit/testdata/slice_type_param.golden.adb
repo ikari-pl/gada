@@ -1,12 +1,14 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.Slices;
 
 package body P is
 
-   package Slices_Of_Integer is new Gada.Core.Slices (Element_Type => Integer);
+   package Slices_Of_Int is new Gada.Core.Slices (Element_Type =>
+         Gada.Core.Ints.Int);
 
-   function Head (S : Slices_Of_Integer.Slice) return Integer is
+   function Head (S : Slices_Of_Int.Slice) return Gada.Core.Ints.Int is
    begin
-      return Slices_Of_Integer.Element (S, 0 + 1);
+      return Slices_Of_Int.Element (S, 0 + 1);
    end Head;
 
 end P;

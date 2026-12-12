@@ -1,15 +1,17 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Core.IO; use Gada.Core.IO;
+with Gada.Core.Process;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
 procedure Main is
 
    type Point is record
-      X : Integer;
-      Y : Integer;
+      X : Gada.Core.Ints.Int;
+      Y : Gada.Core.Ints.Int;
    end record;
    type Tick is record
-      N : Integer;
+      N : Gada.Core.Ints.Int;
    end record;
 
    P : Point := Point'(X => 1, Y => 2);
@@ -36,14 +38,17 @@ begin
             Gada.Reflect.Types.Int_Kind);
       Gada.Reflect.Registry.Register_Type (Meta);
    end;
-   Print (P.X);
-   Print (" ");
-   Print (P.Y);
-   New_Line;
-   Print (Q.X);
-   Print (" ");
-   Print (Q.Y);
-   New_Line;
-   Print (T.N);
-   New_Line;
+   Gada.Core.IO.Print (P.X);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (P.Y);
+   Gada.Core.IO.New_Line;
+   Gada.Core.IO.Print (Q.X);
+   Gada.Core.IO.Print (" ");
+   Gada.Core.IO.Print (Q.Y);
+   Gada.Core.IO.New_Line;
+   Gada.Core.IO.Print (T.N);
+   Gada.Core.IO.New_Line;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

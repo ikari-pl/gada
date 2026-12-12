@@ -1,11 +1,12 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
 package body P is
 
    type Point is record
-      X : Integer;
-      Y : Integer;
+      X : Gada.Core.Ints.Int;
+      Y : Gada.Core.Ints.Int;
    end record;
 
 begin

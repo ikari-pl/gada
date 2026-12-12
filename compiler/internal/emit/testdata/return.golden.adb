@@ -1,6 +1,13 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
+
 package body P is
 
-   function Add (A : Integer; B : Integer) return Integer is
+   function Add (A : Gada.Core.Ints.Int; B : Gada.Core.Ints.Int) return
+         Gada.Core.Ints.Int;
+   function Pi return Long_Float;
+
+   function Add (A : Gada.Core.Ints.Int; B : Gada.Core.Ints.Int) return
+         Gada.Core.Ints.Int is
    begin
       return A + B;
    end Add;

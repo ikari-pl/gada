@@ -1,5 +1,5 @@
 package p
 
-func f() int {
-	return recover()
+func f() bool {
+	return recover() != nil
 }

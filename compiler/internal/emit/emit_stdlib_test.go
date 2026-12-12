@@ -23,6 +23,7 @@ func emitMain(t *testing.T, imports []string, body ...ir.Stmt) string {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
+	checkHiddenNames(t, "x.adb", buf.String())
 	return flattenSpaces(buf.String())
 }
 
@@ -109,7 +110,7 @@ func TestStringSliceEmit(t *testing.T) {
 	)
 	for _, want := range []string{
 		"Words : Gada.Std.Strings.String_Slice := Gada.Std.Strings.Fields (Text);",
-		"N : Integer := Integer (Gada.Std.Strings.String_Vectors.Length (Words));",
+		"N : Gada.Core.Ints.Int := Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Words));",
 		"W : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (Gada.Std.Strings.String_Vectors.Element (Words, 0 + 1)));",
 		"Gada.Std.Strings.String_Vectors.Replace_Element (Words, 0 + 1, Ada.Strings.Unbounded.To_Unbounded_String (Ada.Strings.Unbounded.To_String (W)));",
 		"with Ada.Strings.Unbounded;",
@@ -166,27 +167,46 @@ func TestStringSliceVectorBuiltinsRejected(t *testing.T) {
 	}
 }
 
-// TestRefsDeferred pins the transitive deferral detection.
-func TestRefsDeferred(t *testing.T) {
+// TestInitOrderFree pins which head-define initialisers may stay in the
+// declarative part after a define initialised by a body statement.
+func TestInitOrderFree(t *testing.T) {
 	t.Parallel()
-	e := newEmitter("p", &ir.File{})
-	e.deferredDecls = map[string]bool{"data": true}
-	if !e.refsDeferred(idn("data")) {
-		t.Error("direct ident should be deferred")
+	lit := litInt("1")
+	build := func(x ir.Expr) []ir.Expr {
+		return []ir.Expr{
+			x,
+			&ir.BinOp{Op: "+", X: lit, Y: x},
+			&ir.UnaryOp{Op: "-", X: x},
+			&ir.Convert{To: &ir.Float64Type{}, X: x},
+			&ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{lit, x}},
+			&ir.MapLit{Key: &ir.IntType{}, Value: &ir.IntType{}, Entries: []*ir.MapEntry{{Key: lit, Value: x}}},
+			&ir.StructLit{TypeName: "S", Fields: []*ir.StructLitField{{Name: "F", Value: x}}},
+			&ir.MakeChan{Elem: &ir.IntType{}, Capacity: x},
+			&ir.MakeSlice{Elem: &ir.IntType{}, Len: x},
+		}
 	}
-	if !e.refsDeferred(&ir.BinOp{Op: "+", X: idn("n"), Y: idn("data")}) {
-		t.Error("nested binop should be deferred")
+	for i, x := range build(lit) {
+		if !initOrderFree(x) {
+			t.Errorf("literal %d (%T): want order-free", i, x)
+		}
 	}
-	if !e.refsDeferred(&ir.Call{Fun: idn("f"), Args: []ir.Expr{
-		&ir.IndexExpr{X: idn("data"), Index: litInt("0")},
-	}}) {
-		t.Error("call arg referencing deferred should defer")
+	for i, x := range build(idn("d")) {
+		if initOrderFree(x) {
+			t.Errorf("variable %d (%T): want not order-free", i, x)
+		}
 	}
-	if e.refsDeferred(&ir.BinOp{Op: "+", X: idn("n"), Y: litInt("1")}) {
-		t.Error("no deferred names → not deferred")
+	for _, x := range []ir.Expr{&ir.ZeroVal{Type: &ir.IntType{}}, &ir.FuncLit{}, &ir.MakeChan{Elem: &ir.IntType{}}} {
+		if !initOrderFree(x) {
+			t.Errorf("%T: want order-free", x)
+		}
 	}
-	if e.refsDeferred(nil) {
-		t.Error("nil expr → not deferred")
+	for _, x := range []ir.Expr{
+		&ir.Call{Fun: idn("f")}, &ir.ChanRecv{Chan: idn("c")},
+		&ir.IndexExpr{X: idn("s"), Index: lit}, &ir.BuiltinCall{Name: "len"},
+	} {
+		if initOrderFree(x) {
+			t.Errorf("%T: want not order-free", x)
+		}
 	}
 }
 
@@ -206,8 +226,8 @@ func TestErrorTypeName(t *testing.T) {
 }
 
 // TestStdlibEdgeBranches covers the remaining error/edge arms of the
-// new emit paths: out-call with a non-ident LHS, refsDeferred over all
-// node kinds, sliceElemForExpr on non-idents, and append of an unknown
+// new emit paths: out-call with a non-ident LHS,
+// sliceElemForExpr on non-idents, and append of an unknown
 // slice type.
 func TestStdlibEdgeBranches(t *testing.T) {
 	t.Parallel()
@@ -234,27 +254,7 @@ func TestStdlibEdgeBranches(t *testing.T) {
 		t.Fatalf("non-ident out-call LHS: err = %v", err)
 	}
 
-	// refsDeferred over every node kind.
 	e := newEmitter("p", &ir.File{})
-	e.deferredDecls = map[string]bool{"d": true}
-	deep := []ir.Expr{
-		&ir.UnaryOp{Op: "-", X: idn("d")},
-		&ir.Selector{X: idn("d"), Sel: "F"},
-		&ir.SliceLit{Elem: &ir.IntType{}, Elems: []ir.Expr{idn("d")}},
-		&ir.MapLit{Key: &ir.IntType{}, Value: &ir.IntType{}, Entries: []*ir.MapEntry{
-			{Key: litInt("1"), Value: idn("d")},
-		}},
-		&ir.StructLit{TypeName: "S", Fields: []*ir.StructLitField{{Name: "F", Value: idn("d")}}},
-		&ir.MakeChan{Elem: &ir.IntType{}, Capacity: idn("d")},
-		&ir.TypeAssert{X: idn("d"), Type: &ir.IntType{}},
-		&ir.SliceExpr{X: idn("d"), Low: litInt("0"), High: idn("d")},
-		&ir.ChanRecv{Chan: idn("d")},
-	}
-	for i, x := range deep {
-		if !e.refsDeferred(x) {
-			t.Errorf("refsDeferred(deep[%d] %T) = false, want true", i, x)
-		}
-	}
 
 	// sliceElemForExpr: non-ident and non-slice misses.
 	if _, ok := e.sliceElemForExpr(litInt("1")); ok {
@@ -371,8 +371,11 @@ func TestRhsIRTypeMisses(t *testing.T) {
 	if got := e.rhsIRType(&ir.IndexExpr{X: idn("unknown")}); got != nil {
 		t.Errorf("rhsIRType(index of unknown) = %#v, want nil", got)
 	}
-	if got := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}); got != nil {
-		t.Errorf("rhsIRType(recover) = %#v, want nil", got)
+	if got := e.rhsIRType(&ir.BuiltinCall{Name: "panic"}); got != nil {
+		t.Errorf("rhsIRType(panic) = %#v, want nil", got)
+	}
+	if _, ok := e.rhsIRType(&ir.BuiltinCall{Name: "recover"}).(*ir.AnyType); !ok {
+		t.Errorf("rhsIRType(recover) is not `any`")
 	}
 	// Out-call decl with a nil result type fails loudly.
 	var buf bytes.Buffer
@@ -619,7 +622,7 @@ func TestLenOsArgsEmit(t *testing.T) {
 			}},
 		},
 	)
-	want := "Integer (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
+	want := "Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -645,7 +648,7 @@ func TestLenOsArgsInIfCond(t *testing.T) {
 	if !strings.Contains(out, "with Gada.Std.Strings;") {
 		t.Errorf("missing with Gada.Std.Strings; in:\n%s", out)
 	}
-	want := "Integer (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
+	want := "Gada.Core.Ints.Int (Gada.Std.Strings.String_Vectors.Length (Gada.Std.OS.Args))"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -663,7 +666,7 @@ func TestBareRecvStmt(t *testing.T) {
 		},
 		&ir.ExprStmt{X: &ir.ChanRecv{Chan: idn("c")}},
 	)
-	want := "Channels_Of_Integer.Receive (C, V, OK);"
+	want := "Channels_Of_Int.Receive (C, Gada_V, Gada_OK);"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -686,7 +689,7 @@ func TestBareRecvTimeChan(t *testing.T) {
 	if !strings.Contains(out, "V : Boolean;") {
 		t.Errorf("missing Boolean discard decl in:\n%s", out)
 	}
-	want := "Gada.Std.Time.Time_Channels.Receive (Timer, V, OK);"
+	want := "Gada.Std.Time.Time_Channels.Receive (Timer, Gada_V, Gada_OK);"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing %q in:\n%s", want, out)
 	}
@@ -763,7 +766,8 @@ func TestNetDialAndMethodCalls(t *testing.T) {
 		"Conn.all.Read (Buf, N, Err2);",
 		"Conn.all.Write (Buf);",
 		"Conn.all.Close;",
-		"Ip : Gada.Std.Net.IP := Gada.Std.Net.Parse_IP (\"127.0.0.1\");",
+		"Ip : Gada.Std.Net.IP;",
+		"Ip := Gada.Std.Net.Parse_IP (\"127.0.0.1\");",
 		"Gada.Std.Net.Parse_IP (\"127.0.0.1\")",
 		"Ip.To_String",
 	} {
@@ -805,7 +809,7 @@ func TestZeroValScalarZero(t *testing.T) {
 			RHS:    []ir.Expr{&ir.ZeroVal{Type: &ir.IntType{}}},
 		},
 	)
-	if !strings.Contains(out, "N : Integer := 0;") {
+	if !strings.Contains(out, "N : Gada.Core.Ints.Int := 0;") {
 		t.Errorf("missing zero initializer in:\n%s", out)
 	}
 }
@@ -1244,9 +1248,10 @@ func TestHTTPServerLowering(t *testing.T) {
 	for _, want := range []string{
 		"W : Gada.Std.Http.Response_Writer",
 		"Gada.Std.Http.Handle_Func (\"/echo\", Echo'Access);",
-		"W.all.Write (B, N, Err);",
+		"W.all.Write (B, Gada_N, Gada_Err);",
 		"W.all.Write (B, N, Err2);",
-		"Err : Gada.Std.Errors.Error_Access := Gada.Std.Http.Listen_And_Serve (\"127.0.0.1:18099\");",
+		// after the Write above it, not in the declarative part
+		"W.all.Write (B, N, Err2); Err := Gada.Std.Http.Listen_And_Serve (\"127.0.0.1:18099\");",
 		"with Gada.Std.Http;",
 	} {
 		if !strings.Contains(out, want) {
@@ -1255,7 +1260,7 @@ func TestHTTPServerLowering(t *testing.T) {
 	}
 	// The bare-statement Write must be wrapped in a declare block that
 	// owns its own N/Err discards; the 2-LHS define must NOT re-declare.
-	if !strings.Contains(out, "declare N : Natural; Err : Gada.Std.Errors.Error_Access; begin W.all.Write") {
+	if !strings.Contains(out, "declare Gada_N : Natural; Gada_Err : Gada.Std.Errors.Error_Access; begin W.all.Write") {
 		t.Errorf("bare w.Write not wrapped in declare block:\n%s", out)
 	}
 }
@@ -1693,6 +1698,7 @@ func emitMainPkg(t *testing.T, imports []string, body ...ir.Stmt) string {
 	if err := Package(pkg, &buf); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
+	checkHiddenNames(t, "x.adb", buf.String())
 	return flattenSpaces(buf.String())
 }
 
@@ -1759,8 +1765,8 @@ func TestProcessExitRunsMainDefersFirst(t *testing.T) {
 }
 
 // TestPlainMainHasNoProcessExit pins that a task-free program keeps
-// the plain return (nothing to abandon), so hello-world shapes are
-// unchanged.
+// the plain return (nothing to abandon), while an exception escaping
+// it still goes through Gada.Core.Process.Unhandled (exit status 2).
 func TestPlainMainHasNoProcessExit(t *testing.T) {
 	t.Parallel()
 	out := emitMainPkg(t, []string{"strings"},
@@ -1769,8 +1775,13 @@ func TestPlainMainHasNoProcessExit(t *testing.T) {
 			Args: []ir.Expr{&ir.Lit{Kind: ir.LitString, Value: `"x"`}},
 		},
 	)
-	if strings.Contains(out, "Gada.Core.Process") {
+	if strings.Contains(out, "Exit_Main") {
 		t.Errorf("unexpected process exit in a task-free main:\n%s", out)
+	}
+	// An escaping exception still exits 2 with Go's report (not GNAT's
+	// last-chance status 1), so even a task-free main has the handler.
+	if !strings.Contains(out, "when E : others => Gada.Core.Process.Unhandled (E);") {
+		t.Errorf("task-free main lacks the panic exit handler:\n%s", out)
 	}
 }
 
@@ -2033,12 +2044,12 @@ func TestBlankOutCallLHS(t *testing.T) {
 		},
 	)
 	for _, want := range []string{
-		"Discard_1 : Gada.Std.Errors.Error_Access;",
-		`Gada.Std.Strconv.Atoi ("7", N, Discard_1);`,
-		"Discard_2 : Integer;",
-		`Gada.Std.Strconv.Atoi ("7", Discard_2, Err);`,
-		`Discard_3 : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
-		`Gada.Std.Strconv.Unquote ("x", Discard_3, Q);`,
+		"Gada_Discard_1 : Gada.Std.Errors.Error_Access;",
+		`Gada.Std.Strconv.Atoi ("7", N, Gada_Discard_1);`,
+		"Gada_Discard_2 : Gada.Core.Ints.Int;",
+		`Gada.Std.Strconv.Atoi ("7", Gada_Discard_2, Err);`,
+		`Gada_Discard_3 : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("");`,
+		`Gada.Std.Strconv.Unquote ("x", Gada_Discard_3, Q);`,
 		"with Ada.Strings.Unbounded;",
 	} {
 		if !strings.Contains(out, want) {
@@ -2082,7 +2093,7 @@ func TestFloatBitSizeDropped(t *testing.T) {
 	)
 	for _, want := range []string{
 		`Gada.Std.Strconv.Parse_Float ("1.5", F, Err);`,
-		`Gada.Std.Strconv.Format_Float (F, Verb, -1)`,
+		`Gada.Std.Strconv.Format_Float (F, Verb, (-1))`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -2126,7 +2137,7 @@ func TestMainEarlyReturnReachesExitMain(t *testing.T) {
 	for _, want := range []string{
 		"Go_Main_Body : loop",
 		"then exit Go_Main_Body; end if;",
-		"exit Go_Main_Body; end loop Go_Main_Body; end; Gada.Core.Process.Exit_Main;",
+		"exit Go_Main_Body; end loop Go_Main_Body; exception when E : Storage_Error => Gada.Core.Process.Fatal (E); raise; end; Gada.Core.Process.Exit_Main;",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

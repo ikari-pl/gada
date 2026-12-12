@@ -121,7 +121,7 @@ package Gada.Std.Sync is
    end Waiter_Count;
 
    package Unit_Channels is
-      new Gada.Async.Channels.Unbounded (Boolean);
+      new Gada.Async.Channels.Unbounded (Boolean, False);
 
    type Cond is limited record
       L       : Mutex_Access;

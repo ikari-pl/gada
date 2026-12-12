@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
@@ -6,8 +7,8 @@ package body P is
    type Stringer is interface;
    function String (Self : Stringer) return String is abstract;
    type Shape is interface;
-   function Area (Self : Shape) return Integer is abstract;
-   procedure Scale (Self : Shape; Factor : Integer) is abstract;
+   function Area (Self : Shape) return Gada.Core.Ints.Int is abstract;
+   procedure Scale (Self : Shape; Factor : Gada.Core.Ints.Int) is abstract;
    function SetName (Self : Shape; Name : String) return Boolean is abstract;
    type Any is interface;
 

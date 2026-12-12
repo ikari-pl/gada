@@ -6,6 +6,7 @@ with AUnit.Assertions; use AUnit.Assertions;
 with Interfaces; use Interfaces;
 
 with Gada.Core.Hash;
+with Gada.Core.Ints;
 
 package body Hash_Suite is
 
@@ -27,6 +28,10 @@ package body Hash_Suite is
          "Hash_Integer accepts negative keys without raising"
          & " (regression: Unsigned_64 (K) raised Constraint_Error;"
          & " caught by gnatprove on first SPARK pass)");
+      Register_Routine
+        (T, Test_Hash_Int_Go_Keys'Access,
+         "Hash_Int hashes Go int keys like Hash_Integer, full 64-bit"
+         & " range included");
       Register_Routine
         (T, Test_Hash_Boolean_Distinct'Access,
          "Hash_Boolean (False) /= Hash_Boolean (True)");
@@ -95,6 +100,23 @@ package body Hash_Suite is
               & " specifically protect the Integer'First edge case"
               & " against partial-bound regressions");
    end Test_Hash_Integer_Negative_Keys;
+
+   procedure Test_Hash_Int_Go_Keys
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use type Gada.Core.Ints.Int;
+   begin
+      Assert (Gada.Core.Hash.Hash_Int (7) = Gada.Core.Hash.Hash_Integer (7),
+              "Hash_Int and Hash_Integer agree on a shared value");
+      Assert (Gada.Core.Hash.Hash_Int (-1)
+                = Gada.Core.Hash.Hash_Integer (-1),
+              "a negative key wraps the same way in both");
+      Assert (Gada.Core.Hash.Hash_Int (Gada.Core.Ints.Int'First) /= 0
+                and then Gada.Core.Hash.Hash_Int (Gada.Core.Ints.Int'First)
+                  /= Gada.Core.Hash.Hash_Int (Gada.Core.Ints.Int'Last),
+              "Int'First and Int'Last hash without raising, distinctly");
+   end Test_Hash_Int_Go_Keys;
 
    procedure Test_Hash_Boolean_Distinct
      (T : in out AUnit.Test_Cases.Test_Case'Class)

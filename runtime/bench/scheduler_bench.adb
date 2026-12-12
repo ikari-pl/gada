@@ -1,6 +1,6 @@
 --  Scheduler_Bench body — Gada.Async.Scheduler micro-benchmarks.
 --
---  Three rows captured against the Phase 3 (sub-items 3a + 3b + 3d)
+--  Five rows, the first three captured against the Phase 3 (sub-items 3a + 3b + 3d)
 --  surface:
 --
 --    * Scheduler_Spawn_1W — Init (Workers => 1), spawn N empty
@@ -22,6 +22,14 @@
 --      requeue (3d). This is the dominant cost on every Park, channel
 --      send/recv, and select wait that arrives in items 4–6.
 --
+--    * Scheduler_Yield_8W — 32 goroutines on 8 workers share N yields.
+--      The goroutines have nothing in common, so ideally this is an
+--      eighth of Scheduler_Yield; what it shows above that is workers
+--      contending inside the context switch.
+--
+--    * Scheduler_GC_10K_Parked — one full collection with 10,000 parked
+--      goroutines: the cost of scanning their stacks.
+--
 --  Each bench body does Init → Reset_Timer → loop → Shutdown once per
 --  harness call. The Gada_Bench harness scales Iter_Count between
 --  calls until the inner loop runs for >= Min_Time, so per-op timing
@@ -32,6 +40,7 @@ with Interfaces;
 
 with Gada_Bench;
 with Gada.Async.Scheduler;
+with Gada.Core.Memory;
 
 package body Scheduler_Bench is
 
@@ -80,6 +89,22 @@ package body Scheduler_Bench is
      (B : in out Gada_Bench.Benchmark_State);
    procedure Bench_Yield
      (B : in out Gada_Bench.Benchmark_State);
+   procedure Bench_Yield_8W
+     (B : in out Gada_Bench.Benchmark_State);
+   procedure Bench_GC_10K_Parked
+     (B : in out Gada_Bench.Benchmark_State);
+
+   --  Goroutines that reached their Park (one worker: no race).
+   Parked : Natural := 0
+     with Volatile;
+
+   procedure Parking_Body;
+
+   procedure Parking_Body is
+   begin
+      Parked := Parked + 1;
+      Gada.Async.Scheduler.Park;
+   end Parking_Body;
 
    ---------------------------------------------------------------
    --  Spawn cost, single worker. Init/Shutdown are billed before
@@ -146,6 +171,53 @@ package body Scheduler_Bench is
    end Bench_Yield;
 
    ---------------------------------------------------------------
+   --  N yields shared by 32 goroutines on 8 workers.
+   ---------------------------------------------------------------
+   procedure Bench_Yield_8W
+     (B : in out Gada_Bench.Benchmark_State)
+   is
+      Goroutines : constant := 32;
+      G : Gada.Async.Scheduler.Goroutine_Id;
+      pragma Unreferenced (G);
+   begin
+      Gada.Async.Scheduler.Init (Workers => 8);
+      Yield_Iters := Gada_Bench.Iter_Count (B) / Goroutines + 1;
+      Gada_Bench.Reset_Timer (B);
+      for I in 1 .. Goroutines loop
+         G := Gada.Async.Scheduler.Spawn (Yielding_Body'Access);
+      end loop;
+      Gada.Async.Scheduler.Shutdown;
+   end Bench_Yield_8W;
+
+   ---------------------------------------------------------------
+   --  N collections with 10,000 parked goroutines.
+   ---------------------------------------------------------------
+   procedure Bench_GC_10K_Parked
+     (B : in out Gada_Bench.Benchmark_State)
+   is
+      Goroutines : constant := 10_000;
+      Ids : array (1 .. Goroutines) of Gada.Async.Scheduler.Goroutine_Id;
+   begin
+      Gada.Async.Scheduler.Init (Workers => 1);
+      Parked := 0;
+      for G of Ids loop
+         G := Gada.Async.Scheduler.Spawn (Parking_Body'Access);
+      end loop;
+      while Parked < Goroutines loop
+         delay 0.001;
+      end loop;
+      delay 0.01;  --  the last one is between its count and its Park
+      Gada_Bench.Reset_Timer (B);
+      for I in 1 .. Gada_Bench.Iter_Count (B) loop
+         Gada.Core.Memory.Collect;
+      end loop;
+      for G of Ids loop
+         Gada.Async.Scheduler.Unpark (G);
+      end loop;
+      Gada.Async.Scheduler.Shutdown;
+   end Bench_GC_10K_Parked;
+
+   ---------------------------------------------------------------
    --  Registration — wired into bench_runner.adb sequence after
    --  Maps_Bench.Register_All so phase ordering in the output
    --  follows the layered runtime (Core → Async).
@@ -158,6 +230,10 @@ package body Scheduler_Bench is
         ("Scheduler_Spawn_NW", Bench_Spawn_NW'Access);
       Gada_Bench.Register
         ("Scheduler_Yield", Bench_Yield'Access);
+      Gada_Bench.Register
+        ("Scheduler_Yield_8W", Bench_Yield_8W'Access);
+      Gada_Bench.Register
+        ("Scheduler_GC_10K_Parked", Bench_GC_10K_Parked'Access);
    end Register_All;
 
 end Scheduler_Bench;

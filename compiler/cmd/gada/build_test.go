@@ -510,6 +510,31 @@ func TestBuildPackage_MultipleFiles(t *testing.T) {
 	}
 }
 
+// TestBuildPackage_CaseCollision: Go names that fold onto one Ada
+// identifier and meet in one Ada scope are rejected at the translate
+// stage, naming both (internal/casefold).
+func TestBuildPackage_CaseCollision(t *testing.T) {
+	withRuntimeOverride(t)
+	tmp := t.TempDir()
+	makeStandaloneModule(t, tmp, "example.com/fold")
+	if err := os.WriteFile(filepath.Join(tmp, "main.go"),
+		[]byte("package main\n\nfunc main() {\n\tX := 1\n\t{\n\t\tx := X + 1\n\t\tprintln(x)\n\t}\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runBuild([]string{tmp}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	got := stderr.String()
+	for _, want := range []string{"translate:", "main.go:6:3", `Go names "x" and "X"`, "Ada identifier X"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+	}
+}
+
 // TestBuildPackage_PackageHasErrors covers the path where
 // packages.Load returns a package object whose Errors slice is
 // non-empty (e.g. a syntax error in the source).

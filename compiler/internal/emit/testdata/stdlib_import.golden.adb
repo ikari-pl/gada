@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Ada.Strings.Unbounded;
 with Gada.Std.Strings;
 

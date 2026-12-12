@@ -1,11 +1,13 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
+with Gada.Core.Process;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 
 procedure Main is
 
    type Point is record
-      X : Integer;
-      Y : Integer;
+      X : Gada.Core.Ints.Int;
+      Y : Gada.Core.Ints.Int;
    end record;
    type Empty is null record;
 
@@ -34,4 +36,7 @@ begin
       Gada.Reflect.Registry.Register_Type (Meta);
    end;
    Describe;
+exception
+   when E : others =>
+      Gada.Core.Process.Unhandled (E);
 end Main;

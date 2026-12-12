@@ -45,3 +45,9 @@ coverage/
 # Example binaries (Mach-O / ELF; list known binaries explicitly)
 examples/hello/hello
 examples/collections/collections
+
+# Conformance harness build tree (tools/conformance.sh)
+build/conformance/
+
+# Benchmark results (tools/bench_goroutines.py -o build/bench)
+build/bench/

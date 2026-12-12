@@ -1,8 +1,9 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
-	"encoding/base64")
+)
 
 func main() {
 	x := base64.StdEncoding.EncodeToString([]byte("gada"))

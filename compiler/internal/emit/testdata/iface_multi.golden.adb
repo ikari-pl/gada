@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 with Gada.Reflect.Interfaces;
@@ -5,28 +6,28 @@ with Gada.Reflect.Interfaces;
 package body P is
 
    type Reader is interface;
-   function Read (Self : Reader) return Integer is abstract;
+   function Read (Self : Reader) return Gada.Core.Ints.Int is abstract;
    procedure Close (Self : Reader) is abstract;
    type Writer is interface;
-   procedure Write (Self : Writer; N : Integer) is abstract;
+   procedure Write (Self : Writer; N : Gada.Core.Ints.Int) is abstract;
    procedure Close (Self : Writer) is abstract;
 
    type Buffer is new Reader and Writer with record
-      Data : Integer;
+      Data : Gada.Core.Ints.Int;
    end record;
-   overriding function Read (B : Buffer) return Integer;
+   overriding function Read (B : Buffer) return Gada.Core.Ints.Int;
    overriding procedure Close (B : Buffer);
-   overriding procedure Write (B : Buffer; N : Integer);
+   overriding procedure Write (B : Buffer; N : Gada.Core.Ints.Int);
    type Nop is new Reader with null record;
-   overriding function Read (N : Nop) return Integer;
+   overriding function Read (N : Nop) return Gada.Core.Ints.Int;
    overriding procedure Close (N : Nop);
 
-   overriding function Read (B : Buffer) return Integer is
+   overriding function Read (B : Buffer) return Gada.Core.Ints.Int is
    begin
       return B.Data;
    end Read;
 
-   overriding procedure Write (B : Buffer; N : Integer) is
+   overriding procedure Write (B : Buffer; N : Gada.Core.Ints.Int) is
    begin
       null;
    end Write;
@@ -36,7 +37,7 @@ package body P is
       null;
    end Close;
 
-   overriding function Read (N : Nop) return Integer is
+   overriding function Read (N : Nop) return Gada.Core.Ints.Int is
    begin
       return 0;
    end Read;

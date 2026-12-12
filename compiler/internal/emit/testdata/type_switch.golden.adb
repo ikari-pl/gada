@@ -1,3 +1,4 @@
+with Gada.Core.Ints; use Gada.Core.Ints;
 with Gada.Reflect.Types;
 with Gada.Reflect.Registry;
 with Gada.Reflect.Interfaces;
@@ -8,11 +9,11 @@ package body P is
    procedure Speak (Self : Speaker) is abstract;
 
    type Dog is new Speaker with record
-      Legs : Integer;
+      Legs : Gada.Core.Ints.Int;
    end record;
    overriding procedure Speak (D : Dog);
    type Cat is new Speaker with record
-      Lives : Integer;
+      Lives : Gada.Core.Ints.Int;
    end record;
    overriding procedure Speak (C : Cat);
 
@@ -26,7 +27,7 @@ package body P is
       null;
    end Speak;
 
-   function Describe (S : Speaker'Class) return Integer is
+   function Describe (S : Speaker'Class) return Gada.Core.Ints.Int is
    begin
       if S in Dog'Class then
          declare

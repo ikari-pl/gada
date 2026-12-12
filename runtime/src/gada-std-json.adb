@@ -397,12 +397,13 @@ package body Gada.Std.Json is
                         V := (K_Int, Long_Long_Integer'Value (Num));
                      exception
                         when Constraint_Error =>
-                           --  Overflows int64: Go widens to float64.
+                           --  Overflows int64: a uint64 still takes it;
+                           --  past that Go widens to float64.
                            begin
-                              V := (K_Float, Long_Float'Value (Num));
+                              V := (K_Uint, Gada.Core.Ints.Uint64'Value (Num));
                            exception
                               when Constraint_Error =>
-                                 return;
+                                 V := (K_Float, Long_Float'Value (Num));
                            end;
                      end;
                   end if;
@@ -560,11 +561,13 @@ package body Gada.Std.Json is
    --  Typed scalar encoders
    ---------------------------------------------------------------
 
-   function Encode_Int (X : Integer) return Unbounded_String is
-   begin
-      return To_Unbounded_String (Ada.Strings.Fixed.Trim
-        (X'Image, Ada.Strings.Left));
-   end Encode_Int;
+   function Encode_Int (X : Long_Long_Integer) return Unbounded_String
+   is (To_Unbounded_String (Ada.Strings.Fixed.Trim
+     (X'Image, Ada.Strings.Left)));
+
+   function Encode_Uint (X : Gada.Core.Ints.Uint64) return Unbounded_String
+   is (To_Unbounded_String (Ada.Strings.Fixed.Trim
+     (X'Image, Ada.Strings.Left)));
 
    function Encode_Float (X : Long_Float) return Unbounded_String is
    begin
@@ -594,7 +597,7 @@ package body Gada.Std.Json is
                       Err  : out Error_Access) is
    begin
       Err  := No_Error;
-      Data := To_Bytes (To_String (Encode_Int (X)));
+      Data := To_Bytes (To_String (Encode_Int (Long_Long_Integer (X))));
    end Marshal;
 
    procedure Marshal (X : Long_Float;
@@ -677,6 +680,8 @@ package body Gada.Std.Json is
       case P.Kind is
          when K_Int =>
             V := Long_Float (P.I);
+         when K_Uint =>
+            V := Long_Float (P.U);
          when K_Float =>
             V := P.F;
          when K_Null =>

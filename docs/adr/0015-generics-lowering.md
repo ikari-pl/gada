@@ -1,6 +1,6 @@
 ---
 type: adr
-title: "ADR-0014: Go generics lower by compiler-side monomorphization"
+title: "ADR-0015: Go generics lower by compiler-side monomorphization"
 status: proposed
 created: 2026-11-30
 deciders: [ikari]
@@ -12,7 +12,7 @@ related:
   - "[[roadmap/09-language-completeness]]"
 ---
 
-# ADR-0014: Go generics lower by compiler-side monomorphization
+# ADR-0015: Go generics lower by compiler-side monomorphization
 
 > **Status: proposed — owner approval pending.** The Decision section
 > is written in the present tense per [[0000-record-architecture-decisions]],

@@ -319,3 +319,48 @@ Go's worker count is read from the `GOMAXPROCS` environment variable, and
 as of this step GADA's is too (`Gada.Async.Scheduler.Default_Workers`),
 so `tools/bench_goroutines.py --workers 1,24` runs both sides at each
 count.
+
+### Scheduler v2, step 1: `-O2` (2026-12-08)
+
+The runtime and generated programs now build at `-O2` (the coverage
+build stays at `-O0`). Same machine and method as step 0, 10 runs a side.
+The machine was busier than for step 0 (load average 15 to 29), and the
+`-O0` column is step 0's run, not one made beside this one.
+
+| Program | Go | GADA `-O0` (step 0) | GADA `-O2` | change | ratio to Go |
+|---|---:|---:|---:|---:|---:|
+| `chan_contended` | 0.072 s | 0.224 s | 0.087 s ± 2% | −61% | 1.2x |
+| `chan_prodcons` | 0.337 s | 1.026 s | 1.065 s ± 28% | no difference | 3.2x |
+| `chan_sync` | 0.045 s | 3.183 s | 2.696 s ± 14% | −15% | 60x |
+| `cpu_baseline` | 0.766 s | 1.879 s | 0.418 s ± 1% | −78% | 0.5x |
+| `create` | 0.148 s | 4.062 s | 4.011 s ± 5% | no difference | 27x |
+| `mutex_contend` | 0.237 s | 0.463 s | 0.291 s ± 13% | −37% | 1.2x |
+| `parked` | 0.019 s | 0.156 s | 0.134 s ± 7% | −14% | 7.1x |
+| `pingpong_hog` | 0.060 s | 1.499 s | 1.352 s ± 10% | −10% | 22x |
+| `pipeline` | 0.084 s | 0.775 s | 0.643 s ± 24% | −17% | 7.6x |
+| `ring` | 0.137 s | 3.649 s | 3.523 s ± 16% | −3% | 26x |
+| `select_fan` | 0.086 s | 1.072 s | 1.712 s ± 66% | +60% | 20x |
+| `short_many` | 0.307 s | 4.621 s | 4.442 s ± 3% | −4% | 15x |
+| `timers` | 0.036 s | 1.989 s | 1.986 s ± 2% | no difference | 56x |
+| `uneven` | 0.189 s | 3.589 s | 0.568 s ± 38% | −84% | 3.0x |
+| `worker_pool` | 0.274 s | 0.752 s | 0.507 s ± 16% | −33% | 1.9x |
+
+"No difference" is `benchstat`'s verdict (p > 0.05). Four programs are
+now inside the bar of twice Go's time: `cpu_baseline`, `chan_contended`,
+`mutex_contend` and `worker_pool`. These are the ones whose time is in
+computing. The ones whose time is in parking, waking and spawning did
+not move, which is what steps 2 to 6 are for.
+
+`select_fan` got slower and its runs range from 1.1 s to 3.1 s. Whether
+that is `-O2` or the busier machine was not separated; it is one of the
+two programs step 0 already flagged.
+
+Peak memory of `parked` fell from 577 MiB to 421 MiB. The likely reason
+is that optimised frames are smaller, so each stack touches fewer 16 KiB
+pages; the page map was not rerun to confirm it.
+
+Generated code is built with `-fno-ipa-pure-const`. Without it GCC
+proves that a function which only computes cannot raise and removes the
+handlers around calls to it, so a stack overflow in such a function
+ends the program as an unhandled `Storage_Error` and not as Go's fatal
+error. The flag's cost was not measured on its own.

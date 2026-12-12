@@ -20,6 +20,8 @@ project Gada_Bench_Harness is
    for Languages use ("Ada");
 
    package Compiler is
+      for Local_Configuration_Pragmas use
+        Gada_Core.Compiler'Local_Configuration_Pragmas;
       for Default_Switches ("Ada") use
         ("-gnat2022",
          "-gnatwa",

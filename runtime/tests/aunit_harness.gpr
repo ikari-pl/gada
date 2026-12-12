@@ -38,18 +38,21 @@ project Aunit_Harness is
    for Languages use ("Ada", "C");
 
    package Compiler is
+      for Local_Configuration_Pragmas use
+        Gada_Core.Compiler'Local_Configuration_Pragmas;
       for Default_Switches ("C") use ("-O2", "-g", "-Wall");
       Common_Switches := ("-gnat2022",
                           "-gnatwa",
                           "-gnatyy",
-                          "-O0",
                           "-g");
       case Build_Mode is
          when "normal" =>
-            for Default_Switches ("Ada") use Common_Switches;
+            for Default_Switches ("Ada") use Common_Switches & ("-O2");
          when "coverage" =>
+            --  -O0 so that every source line keeps its own code and
+            --  the line counts mean what they say.
             for Default_Switches ("Ada") use
-              Common_Switches & ("-fprofile-arcs", "-ftest-coverage");
+              Common_Switches & ("-O0", "-fprofile-arcs", "-ftest-coverage");
       end case;
    end Compiler;
 

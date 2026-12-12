@@ -371,6 +371,9 @@ private
    type Goroutine_Record;
    type Goroutine_Access is access all Goroutine_Record
      with Storage_Pool => Gada.Core.Memory.Pools.Scanned;
+   --  The body converts this type to and from System.Address to keep
+   --  the running goroutine in Gada.Async.Thread_Local.
+   pragma No_Strict_Aliasing (Goroutine_Access);
 
    type Goroutine_Id is record
       Ref : Goroutine_Access := null;

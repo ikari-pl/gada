@@ -37,7 +37,10 @@ package body Memory_Suite is
    end Watch_Unreachable;
 
    --  A cell held by a library-level variable (a static root).
-   Kept_Cell : System.Address := System.Null_Address;
+   --  Volatile: nothing in this unit reads the variable between the
+   --  two stores the test makes, so at -O2 the compiler would drop the
+   --  first one and the cell would have no root at all.
+   Kept_Cell : System.Address := System.Null_Address with Volatile;
 
    procedure Test_Allocate_Returns_Nonnull
      (T : in out AUnit.Test_Cases.Test_Case'Class)

@@ -13,6 +13,7 @@ with Ada.Synchronous_Task_Control;
 with Ada.Text_IO;
 
 with Gada.Async.Context; use Gada.Async.Context;
+with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Memory.Observers;
 with System;
@@ -520,6 +521,14 @@ package body Context_Suite is
    Mover_Done     : Boolean := False with Atomic;
    Mover_Failures : Natural := 0 with Atomic;
    Mover_Moves    : Natural := 0 with Atomic;
+   Mover_Stale    : Natural := 0 with Atomic;
+
+   --  A plain thread-local variable, read the way Thread_Local exists
+   --  to prevent. How often it reads stale is printed, not asserted:
+   --  it depends on the compiler and the optimisation level.
+   Plain_Slot : System.Storage_Elements.Integer_Address := 0;
+   pragma Thread_Local_Storage (Plain_Slot);
+   Mover_Plain_Stale : Natural := 0 with Atomic;
    Mover_Turn     : array (1 .. 2) of STC.Suspension_Object;
 
    Move_Probe : exception;
@@ -535,6 +544,9 @@ package body Context_Suite is
    procedure Mover is
       use type System.Address;
       Last : System.Address := Pthread_Self;
+      use type System.Storage_Elements.Integer_Address;
+      Slot_Before  : System.Address;
+      Plain_Before : System.Storage_Elements.Integer_Address;
    begin
       for I in 1 .. Move_Hops loop
          declare
@@ -548,7 +560,19 @@ package body Context_Suite is
                raise Move_Probe with S;
             exception
                when E : Move_Probe =>
+                  Slot_Before := Gada.Async.Thread_Local.Get;
+                  Plain_Before := Plain_Slot;
                   Switch_To (Mover_Resumer);
+                  if Plain_Slot = Plain_Before then
+                     Mover_Plain_Stale := Mover_Plain_Stale + 1;
+                  end if;
+                  --  The other Runner resumed us, so the slot read now
+                  --  must be that thread's. A stale read is the
+                  --  compiler reusing the address it worked out before
+                  --  the switch (see Gada.Async.Thread_Local).
+                  if Gada.Async.Thread_Local.Get = Slot_Before then
+                     Mover_Stale := Mover_Stale + 1;
+                  end if;
                   if Ada.Exceptions.Exception_Message (E) /= S then
                      Mover_Failures := Mover_Failures + 1;
                   end if;
@@ -586,12 +610,17 @@ package body Context_Suite is
       Mover_Done := False;
       Mover_Failures := 0;
       Mover_Moves := 0;
+      Mover_Stale := 0;
+      Mover_Plain_Stale := 0;
       Make (Mover_Ctx, Mover'Access, 256 * 1024);
       declare
          task type Runner (Me, Other : Positive);
          task body Runner is
          begin
             Gada.Core.Memory.Register_Thread;
+            Gada.Async.Thread_Local.Set (Mover_Turn (Me)'Address);
+            Plain_Slot :=
+              System.Storage_Elements.To_Integer (Mover_Turn (Me)'Address);
             loop
                STC.Suspend_Until_True (Mover_Turn (Me));
                exit when Mover_Done;
@@ -626,6 +655,13 @@ package body Context_Suite is
       Free (Mover_Ctx);
       Assert (Mover_Failures = 0,
               "state lost across a move:" & Mover_Failures'Image);
+      Ada.Text_IO.Put_Line
+        ("    [info] a plain thread-local variable read stale on"
+         & Mover_Plain_Stale'Image & " of" & Integer'Image (Move_Hops)
+         & " moves");
+      Assert (Mover_Stale = 0,
+              "Thread_Local.Get read the slot of the thread the context"
+              & " had left:" & Mover_Stale'Image);
       Assert (Mover_Moves = Move_Hops,
               "hops that changed thread:" & Mover_Moves'Image
               & " of" & Move_Hops'Image);

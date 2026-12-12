@@ -71,17 +71,23 @@ library project Gada_Core is
    end case;
 
    package Compiler is
+      --  Program-wide restrictions; see gnat.adc. The path is absolute
+      --  so that projects which import this one can reuse the
+      --  attribute (Gada_Core.Compiler'Local_Configuration_Pragmas).
+      for Local_Configuration_Pragmas use Gada_Core'Project_Dir & "gnat.adc";
+
       Common_Switches := ("-gnat2022",   --  Ada 2022 by default; we want the latest standard.
                           "-gnatwa",     --  All optional warnings on.
                           "-gnatyy",     --  Default style checks (Gada style guide refines later).
-                          "-O0",
                           "-g");
       case Build_Mode is
          when "normal" =>
-            for Default_Switches ("Ada") use Common_Switches;
+            for Default_Switches ("Ada") use Common_Switches & ("-O2");
          when "coverage" =>
+            --  -O0 so that every source line keeps its own code and
+            --  the line counts mean what they say.
             for Default_Switches ("Ada") use
-              Common_Switches & ("-fprofile-arcs", "-ftest-coverage");
+              Common_Switches & ("-O0", "-fprofile-arcs", "-ftest-coverage");
       end case;
 
       --  C compile switches for the vendored libco.
@@ -89,10 +95,7 @@ library project Gada_Core is
       --  -O2 + -g: libco's per-arch file is hand-written assembly
       --     wrapped in C; -O0 produces noticeably worse code for the
       --     C scaffolding (allocation, stack management). The Ada
-      --     side stays at -O0 because the runtime is still under
-      --     active development and -O0 keeps stack traces readable;
-      --     libco's C is stable upstream so a higher opt level here
-      --     does not hurt debuggability of GADA's own code.
+      --     side is at -O2 as well since ADR-0014 item 9.
       --  -Wno-parentheses: libco uses bit-and inside an equality
       --     comparison without parens; upstream is C89-pedantic so
       --     we honour that style rather than patch the vendored

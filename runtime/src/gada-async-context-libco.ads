@@ -11,11 +11,11 @@
 --  source the gpr selects via the ARCH scenario variable per
 --  docs/adr/0007-libco-vendoring.md §5).
 --
---  Single-thread caveat: libco's default build (which we use) is
---  single-thread-context. Cothreads created on one OS thread cannot be
---  switched to from another. The scheduler (Phase 3 item 3) layers
---  multi-thread coordination on top of this — Context itself stays
---  thread-bound.
+--  Threads: we build libco with LIBCO_MP, which makes its record of
+--  the active cothread per OS thread. A cothread's saved state holds
+--  nothing tied to the thread that saved it, so a cothread that has
+--  switched away may be resumed from another thread (ADR-0014, item
+--  1). An earlier version of this comment said it could not.
 
 with Interfaces.C;
 with System;

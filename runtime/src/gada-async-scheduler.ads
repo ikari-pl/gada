@@ -12,11 +12,9 @@
 --      (overridable via Init (Workers => N)),
 --    * shared FIFO run queue for fresh spawns,
 --    * worker-local SPSC list for YIELDED self-injection (sub-item 3c),
---    * per-worker MPSC Inbox inside Run_Queue for external Unpark
---      injections (sub-item 3d) — yielded/parked goroutines pin to the
---      worker that first popped them; Park/Unpark route through the
---      same Inbox to preserve the pinning invariant (libco cothreads
---      cannot migrate between OS threads, see ADR-0007 §4),
+--    * goroutines are not bound to a worker (ADR-0014, item 1): a
+--      parked goroutine resumes on whichever worker pops it, unless it
+--      called Pin,
 --    * Spawn / Yield / Init / Shutdown / Park / Unpark / Enter_Syscall
 --      / Exit_Syscall.
 --  Subsequent sub-items extend the body without breaking this spec.
@@ -137,28 +135,80 @@ package Gada.Async.Scheduler is
    --  3d ships Park/Unpark; the higher-level uses arrive in items 4-6.
    procedure Park;
 
-   --  Make the goroutine identified by G eligible to run again. G is
-   --  routed back to the Inbox of its bound worker (the worker that
-   --  first ran it) — libco cothreads cannot migrate between OS
-   --  threads (ADR-0007 §4), so re-enqueueing onto a different worker
-   --  is UB. Calling Unpark on No_Goroutine is a documented no-op.
+   --  Make the goroutine identified by G eligible to run again. It
+   --  resumes on whichever worker takes it next, which need not be the
+   --  one it parked on. Calling Unpark on No_Goroutine is a documented
+   --  no-op.
    --
-   --  Precondition: G must have run at least once on some worker
-   --  (i.e. its Bound_Worker is set). Calling Unpark on a goroutine
-   --  that has never run raises Program_Error — there's no correct
-   --  routing target to guess.
+   --  One Unpark makes one Park return. The two may come in either
+   --  order: an Unpark that arrives before the goroutine has parked
+   --  (or before it has ever run) is kept, and its next Park returns
+   --  at once. A second Unpark before that Park is absorbed, so a
+   --  caller must not count on two Unparks releasing two Parks.
+   --
+   --  Two rules for callers follow:
+   --    * Give exactly one Unpark for each wait a goroutine registers,
+   --      and have the goroutine Park exactly once for it. An Unpark
+   --      nobody parks for stays behind and makes the goroutine's next
+   --      Park, for whatever reason, return at once. Channel send and
+   --      receive read their wait slot after one Park without
+   --      checking again, so they would read a slot nobody filled.
+   --      Code that cannot keep the pairing must re-check its
+   --      condition in a loop around Park.
+   --    * Do not Unpark a goroutine that may have finished: its record
+   --      is freed when it ends. Keep an id only for the wait it
+   --      belongs to.
+   --
+   --  Where the goroutine resumes: on the worker it last ran on,
+   --  unless wake-ups have found that worker busy, without a visit to
+   --  the run queue, for longer than the move threshold (below); then
+   --  on whichever worker is free first. Nothing takes work from a
+   --  busy worker yet, so the first goroutine woken for a worker in a
+   --  long computation waits for it, and so does one queued just
+   --  before the computation starts (ADR-0014 step 3).
    --
    --  Unpark is callable from any context: from inside a (different)
-   --  goroutine, from a non-worker task, from the main task. The
-   --  protected Inbox handles cross-thread injection.
+   --  goroutine, from a non-worker task, from the main task.
    procedure Unpark (G : Goroutine_Id);
+
+   --  ## Pinning (Go's runtime.LockOSThread)
+   --
+   --  Pin keeps the calling goroutine on the worker, and so the OS
+   --  thread, it is running on: from then on it is woken only there.
+   --  Unpin lets it move again. Both are no-ops outside a goroutine.
+   --  For code that keeps per-thread state of its own across a Park
+   --  (a C library with thread affinity, say).
+   procedure Pin;
+   procedure Unpin;
+
+   --  ## Tuning and test seams (not part of the Go surface)
+
+   --  How long wake-ups must have seen a worker busy, with no visit
+   --  to the run queue, before a goroutine woken for it is given to
+   --  another worker instead of waiting for it. The time counts from
+   --  the first wake-up that found the worker in that stretch. 0.0 or less moves
+   --  whenever the worker is busy at all; 1.0e9 seconds or more never
+   --  moves. The default is 10 ms; see the body for why it is not
+   --  shorter yet.
+   procedure Set_Move_Threshold (After : Duration);
+
+   --  The threshold as stored, in nanoseconds. For tests.
+   function Move_Threshold_Nanoseconds return Long_Long_Integer;
+
+   --  When set, every worker calls Hook after a goroutine
+   --  that is parking has switched back to it and before the worker
+   --  commits the park, which holds open the window in which an
+   --  Unpark finds the goroutine neither running nor parked. Null (the
+   --  default) for normal running.
+   type Parking_Hook is access procedure;
+   procedure Set_Parking_Hook (Hook : Parking_Hook);
 
    --  ## Syscall hand-off API (sub-item 3e)
    --
    --  Enter_Syscall and Exit_Syscall are the runtime-side hooks that
    --  the compiler-emitted I/O wrappers (and any hand-written Ada code
    --  that wants the same shape) call when the calling goroutine is
-   --  about to do work that does NOT happen on its bound worker — most
+   --  about to do work that does NOT happen on its worker — most
    --  notably a blocking syscall dispatched to a helper thread.
    --
    --  Today these are Park / Unpark equivalents (a single Park already
@@ -180,7 +230,8 @@ package Gada.Async.Scheduler is
    --  perform the blocking operation, or the main task in test code —
    --  performs the blocking work, then calls Exit_Syscall (G) on the
    --  goroutine's saved Goroutine_Id. The goroutine resumes from
-   --  Enter_Syscall on its bound worker.
+   --  Enter_Syscall, possibly on another worker's thread (Pin first
+   --  if it must stay on one).
    --
    --  Enter_Syscall is *not* a no-op-and-do-the-work primitive. The
    --  body itself does no I/O. Per (2), the caller must arrange for

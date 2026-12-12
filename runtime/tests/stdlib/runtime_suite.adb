@@ -148,6 +148,7 @@ package body Runtime_Suite is
       Old_Value : constant String := (if Was_Set then Env.Value (Name) else "");
       CPUs      : Positive;
    begin
+      Scheduler.Shutdown;  --  whatever an earlier test left running
       Env.Clear (Name);
       CPUs := Scheduler.Default_Workers;
       Env.Set (Name, "3");

@@ -104,21 +104,26 @@ def explain_stacks(pid, maps, rss):
 def measure(binary, side):
     proc = subprocess.Popen([str(binary)], stdout=subprocess.DEVNULL)
     time.sleep(5)
-    maps = list(mappings(proc.pid))
+    if proc.poll() is not None:
+        sys.exit(f"{side}: parked_hold ended early (exit {proc.returncode})")
+    try:
+        maps = list(mappings(proc.pid))
+    except OSError:
+        proc.kill()
+        raise
     rss = sum(m[3].get("Rss", 0) for m in maps)
     print(f"--- {side}: resident {rss / 1024:.1f} MiB, "
           f"{rss / GOROUTINES:.1f} KiB per goroutine "
           f"(page size {PAGE // 1024} KiB)")
     if side == "gada":
         explain_stacks(proc.pid, maps, rss)
-    proc.wait()
+    proc.wait(timeout=120)
 
 
 def main():
     if not Path("/proc/self/smaps").exists():
         sys.exit("bench_pagemap.py needs Linux's /proc")
-    env = dict(os.environ)
-    env.setdefault("GADA_RUNTIME", str(bg.ROOT / "runtime" / "gada_core.gpr"))
+    env = bg.default_env()
     gada = bg.ROOT / "compiler" / "bin" / "gada"
     subprocess.run(["go", "build", "-o", str(gada), "./cmd/gada"],
                    cwd=bg.ROOT / "compiler", check=True)

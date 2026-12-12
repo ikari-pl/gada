@@ -123,6 +123,29 @@ ceiling locking) is unchanged.
      may be stale after a park inside a handler, with or without
      movement; step 1 tests this and fixes what it finds.
 
+   *As built (steps 1 and 2, 2026-12-08).* The park state is a word
+   of its own beside `State`, with four values: empty, parking,
+   parked, notified. An `Unpark` that finds the goroutine not yet
+   parked sets it to notified and queues nothing; the goroutine's
+   next `Park` returns at once, or its worker, finding notified where
+   it expected parking, queues it. So an `Unpark` may also come before
+   the goroutine has run at all. The thread-move test parks inside a
+   handler, has the thread handle another exception meanwhile, and
+   re-raises after the move; it found nothing to fix. The C
+   `gada_thread_state` is read only before the switch and needs no
+   accessor; `tools/check_restrictions.sh` fails if a
+   `Thread_Local_Storage` variable appears anywhere else in the
+   runtime. Moving turned out to cost more than this ADR assumed while
+   channels are protected objects: with every wake-up free to move,
+   `worker_pool` took ten times as long. Until steps 3 and 6 a woken
+   goroutine leaves its last worker only after wake-ups have seen that
+   worker busy, with no visit to the run queue, for 10 ms
+   (`runtime/PERF.md`, step 2). The worker records nothing when it
+   switches: stamping a clock there made a yield measurably slower. A
+   worker takes from the shared queue ahead of its own inbox on every
+   eighth take, so that a goroutine waiting there cannot starve; item
+   3's 61-pick check replaces this.
+
 2. **Scheduling state lives in processor records that a thread
    holds.** A processor owns a run queue, the `Run_Next` slot, the
    goroutine cache (item 7) and a timer heap. There are as many

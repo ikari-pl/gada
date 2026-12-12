@@ -44,7 +44,7 @@ in CI. Everything under *Goals* is not built yet, and says so.
 
 ## What works today
 
-*Last updated 2026-12-08 (`-O2` builds, goroutine benchmarks against Go, `GOMAXPROCS`).*
+*Last updated 2026-12-08 (goroutines move between threads, `-O2` builds, benchmarks against Go, `GOMAXPROCS`).*
 
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
@@ -216,6 +216,11 @@ Beyond the subset limits above (full list in
   Scheduler v2 (ADR-0014) sets a bar of twice Go's time and is in
   progress.
 - **Programs are built at `-O2`.**
+- **A goroutine may change OS thread** each time it blocks, as in Go.
+  Ada code called from one must not keep per-thread state across a
+  blocking call, or must pin the goroutine first
+  (`Gada.Async.Scheduler.Pin`, the runtime side of
+  `runtime.LockOSThread`).
 - **Ada linked into a GADA program may not use `abort`** or
   `select ... then abort`: the binder refuses it
   (`runtime/gnat.adc`).

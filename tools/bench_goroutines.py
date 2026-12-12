@@ -24,8 +24,13 @@ Usage: tools/bench_goroutines.py [options] [case ...]
   --latency        run benchmarks/latency instead: one run per side,
                    output printed and not compared
 
-Needs go, gprbuild and GNAT on PATH, as `make conformance` does, and
-compiler/bin/gada (built here). GADA_RUNTIME selects another runtime.
+Needs go, gprbuild and GNAT on PATH, and compiler/bin/gada (built
+here). GADA_RUNTIME selects another runtime. GADA_GC_LDFLAGS is taken
+from `pkg-config --libs bdw-gc` when it is not set. `gada build` passes
+the target architecture itself. On macOS 26 the toolchain also needs
+MACOSX_DEPLOYMENT_TARGET=15.0 and LIBRARY_PATH=/opt/homebrew/lib, as
+tools/conformance.sh sets them. `benchstat` is
+`go install golang.org/x/perf/cmd/benchstat@latest`.
 """
 import argparse
 import os
@@ -124,7 +129,21 @@ def build(gada, work, case, env, tmp):
     return go_bin, work / case / case
 
 
-def latency(gada, env, tmp):
+def default_env():
+    """The caller's environment plus what `gada build` needs."""
+    env = dict(os.environ)
+    env.setdefault("GADA_RUNTIME", str(ROOT / "runtime" / "gada_core.gpr"))
+    if "GADA_GC_LDFLAGS" not in env:
+        try:
+            env["GADA_GC_LDFLAGS"] = subprocess.run(
+                ["pkg-config", "--libs", "bdw-gc"], capture_output=True,
+                text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass  # the project files fall back to plain -lgc
+    return env
+
+
+def latency(gada, env, tmp, limit):
     work = Path(tmp) / "latency"
     shutil.copytree(LATENCY, work)
     bad = 0
@@ -135,8 +154,13 @@ def latency(gada, env, tmp):
             bad = 1
             continue
         for side, binary in zip(("go", "gada"), built):
-            r = subprocess.run([str(binary)], capture_output=True, text=True,
-                               env=env)
+            try:
+                r = subprocess.run([str(binary)], capture_output=True,
+                                   text=True, env=env, timeout=limit)
+            except subprocess.TimeoutExpired:
+                print(f"--- {case}, {side}: no result in {limit:g} s")
+                bad = 1
+                continue
             print(f"--- {case}, {side} (exit {r.returncode})")
             print(r.stdout, end="")
             bad |= r.returncode != 0
@@ -155,14 +179,13 @@ def main():
     args = ap.parse_args()
     cases = args.cases or sorted(p.parent.name for p in SRC.glob("*/main.go"))
     worker_counts = [int(w) for w in args.workers.split(",") if w] or [None]
-    env = dict(os.environ)
-    env.setdefault("GADA_RUNTIME", str(ROOT / "runtime" / "gada_core.gpr"))
+    env = default_env()
     gada = ROOT / "compiler" / "bin" / "gada"
     subprocess.run(["go", "build", "-o", str(gada), "./cmd/gada"],
                    cwd=ROOT / "compiler", check=True)
     if args.latency:
         with tempfile.TemporaryDirectory(prefix="gada-bench-") as tmp:
-            return latency(gada, env, tmp)
+            return int(latency(gada, env, tmp, args.t))
     files = {}
     if args.o:
         out_dir = Path(args.o)
@@ -192,6 +215,7 @@ def main():
                 if workers is not None:
                     run_env["GOMAXPROCS"] = str(workers)
                 want, res = None, {"go": [], "gada": []}
+                rows = {"go": [], "gada": []}
                 failed = None
                 for _ in range(args.n):
                     for side in ("go", "gada"):
@@ -207,19 +231,22 @@ def main():
                         if failed:
                             break
                         res[side].append((secs, cpu, peak))
-                        if files:
-                            files[side].write(
-                                f"{bench_name(c, workers)}\t1\t"
-                                f"{secs * 1e9:.0f} ns/op\t"
-                                f"{cpu * 1e9:.0f} cpu-ns/op\t"
-                                f"{peak} peak-B\n")
-                            files[side].flush()
+                        rows[side].append(
+                            f"{bench_name(c, workers)}\t1\t"
+                            f"{secs * 1e9:.0f} ns/op\t"
+                            f"{cpu * 1e9:.0f} cpu-ns/op\t"
+                            f"{peak} peak-B\n")
                     if failed:
                         break
                 if failed:
                     print(f"{label:<20} FAILED {failed}", flush=True)
                     bad = 1
                     continue
+                # Only a case that finished on both sides goes to the
+                # files, so benchstat never compares unequal samples.
+                for side, f in files.items():
+                    f.writelines(rows[side])
+                    f.flush()
                 med = {s: [statistics.median(x[i] for x in v) for i in range(3)]
                        for s, v in res.items()}
                 spread = {s: f"({min(x[0] for x in v):.3f}-"

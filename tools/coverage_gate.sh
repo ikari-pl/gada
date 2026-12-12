@@ -177,6 +177,30 @@ def parse_go_profile(path: str) -> dict[str, tuple[int, int]]:
 # because the lcov 2.x `--filter region` pipeline relies on source-side
 # LCOV_EXCL_* markers, which need source readability and a specific
 # capture-time configuration we deliberately keep out of the build path.
+#
+# The gate therefore reads the markers itself: lines between
+# LCOV_EXCL_START and LCOV_EXCL_STOP, and lines carrying LCOV_EXCL_LINE,
+# are dropped like [[exclude]] lines. Unlike line numbers in the toml
+# file, markers move with the code they cover. Each marked region needs
+# its rationale in runtime/COVERAGE.md all the same.
+def marker_exclusions(rel: str) -> set[int]:
+    lines: set[int] = set()
+    try:
+        with open(os.path.join(str(ROOT), rel), encoding='utf-8',
+                  errors='replace') as src:
+            inside = False
+            for number, text in enumerate(src, start=1):
+                if 'LCOV_EXCL_START' in text:
+                    inside = True
+                if inside or 'LCOV_EXCL_LINE' in text:
+                    lines.add(number)
+                if 'LCOV_EXCL_STOP' in text:
+                    inside = False
+    except OSError:
+        pass  # a source the gate cannot read has no markers to honour
+    return lines
+
+
 def parse_lcov(path: str, exclusions: dict[str, set[int]]) -> dict[str, tuple[int, int]]:
     per_file: dict[str, tuple[int, int]] = {}
     cur_file: str | None = None
@@ -193,7 +217,8 @@ def parse_lcov(path: str, exclusions: dict[str, set[int]]) -> dict[str, tuple[in
                 cur_rel = cur_file
                 if cur_rel.startswith(root_str + os.sep):
                     cur_rel = cur_rel[len(root_str) + 1:]
-                cur_excl = exclusions.get(cur_rel, set())
+                cur_excl = (exclusions.get(cur_rel, set())
+                            | marker_exclusions(cur_rel))
                 cur_lh = cur_lf = 0
             elif line.startswith('DA:'):
                 # DA:<line>,<count>[,<checksum>]

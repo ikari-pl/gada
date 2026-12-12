@@ -6,6 +6,9 @@
 # program, not only for the units compiled under that file (ADR-0014,
 # item 1; roadmap/09-language-completeness.md, scheduler v2, step 1).
 #
+# Also checks that the runtime declares no thread-local variable outside
+# Gada.Async.Thread_Local.
+#
 # Builds three small programs against the runtime:
 #   clean      no abort; must build (shows the harness itself works)
 #   abort      an abort statement in a unit compiled WITHOUT gnat.adc,
@@ -104,6 +107,49 @@ end Main;
 ADA
 
 fail=0
+
+# Thread-local variables. A goroutine can resume on another thread, and
+# at -O2 the compiler keeps a thread-local variable's address across the
+# switch. In Ada the one variable allowed is the slot inside
+# Gada.Async.Thread_Local, which is read through a barrier; the scan
+# takes the pragma and the aspect spelling, in any letter case, and
+# skips comments. In C the two variables in gada_core_memory_roots.c
+# are allowed: `ts` is read only before the switch in switch_inner and
+# `init_secondary` only inside one call. Vendored libco keeps its own.
+thread_local_scan() { # prints offending "file:line:text"
+    grep -HinE 'Thread_Local_Storage' "$1"/*.ad[sb] 2>/dev/null \
+        | grep -vE '^[^:]*:[0-9]+:[[:space:]]*--' \
+        | grep -v '/gada-async-thread_local\.adb:' || true
+    grep -HnE '(^|[^[:alnum:]_])(__thread|_Thread_local|thread_local)([^[:alnum:]_]|$)' \
+        "$1"/*.[ch] 2>/dev/null \
+        | grep -vE '^[^:]*:[0-9]+:[[:space:]]*(/\*|\*|//)' \
+        | grep -vE '/gada_core_memory_roots\.c:[0-9]+:static __thread (gada_thread_state ts|void \*init_secondary);' \
+        || true
+}
+
+stray="$(thread_local_scan "$ROOT/runtime/src")"
+if [ -z "$stray" ]; then
+    echo "OK   thread-local: none outside Gada.Async.Thread_Local and the two allowed in C"
+else
+    echo "FAIL thread-local: a thread-local variable the scheduler does not expect:" >&2
+    echo "$stray" | sed 's/^/    /' >&2
+    fail=1
+fi
+
+# The scan checks itself: it must flag each spelling in a scratch tree.
+mkdir -p "$WORK/scan"
+printf '   X : Integer := 0 with Thread_Local_Storage;\n' > "$WORK/scan/aspect.ads"
+printf '   pragma thread_local_storage (Y);\n' > "$WORK/scan/lower.adb"
+printf '   --  pragma Thread_Local_Storage (Z);\n' > "$WORK/scan/comment.adb"
+printf 'static __thread int counter;\n' > "$WORK/scan/stray.c"
+found="$(thread_local_scan "$WORK/scan" | sed 's/:.*//' | sed 's|.*/||' | sort | tr '\n' ' ')"
+if [ "$found" = "aspect.ads lower.adb stray.c " ]; then
+    echo "OK   thread-local scan: flags the aspect, the pragma in lower case and C, not a comment"
+else
+    echo "FAIL thread-local scan: flagged '$found', expected 'aspect.ads lower.adb stray.c '" >&2
+    fail=1
+fi
+
 for case in clean abort select; do
     write_project "$WORK/$case"
     if build -q -P "$WORK/$case/check.gpr" > "$WORK/$case/log" 2>&1; then

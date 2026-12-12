@@ -23,10 +23,12 @@
 --     Make (Ctx_Pong, Pong'Access);
 --     Switch_To (Ctx_Pong);   --  Pong starts running here.
 --
---  Single-thread caveat: libco's default build is per-OS-thread.
---  Contexts created on one Ada task cannot be switched to from
---  another. Cross-thread coordination is the Phase 3 scheduler's
---  job; Context itself stays thread-bound.
+--  Threads: a context runs on one OS thread at a time, and Active is
+--  per thread (libco is built with LIBCO_MP). A context that has
+--  switched away may be switched to from another thread
+--  (Test_Context_Moves_Between_Threads; ADR-0014, item 1). Making
+--  sure it has finished switching away first is the caller's job:
+--  the scheduler does it with its park protocol.
 
 with System;
 

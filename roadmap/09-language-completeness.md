@@ -845,7 +845,7 @@ a numbered phase.
       (experiments to beat Go, specialisation passes) are added here
       when step 6 lands.
 
-  - [ ] **Step 0: benchmarks against Go**
+  - [x] **Step 0: benchmarks against Go**
         *Files:* `benchmarks/goroutines`, `tools/bench_goroutines.py`, `runtime/PERF.md`
         *Verify:* `tools/bench_goroutines.py -n 10 -o build/bench`
         (exits 0 when every program builds on both sides and prints
@@ -858,6 +858,19 @@ a numbered phase.
         A wake-up latency histogram is printed. `runtime/PERF.md` has a
         run on Linux as well as macOS and explains today's memory per
         parked goroutine from a page map.
+        *Done 2026-12-08:* nine programs added (15 in all), and
+        `benchmarks/latency/wake` and `benchmarks/memory/parked_hold`
+        for the histogram and the page map (`tools/bench_pagemap.py`,
+        Linux). `tools/bench/Dockerfile` is the Linux image. The
+        scheduler reads `GOMAXPROCS` from the environment, as Go does,
+        so `--workers` sets both sides. Numbers are in
+        `runtime/PERF.md`, "Scheduler v2, step 0". Not met: the ADR
+        asks for a quiet Linux machine, and the Linux run was in a
+        virtual machine on a busy host. Open questions from the
+        numbers, for steps 3 and 6: `select_fan` and `timers` are 310
+        and 176 times slower than Go on Linux with little CPU time
+        used, and half of the parked stacks touch more pages than the
+        rest.
 
   - [ ] **Step 1: `-O2`, abort restrictions, thread-local barrier**
         *Files:* `runtime/gada_core.gpr`, `runtime/gnat.adc`, `runtime/src/gada-async-scheduler.adb`, `compiler/internal/emit`, `runtime/tests/`

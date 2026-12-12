@@ -20,6 +20,8 @@ package Runtime_Suite is
       AUnit.Test_Cases.Test_Case'Class);
    procedure Test_GOMAXPROCS (T : in out
       AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_GOMAXPROCS_Environment (T : in out
+      AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Gosched_And_GC (T : in out
       AUnit.Test_Cases.Test_Case'Class);
 

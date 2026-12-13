@@ -35,28 +35,31 @@ package body Gada.Async.Park_Word is
       return False;
    end Commit_Park;
 
+   --  The loop is written so that every line also runs when no
+   --  compare-and-swap loses a race; see Gada.Async.Run_Ring.Get.
    function Unpark (W : in out Word) return Boolean is
-      Seen : aliased Unsigned_32 := Load_4 (W.State'Address, Seq_Cst);
+      Seen  : aliased Unsigned_32 := Load_4 (W.State'Address, Seq_Cst);
+      Done  : Boolean := False;
+      Queue : Boolean := False;
    begin
-      loop
+      while not Done loop
+         --  A compare-and-swap that fails leaves the new value in
+         --  Seen, and the loop decides again.
          if Seen = Parked then
-            if Compare_Exchange_4
-              (W.State'Address, Seen'Address, Empty, False, Seq_Cst, Seq_Cst)
-            then
-               return True;
-            end if;
+            Done := Compare_Exchange_4
+              (W.State'Address, Seen'Address, Empty, False, Seq_Cst, Seq_Cst);
+            Queue := Done;
          elsif Seen = Notified then
-            return False;
-         elsif Compare_Exchange_4
-           (W.State'Address, Seen'Address, Notified, False, Seq_Cst, Seq_Cst)
-         then
-            --  It was Empty or Parking: leave the wake-up for
-            --  Begin_Park or Commit_Park to find.
-            return False;
+            Done := True;
+         else
+            --  Empty or Parking: leave the wake-up for Begin_Park or
+            --  Commit_Park to find.
+            Done := Compare_Exchange_4
+              (W.State'Address, Seen'Address, Notified, False,
+               Seq_Cst, Seq_Cst);
          end if;
-         --  A compare-and-swap lost a race and left the new value in
-         --  Seen; decide again.
       end loop;
+      return Queue;
    end Unpark;
 
 end Gada.Async.Park_Word;

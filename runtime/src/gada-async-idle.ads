@@ -39,12 +39,8 @@
 --            try to steal; exit when found;
 --         end if;
 --         Prepare_Sleep (S, Me, Searching);
---         if any queue anywhere has work then
---            Cancel_Sleep (S, Me);
---            Searching := True;
---         else
---            Searching := Sleep (S, Me, Timeout);
---         end if;
+--         Searching := Sleep_Unless
+--           (S, Me, Stay => any queue anywhere has work, Timeout);
 --      end loop;
 --      if Searching and then Found_Work (S) then
 --         Wake_One (S);
@@ -98,6 +94,15 @@ package Gada.Async.Idle with Preelaborate is
    function Sleep
      (S : in out State; W : Worker_Id; Timeout_Ns : Integer_64)
       return Boolean;
+
+   --  What follows Prepare_Sleep and the second look, as one call:
+   --  Cancel_Sleep when Stay (the look found work), Sleep otherwise.
+   --  True when the caller is a searcher afterwards.
+   function Sleep_Unless
+     (S          : in out State;
+      W          : Worker_Id;
+      Stay       : Boolean;
+      Timeout_Ns : Integer_64) return Boolean;
 
    ----------------------------------------------------------------
    --  For whoever makes work

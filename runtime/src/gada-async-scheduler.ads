@@ -159,13 +159,12 @@ package Gada.Async.Scheduler is
    --      is freed when it ends. Keep an id only for the wait it
    --      belongs to.
    --
-   --  Where the goroutine resumes: on the worker it last ran on,
-   --  unless wake-ups have found that worker busy, without a visit to
-   --  the run queue, for longer than the move threshold (below); then
-   --  on whichever worker is free first. Nothing takes work from a
-   --  busy worker yet, so the first goroutine woken for a worker in a
-   --  long computation waits for it, and so does one queued just
-   --  before the computation starts (ADR-0014 step 3).
+   --  Where the goroutine resumes: it is queued on the processor of
+   --  whoever called Unpark (in the global queue when the caller is
+   --  not a goroutine), and runs on whichever worker takes it first.
+   --  That is usually the caller's own; another worker with nothing
+   --  to do steals it if the caller's stays busy. A pinned goroutine
+   --  is queued for its own worker only.
    --
    --  Unpark is callable from any context: from inside a (different)
    --  goroutine, from a non-worker task, from the main task.
@@ -174,7 +173,8 @@ package Gada.Async.Scheduler is
    --  ## Pinning (Go's runtime.LockOSThread)
    --
    --  Pin keeps the calling goroutine on the worker, and so the OS
-   --  thread, it is running on: from then on it is woken only there.
+   --  thread, it is running on: from then on it runs only there, and
+   --  no other worker takes it.
    --  Unpin lets it move again. Both are no-ops outside a goroutine.
    --  For code that keeps per-thread state of its own across a Park
    --  (a C library with thread affinity, say).
@@ -182,18 +182,6 @@ package Gada.Async.Scheduler is
    procedure Unpin;
 
    --  ## Tuning and test seams (not part of the Go surface)
-
-   --  How long wake-ups must have seen a worker busy, with no visit
-   --  to the run queue, before a goroutine woken for it is given to
-   --  another worker instead of waiting for it. The time counts from
-   --  the first wake-up that found the worker in that stretch. 0.0 or less moves
-   --  whenever the worker is busy at all; 1.0e9 seconds or more never
-   --  moves. The default is 10 ms; see the body for why it is not
-   --  shorter yet.
-   procedure Set_Move_Threshold (After : Duration);
-
-   --  The threshold as stored, in nanoseconds. For tests.
-   function Move_Threshold_Nanoseconds return Long_Long_Integer;
 
    --  When set, every worker calls Hook after a goroutine
    --  that is parking has switched back to it and before the worker

@@ -128,6 +128,19 @@ package body Gada.Async.Idle is
       end loop;
    end Sleep;
 
+   function Sleep_Unless
+     (S          : in out State;
+      W          : Worker_Id;
+      Stay       : Boolean;
+      Timeout_Ns : Integer_64) return Boolean is
+   begin
+      if Stay then
+         Cancel_Sleep (S, W);
+         return True;
+      end if;
+      return Sleep (S, W, Timeout_Ns);
+   end Sleep_Unless;
+
    procedure Wake_One (S : in out State) is
       Zero  : aliased Unsigned_32 := 0;
       W     : Unsigned_32;

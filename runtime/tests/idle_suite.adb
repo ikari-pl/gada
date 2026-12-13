@@ -358,6 +358,19 @@ package body Idle_Suite is
       Expect (1, 0, "listed, and no longer a searcher");
       Idle.Cancel_Sleep (S, 1);
       Expect (0, 1, "its second look found work: a searcher again");
+
+      --  The same two outcomes through Sleep_Unless.
+      Idle.Reset (S, Workers => 2);
+      Idle.Prepare_Sleep (S, 1, Searching => False);
+      Assert (Idle.Sleep_Unless (S, 1, Stay => True,
+                                 Timeout_Ns => Futex.Forever),
+              "work was seen: no sleep, and a searcher");
+      Expect (0, 1, "after Sleep_Unless that stayed up");
+      Idle.Prepare_Sleep (S, 1, Searching => True);
+      Assert (not Idle.Sleep_Unless (S, 1, Stay => False,
+                                     Timeout_Ns => Short_Wait_Ns),
+              "no work seen: it sleeps, here until its timeout");
+      Expect (0, 0, "after Sleep_Unless that slept");
    end Test_Prepare_And_Cancel;
 
    procedure Test_Wake_One_Claims_A_Sleeper

@@ -460,3 +460,51 @@ table was measured with the first routing rule (a clock stamp at each
 switch, time counted from the switch). The rule in the code now counts
 from the first wake-up that finds the worker busy, so its rows would
 move later; it was not remeasured.
+
+### Scheduler v2, step 3c: processors, rings and stealing (2026-12-13)
+
+The protected run queue, its inboxes and the move threshold are gone.
+Each worker schedules from a ring of its own without a lock, other
+workers steal half of a ring, and idle workers sleep on a word of
+their own (`Gada.Async.Run_Ring`, `Gada.Async.Idle`). A first reading,
+3 runs a side, Apple M-series, macOS, Go 1.27.4, workers equal to
+`GOMAXPROCS`; step 3f repeats it with 10 runs and on Linux. Ratio is
+GADA's time over Go's.
+
+| Program | Step 2 | Step 3c | CPU s, Go / GADA |
+|---|---|---|---|
+| `uneven` | 3.2x | 0.4x | 3.58 / 1.31 |
+| `cpu_baseline` | 0.5x | 0.5x | 0.85 / 0.46 |
+| `mutex_contend` | 1.1x | 1.0x | 0.99 / 0.61 |
+| `chan_prodcons` | 2.8x | 1.1x | 1.51 / 4.80 |
+| `chan_contended` | 1.3x | 1.5x | 0.13 / 0.68 |
+| `worker_pool` | 1.8x | 1.6x | 1.32 / 3.88 |
+| `pingpong_hog` | 21x | 2.3x | 0.31 / 0.44 |
+| `ring` | 24x | 2.4x | 0.24 / 0.67 |
+| `chan_sync` | 55x | 2.9x | 0.31 / 1.70 |
+| `parked` | 7.5x | 5.1x | 0.07 / 0.65 |
+| `pipeline` | 7.7x | 5.5x | 0.14 / 0.81 |
+| `short_many` | 14x | 5.9x | 1.78 / 13.29 |
+| `create` | 28x | 7.0x | 0.25 / 1.92 |
+| `select_fan` | 13x | 25x | 0.22 / 0.95 |
+| `timers` | 56x | 52x | 0.06 / 1.01 |
+
+What the table says:
+
+- The programs that hand a turn from one goroutine to another
+  (`chan_sync`, `ring`, `pingpong_hog`) were 20 to 55 times Go's time
+  and are now 2 to 3 times. A wake-up used to cross a protected
+  object and often a thread; it now costs a push to the waker's own
+  ring.
+- `uneven` now beats Go: stealing spreads the work that step 2 left
+  queued behind busy workers.
+- GADA burns more processor time than Go where work arrives in
+  bursts (`short_many`, `chan_prodcons`, `worker_pool`): workers
+  wake, find one goroutine, and go back to sleep through the kernel.
+  `Run_Next` (3d) keeps hand-offs on one worker, and a short spin
+  before sleeping is an experiment listed in ADR-0014, step 8.
+- `select_fan` got worse. `select` polls by yielding, and a yield now
+  goes to the back of a ring that other workers steal from, so the
+  poller moves between threads. Step 6 replaces the polling.
+- `timers` is untouched: `time.Sleep` still blocks the worker's
+  thread (3e). `create` is bounded by stack allocation (step 5).

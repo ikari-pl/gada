@@ -78,12 +78,9 @@ package body Idle_Check is
          end if;
          exit when Got;
          Prepare_Sleep (S, Me, Searching);
-         if Has_Work then
-            Cancel_Sleep (S, Me);
-            Searching := True;
-         else
-            Searching := Sleep (S, Me, Gada.Async.Futex.Forever);
-         end if;
+         Searching := Sleep_Unless
+           (S, Me, Stay => Has_Work,
+            Timeout_Ns => Gada.Async.Futex.Forever);
       end loop;
       if Searching and then Found_Work (S) then
          Wake_One (S);

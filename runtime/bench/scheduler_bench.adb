@@ -18,8 +18,7 @@
 --
 --    * Scheduler_Yield — single goroutine yielding N times against
 --      one worker. Measures the libco co_switch round-trip cost +
---      State=YIELDED handoff through the per-worker Inbox + protected
---      requeue (3d). This is the dominant cost on every Park, channel
+--      State=YIELDED handoff through the processor's ring. This is the dominant cost on every Park, channel
 --      send/recv, and select wait that arrives in items 4–6.
 --
 --    * Scheduler_Yield_8W — 32 goroutines on 8 workers share N yields.
@@ -150,8 +149,8 @@ package body Scheduler_Bench is
    ---------------------------------------------------------------
    --  Yield ping-pong. Spawn one goroutine that yields N times,
    --  Shutdown when it finishes. Per-op cost = libco co_switch
-   --  round-trip + protected per-worker Inbox push/pop + state
-   --  transition. The N here is set via the file-local Yield_Iters
+   --  round-trip + a push to and a pop from the processor's ring +
+   --  state transition. The N here is set via the file-local Yield_Iters
    --  global because Goroutine_Body is `access procedure` with no
    --  parameter slot — same pattern slices_bench uses with its
    --  Volatile Sink_Slot.

@@ -1005,7 +1005,7 @@ a numbered phase.
           a harness, learned the slow way, is in
           `tools/modelcheck/README.md`.
 
-    - [ ] **3c: processor records; workers run from rings and steal**
+    - [x] **3c: processor records; workers run from rings and steal**
           *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
           *Verify:* `make -C runtime test` and `make conformance`
           *Done when:* the Local list, the Inboxes, the shared `Items`
@@ -1014,6 +1014,17 @@ a numbered phase.
           worker that computes is taken by an idle worker (the review's
           finding 14, with a test); a pinned goroutine still runs only
           on its worker.
+          *Done 2026-12-13.* A goroutine made runnable by another
+          goes to that one's ring; by a task that is not a worker, to
+          the global queue; a worker looks there first on every 61st
+          pick. `Set_Move_Threshold` and the coarse clock are removed.
+          New tests: a goroutine behind a busy worker is stolen (fails
+          with stealing disabled), 320 goroutines on one worker
+          overflow a ring three ways, a pinned goroutine yields in
+          place. First numbers in `runtime/PERF.md`: `chan_sync` 55x
+          to 2.9x, `ring` 24x to 2.4x, `pingpong_hog` 21x to 2.3x,
+          `uneven` 3.2x to 0.4x; `select_fan` worse (13x to 25x)
+          until step 6.
 
     - [ ] **3d: `Run_Next` and its limits**
           *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`

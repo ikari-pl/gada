@@ -949,8 +949,12 @@ package body Channels_Suite is
       Assert (OK and then V = 99,
               "main-task poll-receive expected (99, True), got ("
               & V'Image & "," & OK'Image & ")");
-      Assert (Send_Done, "sender goroutine did not complete");
+      --  The sender sets Send_Done after its Send returns, and main
+      --  may get here first: wait for the goroutine to end before
+      --  looking. (Checked the other way round, this failed once in
+      --  eight runs when the scheduler began waking main promptly.)
       Gada.Async.Scheduler.Shutdown;
+      Assert (Send_Done, "sender goroutine did not complete");
    end Test_Main_Task_Receive_Polls_Until_Send;
 
    procedure Test_Main_Task_Send_Poll_Raises_On_Close

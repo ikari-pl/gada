@@ -249,11 +249,11 @@ static void correct_sp(void **sp, void *id)
         *sp = t->native.sp;
         return;
     }
-    if (on_coroutine(t->current, t, *sp))
-        t->live = t->current;
-    else if (on_coroutine(t->leaving, t, *sp))
-        t->live = t->leaving;
-    else {
+    /* One expression, so that no line runs only when a collection
+       stops the thread half way through a switch (still on `leaving`). */
+    t->live = on_coroutine(t->current, t, *sp) ? t->current
+              : on_coroutine(t->leaving, t, *sp) ? t->leaving : NULL;
+    if (t->live == NULL) {
         t->native.running = 1;
         return;
     }

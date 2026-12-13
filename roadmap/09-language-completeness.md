@@ -953,9 +953,150 @@ a numbered phase.
         and `make modelcheck` (a target this step adds, around
         `tools/modelcheck`; it does not exist yet)
         *Done when:* ADR-0014 items 2 to 4 hold. `ring` and
-        `short_many` are no slower with 24 workers than with 1,
-        `pingpong_hog` shows no starvation, and the ring and the park
-        and idle protocols pass GenMC under `rc11`, `imm` and `arm8`.
+        `short_many` lose no more from 24 workers, against one, than
+        Go does on the same machine, `pingpong_hog` shows no
+        starvation, and the ring and the park and idle protocols pass
+        GenMC under `rc11`, `imm` and `arm8`.
+        *Owner's decisions, 2026-12-13.* (1) The criterion on workers
+        read "no slower with 24 workers than with 1"; Go itself is
+        1.6 and 1.7 times slower there, so it is restated against Go
+        as above. (2) Filling `Run_Next` wakes an idle worker, against
+        the text of ADR-0014 item 3; accepted. (3) 3a to 3e-i merge as
+        PR #67; 3e-ii and 3f follow in a PR of their own, and this
+        item stays open until they are done.
+
+        Too large for one commit; decomposed 2026-12-13. Each sub-item
+        keeps `make test`, `make conformance` and `make coverage-gate`
+        green.
+
+    - [x] **3a: atomics with explicit orderings, the ring, `make modelcheck`**
+          *Files:* `runtime/src/gada-async-atomics.ads`, `runtime/src/gada-async-run_ring.*`, `runtime/tests/run_ring_suite.*`, `tools/modelcheck/`
+          *Verify:* `make -C runtime test PKG=async.run_ring` and `make modelcheck`
+          *Done when:* a ring of 256 with owner `Put`/`Get` and
+          `Grab` of half for thieves has unit tests, and `make
+          modelcheck` builds the ring with GNAT-LLVM and passes GenMC
+          under `rc11`, `imm` and `arm8`, and reports both seeded bugs.
+          The scheduler does not use the ring yet.
+          *Done 2026-12-13.* `Gada.Async.Run_Ring` is generic over its
+          capacity: 256 in the runtime, 4 under the checker. With one
+          owner and two thieves GenMC explores about 3,300 executions
+          per model and finds no error; with the tail published
+          `Relaxed`, or read `Relaxed` by the thief, it reports a
+          violation under all three. The check runs in one container
+          image (`tools/modelcheck/Dockerfile`) and in a CI workflow
+          of its own, triggered by changes to the checked files.
+
+    - [x] **3b: sleep words and the idle protocol, model-checked**
+          *Files:* `runtime/src/gada_async_futex.c`, `runtime/src/gada-async-futex.*`, `runtime/src/gada-async-idle.*`, `tools/modelcheck/`
+          *Verify:* `make -C runtime test PKG=async.idle` and `make modelcheck`
+          *Done when:* a worker can sleep on its own word with a
+          deadline (futex on Linux, `os_sync_wait_on_address` on
+          macOS, a mutex and condition variable elsewhere); the
+          searcher and wake-one rules of item 4 live in a package with
+          no Ada runtime calls; GenMC shows no execution in which work
+          is queued, every worker sleeps and no wake-up is owed; the
+          park word of item 1 is checked the same way.
+          *Done 2026-12-13, with one gap.* `Gada.Async.Futex`,
+          `Locks`, `Park_Word` and `Idle` are in, with a unit suite
+          (`PKG=async.idle`), and the scheduler parks through
+          `Park_Word`. `make modelcheck` passes all four harnesses
+          under the three models in about 20 s and reports every
+          planted bug: a relaxed tail on either side of the ring, a
+          park committed with a plain store, a lock released without
+          a wake-up, and the idle protocol with either of its two
+          barriers removed (those two under `rc11` and `imm`; ARMv8
+          orders the accesses by itself). *The gap:* the idle harness
+          has one worker. With two, which the searcher count and the
+          chain of wake-ups need, GenMC does not finish (400 s on ten
+          threads, even under sequential consistency). Those two
+          rules rest on unit and stress tests. What GenMC needs from
+          a harness, learned the slow way, is in
+          `tools/modelcheck/README.md`.
+
+    - [x] **3c: processor records; workers run from rings and steal**
+          *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
+          *Verify:* `make -C runtime test` and `make conformance`
+          *Done when:* the Local list, the Inboxes, the shared `Items`
+          list and the move threshold are gone; `Run_Queue` keeps
+          `Init` and `Shutdown` only; a goroutine queued behind a
+          worker that computes is taken by an idle worker (the review's
+          finding 14, with a test); a pinned goroutine still runs only
+          on its worker.
+          *Done 2026-12-13.* A goroutine made runnable by another
+          goes to that one's ring; by a task that is not a worker, to
+          the global queue; a worker looks there first on every 61st
+          pick. `Set_Move_Threshold` and the coarse clock are removed.
+          New tests: a goroutine behind a busy worker is stolen (fails
+          with stealing disabled), 320 goroutines on one worker
+          overflow a ring three ways, a pinned goroutine yields in
+          place. First numbers in `runtime/PERF.md`: `chan_sync` 55x
+          to 2.9x, `ring` 24x to 2.4x, `pingpong_hog` 21x to 2.3x,
+          `uneven` 3.2x to 0.4x; `select_fan` worse (13x to 25x)
+          until step 6.
+
+    - [x] **3d: `Run_Next` and its limits**
+          *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
+          *Verify:* `make -C runtime test PKG=async.scheduler` and `tools/bench_goroutines.py -n 10 pingpong_hog chan_sync`
+          *Done when:* `Unpark` and `Spawn` from a goroutine fill
+          `Run_Next`; the 3-pick and 61-pick bounds have tests that
+          fail without them; a thief takes `Run_Next` only from a
+          processor that has not scheduled since the thief first
+          looked.
+          *Done 2026-12-13.* The streak test fails with the 3-pick
+          bound raised out of reach; with the 61-pick turn removed the
+          suite hangs in the tests that wait for a goroutine in the
+          global queue. Filling `Run_Next` does wake an idle worker
+          when none is searching, which ADR-0014 item 3 said it would
+          not: without it nothing is awake to take a goroutine left
+          behind a worker that computes (3c's test). The thief's rule
+          keeps that from disturbing hand-offs. `chan_sync` is level
+          with Go (1.0x, from 2.9x in 3c), `pingpong_hog` 1.6x, `ring`
+          1.7x; `runtime/PERF.md` has the table.
+
+    - [ ] **3e: timers on processors, sleep with a deadline**
+          *Files:* `runtime/src/gada-std-time.*`, `runtime/src/gada-async-scheduler.*`
+          *Verify:* `make -C runtime test PKG=stdlib.time` and `tools/bench_goroutines.py -n 10 timers`
+          *Done when:* both parts below are done. Split 2026-12-13:
+          the first part removes the cost that mattered and is small;
+          the second moves the timer queue into the scheduler.
+
+      - [x] **3e-i: `time.Sleep` parks the goroutine**
+            *Files:* `runtime/src/gada-std-time.*`, `runtime/tests/stdlib/time_suite.*`
+            *Verify:* `make -C runtime test PKG=stdlib.time`
+            *Done when:* `time.Sleep` in a goroutine parks it on the
+            timer queue and its worker runs other goroutines
+            meanwhile, with a test for that on one worker.
+            *Done 2026-12-13.* The queue node is on the sleeper's own
+            stack, so a sleep allocates nothing. `timers` (2,000
+            goroutines, 20 naps of 1 ms each) went from 53x Go's time
+            to 4.4x.
+
+      - [ ] **3e-ii: timers in the scheduler**
+            *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-std-time.*`
+            *Verify:* `make -C runtime test PKG=stdlib.time` and `tools/bench_goroutines.py -n 10 --max-ratio 2 timers`
+            *Done when:* a worker with nothing to run sleeps until the
+            earliest timer of its processor and fires it itself; the
+            timer-service task is gone or serves only tasks that are
+            not goroutines; `timers` is within twice Go's time.
+
+    - [ ] **3f: numbers, tuning, and the open `Yield_8W` question**
+          *Files:* `runtime/PERF.md`, `docs/adr/0014-scheduler-v2-work-stealing.md`, `docs/index.md`
+          *Verify:* `tools/bench_goroutines.py -n 10 --workers 1,24 ring short_many pingpong_hog`
+          *Done when:* step 3's "Done when" holds, the numbers and the
+          tuned values are in `runtime/PERF.md` (macOS and Linux), and
+          the `Scheduler_Yield_8W` difference is explained or gone.
+          *Status 2026-12-13, not done.* Ten-run macOS numbers are in
+          `runtime/PERF.md`: nine of fifteen programs within twice
+          Go's time. Still owed: (1) Linux numbers (the benchmark
+          image must be rebuilt); (2) the worker criterion, as
+          restated against Go, is met by `ring` (1.5 times slower with
+          24 workers, Go 1.6) and not by `short_many` (2.3 times, Go
+          1.7): its workers wake for one goroutine and sleep again
+          through the kernel, which the short spin of ADR-0014 step 8
+          addresses; (3) `Scheduler_Yield_8W`
+          still reads no better than the one-worker yield and is not
+          explained; (4) no tuning of the three constants (3, 61, 4
+          steal rounds) has been done beyond Go's values.
 
   - [ ] **Step 4: main as a goroutine**
         *Files:* `runtime/src/gada-async-scheduler.*`, `compiler/internal/emit`

@@ -460,3 +460,181 @@ table was measured with the first routing rule (a clock stamp at each
 switch, time counted from the switch). The rule in the code now counts
 from the first wake-up that finds the worker busy, so its rows would
 move later; it was not remeasured.
+
+### Scheduler v2, step 3c: processors, rings and stealing (2026-12-13)
+
+The protected run queue, its inboxes and the move threshold are gone.
+Each worker schedules from a ring of its own without a lock, other
+workers steal half of a ring, and idle workers sleep on a word of
+their own (`Gada.Async.Run_Ring`, `Gada.Async.Idle`). A first reading,
+3 runs a side, Apple M-series, macOS, Go 1.27.4, workers equal to
+`GOMAXPROCS`; step 3f repeats it with 10 runs and on Linux. Ratio is
+GADA's time over Go's.
+
+| Program | Step 2 | Step 3c | CPU s, Go / GADA |
+|---|---|---|---|
+| `uneven` | 3.2x | 0.4x | 3.58 / 1.31 |
+| `cpu_baseline` | 0.5x | 0.5x | 0.85 / 0.46 |
+| `mutex_contend` | 1.1x | 1.0x | 0.99 / 0.61 |
+| `chan_prodcons` | 2.8x | 1.1x | 1.51 / 4.80 |
+| `chan_contended` | 1.3x | 1.5x | 0.13 / 0.68 |
+| `worker_pool` | 1.8x | 1.6x | 1.32 / 3.88 |
+| `pingpong_hog` | 21x | 2.3x | 0.31 / 0.44 |
+| `ring` | 24x | 2.4x | 0.24 / 0.67 |
+| `chan_sync` | 55x | 2.9x | 0.31 / 1.70 |
+| `parked` | 7.5x | 5.1x | 0.07 / 0.65 |
+| `pipeline` | 7.7x | 5.5x | 0.14 / 0.81 |
+| `short_many` | 14x | 5.9x | 1.78 / 13.29 |
+| `create` | 28x | 7.0x | 0.25 / 1.92 |
+| `select_fan` | 13x | 25x | 0.22 / 0.95 |
+| `timers` | 56x | 52x | 0.06 / 1.01 |
+
+What the table says:
+
+- The programs that hand a turn from one goroutine to another
+  (`chan_sync`, `ring`, `pingpong_hog`) were 20 to 55 times Go's time
+  and are now 2 to 3 times. A wake-up used to cross a protected
+  object and often a thread; it now costs a push to the waker's own
+  ring.
+- `uneven` now beats Go: stealing spreads the work that step 2 left
+  queued behind busy workers.
+- GADA burns more processor time than Go where work arrives in
+  bursts (`short_many`, `chan_prodcons`, `worker_pool`): workers
+  wake, find one goroutine, and go back to sleep through the kernel.
+  `Run_Next` (3d) keeps hand-offs on one worker, and a short spin
+  before sleeping is an experiment listed in ADR-0014, step 8.
+- `select_fan` got worse. `select` polls by yielding, and a yield now
+  goes to the back of a ring that other workers steal from, so the
+  poller moves between threads. Step 6 replaces the polling.
+- `timers` is untouched: `time.Sleep` still blocks the worker's
+  thread (3e). `create` is bounded by stack allocation (step 5).
+
+### Scheduler v2, step 3d: `Run_Next` (2026-12-13)
+
+A goroutine woken or spawned by another now goes to the `Run_Next`
+slot of the waker's processor and runs next there; the previous
+occupant moves to the ring. Same machine and method as 3c (3 runs a
+side; 3f repeats with 10).
+
+| Program | Step 2 | 3c | 3d | CPU s, Go / GADA |
+|---|---|---|---|---|
+| `uneven` | 3.2x | 0.4x | 0.4x | 3.55 / 1.30 |
+| `mutex_contend` | 1.1x | 1.0x | 0.5x | 1.05 / 0.64 |
+| `cpu_baseline` | 0.5x | 0.5x | 0.6x | 0.84 / 0.46 |
+| `chan_sync` | 55x | 2.9x | 1.0x | 0.31 / 0.41 |
+| `chan_contended` | 1.3x | 1.5x | 1.2x | 0.14 / 0.61 |
+| `chan_prodcons` | 2.8x | 1.1x | 1.2x | 1.44 / 4.82 |
+| `pingpong_hog` | 21x | 2.3x | 1.6x | 0.34 / 0.38 |
+| `worker_pool` | 1.8x | 1.6x | 1.6x | 1.37 / 3.97 |
+| `ring` | 24x | 2.4x | 1.7x | 0.27 / 0.50 |
+| `pipeline` | 7.7x | 5.5x | 4.0x | 0.22 / 0.85 |
+| `create` | 28x | 7.0x | 4.1x | 0.26 / 1.16 |
+| `parked` | 7.5x | 5.1x | 4.8x | 0.08 / 0.65 |
+| `short_many` | 14x | 5.9x | 6.0x | 1.85 / 13.22 |
+| `select_fan` | 13x | 25x | 42x | 0.27 / 1.24 |
+| `timers` | 56x | 52x | 53x | 0.07 / 1.08 |
+
+- `chan_sync`, the unbuffered hand-off that was 55 times Go's time
+  five days ago, is level with Go. Nine of the fifteen programs are
+  within ADR-0014's bar of twice Go's time, and three beat it.
+- A thief takes `Run_Next` only from a processor whose pick count
+  did not move across a `sched_yield`, so a pair in the middle of a
+  hand-off is left alone, and a goroutine behind a worker that
+  computes is still taken (the test of 3c passes unchanged).
+- `select_fan` is worse again, for the reason given under 3c: the
+  poller yields, and now each of its wake-ups also displaces a
+  `Run_Next`. It waits for step 6.
+- `short_many`, `chan_prodcons` and `worker_pool` still use three to
+  seven times Go's processor time: workers that wake for one
+  goroutine and go back to sleep through the kernel.
+
+### Scheduler v2, step 3e-i: `time.Sleep` parks the goroutine (2026-12-13)
+
+`time.Sleep` in a goroutine was an Ada `delay`, which holds the
+worker's thread: with 24 workers, 24 goroutines could sleep at once
+and the rest waited their turn. It now parks the goroutine on the
+timer queue, with the queue node on the sleeper's own stack.
+
+| Program | Before | After | Go |
+|---|---|---|---|
+| `timers` (2,000 goroutines, 20 naps of 1 ms) | 2.025 s, 53x | 0.156 s, 4.4x | 0.035 s |
+
+What is left is the timer queue itself: one protected object, one
+service task, a rendezvous to tell it of an earlier deadline, and a
+trip through the global run queue for each sleeper woken. Roadmap item
+3e-ii moves timers into the scheduler.
+
+### Scheduler v2, step 3 so far: ten runs a side (2026-12-13)
+
+After 3a to 3e-i. Apple M-series, macOS, Go 1.27.4, 24 workers on both
+sides, 10 runs, median with fastest and slowest. Linux has not been
+measured since step 0.
+
+| Program | Go | GADA | Ratio | Step 2 | CPU s, Go / GADA |
+|---|---|---|---|---|---|
+| `uneven` | 0.284 s | 0.109 s | 0.4x | 3.2x | 3.59 / 1.31 |
+| `cpu_baseline` | 0.895 s | 0.501 s | 0.6x | 0.5x | 0.85 / 0.46 |
+| `mutex_contend` | 0.212 s | 0.194 s | 0.9x | 1.1x | 0.95 / 0.55 |
+| `chan_sync` | 0.059 s | 0.056 s | 1.0x | 55x | 0.36 / 0.35 |
+| `chan_prodcons` | 0.383 s | 0.448 s | 1.2x | 2.8x | 1.59 / 5.05 |
+| `chan_contended` | 0.082 s | 0.120 s | 1.5x | 1.3x | 0.13 / 0.66 |
+| `worker_pool` | 0.348 s | 0.531 s | 1.5x | 1.8x | 1.33 / 3.85 |
+| `ring` | 0.200 s | 0.329 s | 1.6x | 24x | 0.27 / 0.51 |
+| `pingpong_hog` | 0.085 s | 0.142 s | 1.7x | 21x | 0.33 / 0.37 |
+| `create` | 0.198 s | 0.722 s | 3.6x | 28x | 0.30 / 1.10 |
+| `pipeline` | 0.124 s | 0.453 s | 3.6x | 7.7x | 0.22 / 0.79 |
+| `timers` | 0.035 s | 0.150 s | 4.3x | 56x | 0.06 / 1.48 |
+| `parked` | 0.027 s | 0.143 s | 5.3x | 7.5x | 0.08 / 0.78 |
+| `short_many` | 0.437 s | 2.879 s | 6.6x | 14x | 2.04 / 15.94 |
+| `select_fan` | 0.127 s | 4.334 s | 34x | 13x | 0.27 / 1.19 |
+
+Nine of fifteen are within twice Go's time (ADR-0014's bar); four of
+those are level with Go or faster. The six that are not, and what
+each waits for:
+
+- `create`, `parked`, `short_many`: the cost of a goroutine itself, a
+  256 KiB stack from the collector's uncollectable pool under its
+  global lock (step 5). `short_many` also burns eight times Go's
+  processor time in workers that wake for one goroutine and sleep
+  again.
+- `pipeline`, `select_fan`: channels as protected objects, and
+  `select` that polls by yielding (step 6). `select_fan` is slower
+  than before step 3, because a yielding poller now moves between
+  threads.
+- `timers`: one timer queue served by one task (3e-ii).
+
+#### One worker against 24
+
+Step 3's own criterion was that `ring` and `short_many` be no slower
+with 24 workers than with one. It is not met, and Go does not meet it
+either:
+
+| Program | Go, 1 worker | Go, 24 | GADA, 1 worker | GADA, 24 |
+|---|---|---|---|---|
+| `ring` | 0.136 s | 0.215 s (1.6x) | 0.224 s | 0.338 s (1.5x) |
+| `short_many` | 0.262 s | 0.437 s (1.7x) | 1.328 s | 3.041 s (2.3x) |
+| `pingpong_hog` | 0.294 s | 0.084 s (0.3x) | 0.288 s | 0.143 s (0.5x) |
+
+`ring` pays the same price for more workers as Go does. `short_many`
+pays more (2.3 times against 1.7), and `pingpong_hog` gains less
+(half the time against a third). `pingpong_hog` shows no starvation:
+with one worker GADA is level with Go, which is where a starved
+goroutine would show.
+
+#### Micro-benchmarks, and the open question from step 2
+
+`make -C runtime bench`, three runs, ns per operation:
+
+| Benchmark | Step 1 | Step 2 | Now |
+|---|---|---|---|
+| `Scheduler_Yield` (one worker) | 92.3 | 91.0 | 97 to 107 |
+| `Scheduler_Yield_8W` | 62.6 | 105.6 | 104 to 140 |
+| `Scheduler_Spawn_1W` | | | 1,200 to 2,100 |
+
+A yield on one worker costs about 10 ns more than in step 2: the
+pick now reads the pinned list's count, the global queue's count and
+`Run_Next` before it reaches the ring. `Scheduler_Yield_8W` still
+does not show eight workers doing better than one. The question left
+open in step 2 (why it read 69% above step 1) is therefore not
+answered; the queue it was thought to measure is gone and the number
+did not move. It stays open in roadmap item 3f.

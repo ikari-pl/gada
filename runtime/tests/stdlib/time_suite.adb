@@ -82,6 +82,9 @@ package body Time_Suite is
         (T, Test_Zones_Non_UTC'Access, "Warsaw/Kolkata zone splits");
       Register_Routine (T, Test_After'Access, "After fires");
       Register_Routine (T, Test_Sleep'Access, "Sleep duration");
+      Register_Routine
+        (T, Test_Sleep_In_A_Goroutine'Access,
+         "Sleep in a goroutine leaves its worker free");
       Register_Routine (T, Test_Timer_Stop'Access, "NewTimer + Stop");
       Register_Routine (T, Test_Nonpositive'Access,
                         "NewTimer/After/Tick with d <= 0");
@@ -289,6 +292,53 @@ package body Time_Suite is
       Sleep (0);
       Sleep (-Second);
    end Test_Sleep;
+
+   --  Sleep in a goroutine must not hold its worker: with one worker,
+   --  a second goroutine runs while the first sleeps.
+   Nap_Took       : Ada.Real_Time.Time_Span := Ada.Real_Time.Time_Span_Zero;
+   Nap_Other_Ran  : Boolean := False with Atomic;
+   Nap_Saw_Other  : Boolean := False with Atomic;
+   Nap_Done       : Boolean := False with Atomic;
+
+   procedure Nap_Body;
+   procedure Nap_Other_Body;
+
+   procedure Nap_Body is
+      use Ada.Real_Time;
+      Start : constant Ada.Real_Time.Time := Clock;
+   begin
+      Sleep (30 * Millisecond);
+      Nap_Took := Clock - Start;
+      Nap_Saw_Other := Nap_Other_Ran;
+      Nap_Done := True;
+   end Nap_Body;
+
+   procedure Nap_Other_Body is
+   begin
+      Nap_Other_Ran := True;
+   end Nap_Other_Body;
+
+   procedure Test_Sleep_In_A_Goroutine
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      use Ada.Real_Time;
+      Unused : Gada.Async.Scheduler.Goroutine_Id;
+   begin
+      Nap_Other_Ran := False;
+      Nap_Saw_Other := False;
+      Nap_Done      := False;
+      Gada.Async.Scheduler.Shutdown;
+      Gada.Async.Scheduler.Init (Workers => 1);
+      Unused := Gada.Async.Scheduler.Spawn (Nap_Body'Access);
+      Unused := Gada.Async.Scheduler.Spawn (Nap_Other_Body'Access);
+      Gada.Async.Scheduler.Shutdown;
+      Assert (Nap_Done, "the sleeping goroutine did not wake");
+      Assert (Nap_Took >= Milliseconds (30),
+              "Sleep returned early:" & To_Duration (Nap_Took)'Image);
+      Assert (Nap_Saw_Other,
+              "the only worker ran nothing else while a goroutine slept");
+   end Test_Sleep_In_A_Goroutine;
 
    procedure Test_After (T : in out AUnit.Test_Cases.Test_Case'Class) is
       Unused_G : Scheduler.Goroutine_Id;

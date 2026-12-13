@@ -1,0 +1,64 @@
+# Model check of the scheduler's lock-free code (`make modelcheck`).
+#
+# A workflow of its own, not a job in ci.yml, because it has a path
+# filter: the check needs a container image with GNAT-LLVM and GenMC
+# that takes many minutes to build when it is not cached, and its
+# result can only change when the checked sources or the check itself
+# do. The two path lists below must stay the same. ADR-0014, item 2 requires a pass before such code merges; see
+# tools/modelcheck/README.md.
+
+name: Model check
+
+on:
+  push:
+    paths:
+      - "runtime/src/gada-async-atomics.ads"
+      - "runtime/src/gada-async-run_ring.*"
+      - "runtime/src/gada-async-park_word.*"
+      - "runtime/src/gada-async-locks.*"
+      - "runtime/src/gada-async-idle.*"
+      - "runtime/src/gada-async-futex.ads"
+      - "tools/modelcheck/**"
+      - ".github/workflows/modelcheck.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "runtime/src/gada-async-atomics.ads"
+      - "runtime/src/gada-async-run_ring.*"
+      - "runtime/src/gada-async-park_word.*"
+      - "runtime/src/gada-async-locks.*"
+      - "runtime/src/gada-async-idle.*"
+      - "runtime/src/gada-async-futex.ads"
+      - "tools/modelcheck/**"
+      - ".github/workflows/modelcheck.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  modelcheck:
+    name: GenMC under RC11, IMM and ARMv8
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The image changes only when its Dockerfile does; the layer
+      # cache makes every other run a matter of seconds.
+      - name: Build the model-check image
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/modelcheck
+          tags: gada-modelcheck
+          load: true
+          cache-from: type=gha,scope=modelcheck
+          cache-to: type=gha,scope=modelcheck,mode=max
+
+      - name: Run the model check
+        run: make modelcheck

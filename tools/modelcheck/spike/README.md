@@ -1,8 +1,8 @@
 # Model-checking spike: an Ada ring under GenMC (2026-12-08)
 
-A feasibility spike for ADR-0014, item 2. It is kept as the starting
-point for the real check in step 3, not as a maintained tool: nothing
-here runs in `make test` or CI.
+A feasibility spike for ADR-0014, item 2, kept for its results and
+notes. The maintained check is one directory up (`../README.md`,
+`make modelcheck`); nothing here runs in `make test` or CI.
 
 **Result.** GenMC 0.20.0 checks a work-stealing ring written in Ada.
 GNAT-LLVM compiles the Ada to LLVM 21 bitcode and GenMC explores it

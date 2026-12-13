@@ -81,7 +81,7 @@ package body Scheduler_Suite is
    --  Spin_Release — the shape of a select-polling receiver waiting
    --  for a sender. On one worker the release must come from a
    --  goroutine that is NOT in the worker's Local list: one Unpark'd
-   --  into its Inbox, or one freshly spawned into Items. The spinner
+   --  into its ring, or one freshly spawned into the global queue. The spinner
    --  gives up after Spin_Limit (and records it) so a starving
    --  scheduler fails the test instead of hanging the suite.
    Spin_Limit       : constant Ada.Real_Time.Time_Span :=
@@ -984,21 +984,24 @@ package body Scheduler_Suite is
          "a woken goroutine resumes on a free worker's thread, not"
          & " the busy one it parked on");
       Register_Routine
-        (T, Test_Woken_Goroutine_Waits_Below_The_Threshold'Access,
-         "below the move threshold a woken goroutine waits for the"
-         & " worker it last ran on");
+        (T, Test_Goroutine_Behind_A_Busy_Worker_Is_Stolen'Access,
+         "a goroutine queued behind a worker that computes is taken by"
+         & " an idle worker");
       Register_Routine
-        (T, Test_Woken_Goroutine_Moves_After_The_Threshold'Access,
-         "of two goroutines woken for a busy worker, the first waits"
-         & " and the one woken after the threshold moves");
+        (T, Test_More_Goroutines_Than_A_Ring_Holds'Access,
+         "320 goroutines on one worker, more than its ring holds, all"
+         & " finish");
       Register_Routine
-        (T, Test_Move_Threshold_And_Clock_Arithmetic'Access,
-         "the move threshold does not overflow and saturates at its"
-         & " ends (regression: workers died nine seconds into a process)");
+        (T, Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next'Access,
+         "a goroutine in the ring gets turns while two others hand off"
+         & " through Run_Next");
       Register_Routine
-        (T, Test_Shared_Queue_Is_Not_Starved_By_A_Full_Inbox'Access,
-         "a goroutine in the shared queue gets a turn from a worker"
-         & " whose Inbox is refilled at every pop");
+        (T, Test_Pinned_Goroutine_Yields_On_Its_Worker'Access,
+         "a pinned goroutine that yields stays on its worker's thread");
+      Register_Routine
+        (T, Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring'Access,
+         "a goroutine in the global queue gets a turn from a worker"
+         & " whose ring is refilled at every pick");
       Register_Routine
         (T, Test_Pinned_Goroutine_Stays_On_Its_Worker'Access,
          "a pinned goroutine waits for its own worker and resumes on"
@@ -1053,7 +1056,7 @@ package body Scheduler_Suite is
       Register_Routine
         (T, Test_Yield_Loop_Runs_Unparked_Goroutine'Access,
          "A goroutine yield-looping on a worker does not starve a "
-         & "goroutine Unpark'd into that worker's Inbox (select-poll "
+         & "goroutine Unpark'd into the global queue (select-poll "
          & "receiver vs the sender it unparked; lang_chan_stream)");
       Register_Routine
         (T, Test_Yield_Loop_Runs_Fresh_Spawn'Access,
@@ -1397,7 +1400,7 @@ package body Scheduler_Suite is
       --  PARKED state on Switch_To return, leaves G in limbo (does
       --  not re-enqueue). Main task waits for Park_Tracker = "1"
       --  (which proves the goroutine ran and parked), then Unparks
-      --  via the saved Goroutine_Id. Worker's Pop on its own Inbox
+      --  via the saved Goroutine_Id. The worker's next pick
       --  wakes (Inject_Local just landed), G resumes from Park's
       --  Switch_To, runs Mark ('2'), returns naturally, gets reaped.
       --
@@ -1617,9 +1620,6 @@ package body Scheduler_Suite is
       Pair_Done  := 0;
       Shutdown;
       Init (Workers => 4);
-      --  Move whenever the last worker is busy, so that wake-ups land
-      --  on other threads as often as they can.
-      Set_Move_Threshold (0.0);
       Set_Parking_Hook (Linger_Hook'Access);
       for I in Pair_Ids'Range loop
          Pair_Ids (I) := Spawn (Pair_Body'Access);
@@ -1627,7 +1627,6 @@ package body Scheduler_Suite is
       Pair_Ready := True;
       Shutdown;
       Set_Parking_Hook (null);
-      Set_Move_Threshold (0.010);
       Assert (Natural (Pair_Done) = 2 * Pair_Count,
               "goroutines that finished:" & Pair_Done'Image);
       for P in Pair_Turn'Range loop
@@ -1646,14 +1645,12 @@ package body Scheduler_Suite is
    is
       pragma Unreferenced (T);
    begin
-      Set_Move_Threshold (0.0);
       Park_One_And_Hold_Both (Pins => False);
       --  Free the worker the goroutine did NOT park on, then wake it:
       --  that worker is the only one that can take it.
       Release_Other := True;
       Unpark (The_Parked_Goroutine);
       Shutdown;
-      Set_Move_Threshold (0.010);
       Assert (Move_Second /= System.Null_Address,
               "the woken goroutine did not resume");
       Assert (Move_Second /= Move_First,
@@ -1661,174 +1658,189 @@ package body Scheduler_Suite is
               & " which was busy");
    end Test_Woken_Goroutine_Moves_To_A_Free_Worker;
 
-   procedure Test_Woken_Goroutine_Waits_Below_The_Threshold
-     (T : in out AUnit.Test_Cases.Test_Case'Class)
-   is
-      pragma Unreferenced (T);
+   --  The review of step 2 found that a goroutine queued for a worker
+   --  which then computes waited for that worker (finding 14). Now a
+   --  goroutine woken by another lands in the waker's own ring; if
+   --  the waker goes on computing, an idle worker must steal it.
+   Behind_Id       : Goroutine_Id;
+   Behind_Parked   : Boolean := False with Atomic;
+   Behind_Resumed  : System.Address := System.Null_Address with Atomic;
+   Behind_Holder   : System.Address := System.Null_Address with Atomic;
+   Behind_Release  : Boolean := False with Atomic;
+
+   procedure Behind_Park_Body;
+   procedure Behind_Wake_And_Hold;
+
+   procedure Behind_Park_Body is
    begin
-      --  The mirror of the move test: with a threshold no holder can
-      --  reach, an unpinned goroutine waits for the worker it last ran
-      --  on even while the other worker is free.
-      Set_Move_Threshold (3_600.0);
-      Park_One_And_Hold_Both (Pins => False);
-      Release_Other := True;
-      Unpark (The_Parked_Goroutine);
-      delay 0.05;
-      Assert (Move_Second = System.Null_Address,
-              "a goroutine below the move threshold resumed while its"
-              & " last worker was busy");
-      Release_First := True;
-      Shutdown;
-      Set_Move_Threshold (0.010);
-      Assert (Move_Second = Move_First,
-              "a goroutine below the move threshold resumed on another"
-              & " thread");
-   end Test_Woken_Goroutine_Waits_Below_The_Threshold;
-
-   --  Two goroutines park on the same worker, which a third then
-   --  keeps busy. The first one woken finds a run nobody has looked at
-   --  and waits; the second, woken after the threshold, finds the same
-   --  run still going and moves to the free worker.
-   Late_Thread  : array (1 .. 2) of System.Address :=
-     [others => System.Null_Address] with Atomic_Components;
-   Late_Resumed : array (1 .. 2) of System.Address :=
-     [others => System.Null_Address] with Atomic_Components;
-   Late_Ids     : array (1 .. 2) of Goroutine_Id;
-   Late_Next    : aliased Atomic_Count := 0;
-   Late_A_Held  : Boolean := False with Atomic;
-   Late_B_Held  : Boolean := False with Atomic;
-   Late_A_Free  : Boolean := False with Atomic;
-   Late_B_Free  : Boolean := False with Atomic;
-
-   procedure Late_Park_Body;
-   procedure Late_Hold_A;
-   procedure Late_Hold_B;
-
-   procedure Late_Park_Body is
-      Me : constant Positive :=
-        Positive (Count_Ops.Atomic_Fetch_And_Add (Late_Next, 1) + 1);
-   begin
-      Late_Ids (Me) := Current;
-      Late_Thread (Me) := Pthread_Self;
+      Behind_Id := Current;
+      Behind_Parked := True;
       Park;
-      Late_Resumed (Me) := Pthread_Self;
-   end Late_Park_Body;
+      Behind_Resumed := Pthread_Self;
+   end Behind_Park_Body;
 
-   procedure Late_Hold_A is
+   procedure Behind_Wake_And_Hold is
    begin
-      Late_A_Held := True;
-      while not Late_A_Free loop
-         null;
+      Unpark (Behind_Id);          --  into this worker's own ring
+      Behind_Holder := Pthread_Self;
+      while not Behind_Release loop
+         null;                     --  and the worker stays busy
       end loop;
-   end Late_Hold_A;
+   end Behind_Wake_And_Hold;
 
-   procedure Late_Hold_B is
-   begin
-      Late_B_Held := True;
-      while not Late_B_Free loop
-         null;
-      end loop;
-   end Late_Hold_B;
-
-   procedure Test_Woken_Goroutine_Moves_After_The_Threshold
+   procedure Test_Goroutine_Behind_A_Busy_Worker_Is_Stolen
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
       Unused : Goroutine_Id;
-
-      procedure Wait_Until (Done : not null access function return Boolean;
-                            What : String);
-
-      procedure Wait_Until (Done : not null access function return Boolean;
-                            What : String) is
-      begin
-         for Try in 1 .. 20_000 loop
-            exit when Done.all;
-            delay 0.0005;
-         end loop;
-         Assert (Done.all, "timed out waiting for " & What);
-      end Wait_Until;
-
-      function A_Held return Boolean is (Late_A_Held);
-      function B_Held return Boolean is (Late_B_Held);
-      function Both_Parked return Boolean is
-        (Late_Thread (1) /= System.Null_Address
-         and then Late_Thread (2) /= System.Null_Address);
-      function Second_Resumed return Boolean is
-        (Late_Resumed (2) /= System.Null_Address);
    begin
-      Late_Thread  := [others => System.Null_Address];
-      Late_Resumed := [others => System.Null_Address];
-      Late_Next    := 0;
-      Late_A_Held  := False;
-      Late_B_Held  := False;
-      Late_A_Free  := False;
-      Late_B_Free  := False;
+      Behind_Parked  := False;
+      Behind_Resumed := System.Null_Address;
+      Behind_Holder  := System.Null_Address;
+      Behind_Release := False;
       Shutdown;
       Init (Workers => 2);
-      Set_Move_Threshold (0.020);
-      --  With one worker held, everything else runs on the other.
-      Unused := Spawn (Late_Hold_A'Access);
-      Wait_Until (A_Held'Access, "the first holder");
-      Unused := Spawn (Late_Park_Body'Access);
-      Unused := Spawn (Late_Park_Body'Access);
-      Wait_Until (Both_Parked'Access, "both goroutines to park");
-      Assert (Late_Thread (1) = Late_Thread (2),
-              "the two goroutines parked on different workers");
-      Unused := Spawn (Late_Hold_B'Access);
-      Wait_Until (B_Held'Access, "the second holder");
-      Late_A_Free := True;
-      delay 0.01;  --  the first worker goes back to waiting for work
+      Unused := Spawn (Behind_Park_Body'Access);
+      for Try in 1 .. 20_000 loop
+         exit when Behind_Parked;
+         delay 0.0005;
+      end loop;
+      delay 0.01;   --  let the park be committed and the workers sleep
+      Unused := Spawn (Behind_Wake_And_Hold'Access);
+      for Try in 1 .. 20_000 loop
+         exit when Behind_Resumed /= System.Null_Address;
+         delay 0.0005;
+      end loop;
+      declare
+         Resumed : constant System.Address := Behind_Resumed;
+         Holder  : constant System.Address := Behind_Holder;
+      begin
+         Behind_Release := True;
+         Shutdown;
+         Assert (Resumed /= System.Null_Address,
+                 "a goroutine queued behind a worker that computes was"
+                 & " not taken by the idle worker");
+         Assert (Resumed /= Holder,
+                 "it resumed on the busy worker's thread");
+      end;
+   end Test_Goroutine_Behind_A_Busy_Worker_Is_Stolen;
 
-      Unpark (Late_Ids (1));
-      delay 0.06;
-      Assert (Late_Resumed (1) = System.Null_Address,
-              "the first goroutine woken for a busy worker did not"
-              & " wait for it");
-      Unpark (Late_Ids (2));
-      Wait_Until (Second_Resumed'Access,
-                  "the goroutine woken after the threshold");
-      Assert (Late_Resumed (2) /= Late_Thread (2),
-              "a goroutine woken after the threshold resumed on the"
-              & " busy worker's thread");
-      Assert (Late_Resumed (1) = System.Null_Address,
-              "the goroutine queued for the busy worker ran before"
-              & " that worker was free");
-      Late_B_Free := True;
-      Shutdown;
-      Set_Move_Threshold (0.010);
-      Assert (Late_Resumed (1) = Late_Thread (1),
-              "the goroutine queued for the busy worker did not resume"
-              & " on it");
-   end Test_Woken_Goroutine_Moves_After_The_Threshold;
+   --  More goroutines than a ring holds, on one worker, and every
+   --  way a goroutine reaches a queue:
+   --    * the main task spawns while the worker is held busy, so the
+   --      global queue fills and the worker later takes a share of it
+   --      into its ring in one go;
+   --    * a goroutine spawns 300 more: 256 fill its ring and the rest
+   --      overflow to the global queue;
+   --    * that goroutine then yields into the full ring and overflows
+   --      too.
+   --  All of them must run to the end.
+   Crowd_Size    : constant := 300;
+   Crowd_Early   : constant := 20;
+   Crowd_Turns   : constant := 5;
+   Crowd_Done    : aliased Atomic_Count := 0;
+   Crowd_Held    : Boolean := False with Atomic;
+   Crowd_Release : Boolean := False with Atomic;
 
-   procedure Test_Move_Threshold_And_Clock_Arithmetic
+   procedure Crowd_Body;
+   procedure Crowd_Holder;
+   procedure Crowd_Spawner;
+
+   procedure Crowd_Body is
+   begin
+      for I in 1 .. Crowd_Turns loop
+         Yield;
+      end loop;
+      Count_Ops.Atomic_Add (Crowd_Done, 1);
+   end Crowd_Body;
+
+   procedure Crowd_Holder is
+   begin
+      Crowd_Held := True;
+      while not Crowd_Release loop
+         null;
+      end loop;
+   end Crowd_Holder;
+
+   procedure Crowd_Spawner is
+      Unused : Goroutine_Id;
+   begin
+      for I in 1 .. Crowd_Size loop
+         Unused := Spawn (Crowd_Body'Access);
+      end loop;
+      Yield;
+      Count_Ops.Atomic_Add (Crowd_Done, 1);
+   end Crowd_Spawner;
+
+   procedure Test_More_Goroutines_Than_A_Ring_Holds
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
+      Unused : Goroutine_Id;
    begin
-      --  Regression: the first clock behind the move threshold
-      --  multiplied a Duration by 10**9, which overflows nine seconds
-      --  in; each worker then died of Constraint_Error and Shutdown
-      --  hung. That clock is gone (the kernel's coarse clock is read
-      --  as an integer); the setter had the same fault above nine
-      --  seconds, and Duration'Last did not fit at all.
-      Set_Move_Threshold (0.010);
-      Assert (Move_Threshold_Nanoseconds = 10_000_000, "10 ms");
-      Set_Move_Threshold (20.0);
-      Assert (Move_Threshold_Nanoseconds = 20_000_000_000, "20 s");
-      Set_Move_Threshold (Duration'Last);
-      Assert (Move_Threshold_Nanoseconds = Long_Long_Integer'Last,
-              "Duration'Last saturates");
-      Set_Move_Threshold (-1.0);
-      Assert (Move_Threshold_Nanoseconds = 0, "negative is zero");
-      Set_Move_Threshold (0.010);
-   end Test_Move_Threshold_And_Clock_Arithmetic;
+      Crowd_Done    := 0;
+      Crowd_Held    := False;
+      Crowd_Release := False;
+      Shutdown;
+      Init (Workers => 1);
+      Unused := Spawn (Crowd_Holder'Access);
+      for Try in 1 .. 20_000 loop
+         exit when Crowd_Held;
+         delay 0.0005;
+      end loop;
+      for I in 1 .. Crowd_Early loop
+         Unused := Spawn (Crowd_Body'Access);
+      end loop;
+      Unused := Spawn (Crowd_Spawner'Access);
+      Crowd_Release := True;
+      Shutdown;
+      Assert (Natural (Crowd_Done) = Crowd_Size + Crowd_Early + 1,
+              "goroutines that finished:" & Crowd_Done'Image);
+   end Test_More_Goroutines_Than_A_Ring_Holds;
 
-   --  A goroutine waiting in the shared queue must get a turn from a
-   --  worker whose own Inbox is never empty. Two goroutines hand a
+   --  A pinned goroutine that yields must come back on its own
+   --  worker's thread, with the other worker idle and looking for
+   --  work the whole time.
+   Pin_Yield_Moved : Boolean := False with Atomic;
+   Pin_Yield_Ran   : Boolean := False with Atomic;
+
+   procedure Pin_Yield_Body;
+
+   procedure Pin_Yield_Body is
+      Thread : constant System.Address := Pthread_Self;
+   begin
+      Pin;
+      for I in 1 .. 200 loop
+         Yield;
+         if Pthread_Self /= Thread then
+            Pin_Yield_Moved := True;
+         end if;
+      end loop;
+      Unpin;
+      Pin_Yield_Ran := True;
+   end Pin_Yield_Body;
+
+   procedure Test_Pinned_Goroutine_Yields_On_Its_Worker
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused : Goroutine_Id;
+   begin
+      Pin_Yield_Moved := False;
+      Pin_Yield_Ran   := False;
+      Shutdown;
+      Init (Workers => 2);
+      Unused := Spawn (Pin_Yield_Body'Access);
+      Shutdown;
+      Assert (Pin_Yield_Ran, "the pinned goroutine did not finish");
+      Assert (not Pin_Yield_Moved,
+              "a pinned goroutine came back from Yield on another thread");
+   end Test_Pinned_Goroutine_Yields_On_Its_Worker;
+
+   --  A goroutine waiting in the global queue must get a turn from a
+   --  worker whose own ring is never empty. Two goroutines hand a
    --  turn back and forth on the only worker (each wake-up lands in
-   --  its Inbox), and a third is spawned into the shared queue.
+   --  its ring), and a third is spawned into the global queue.
    Fair_Turn    : Natural := 0 with Atomic;
    Fair_Ids     : array (0 .. 1) of Goroutine_Id;
    Fair_Ready   : Boolean := False with Atomic;
@@ -1876,7 +1888,7 @@ package body Scheduler_Suite is
       Fair_Ran := True;
    end Fair_Third_Body;
 
-   procedure Test_Shared_Queue_Is_Not_Starved_By_A_Full_Inbox
+   procedure Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
       pragma Unreferenced (T);
@@ -1892,7 +1904,7 @@ package body Scheduler_Suite is
       Fair_Ids (0) := Spawn (Fair_Pair_Body'Access);
       Fair_Ids (1) := Spawn (Fair_Pair_Body'Access);
       Fair_Ready := True;
-      --  Let the hand-off get going, so that the worker's Inbox is
+      --  Let the hand-off get going, so that the worker's ring is
       --  what feeds it, then queue the third goroutine.
       for Attempt in 1 .. 2_000 loop
          exit when Fair_Turn > 100;
@@ -1900,11 +1912,58 @@ package body Scheduler_Suite is
       end loop;
       Unused := Spawn (Fair_Third_Body'Access);
       Shutdown;
-      Assert (Fair_Ran, "the goroutine in the shared queue never ran");
+      Assert (Fair_Ran, "the goroutine in the global queue never ran");
       Assert (not Fair_Gave_Up,
-              "the goroutine in the shared queue got no turn in"
+              "the goroutine in the global queue got no turn in"
               & Integer'Image (Fair_Limit) & " hand-offs");
-   end Test_Shared_Queue_Is_Not_Starved_By_A_Full_Inbox;
+   end Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring;
+
+   --  Two goroutines that hand a turn back and forth keep Run_Next
+   --  of the only worker full: each wakes the other and parks. A
+   --  third that only yields sits in the ring. It must get turns all
+   --  the same (the bound on picks from Run_Next in a row).
+   Streak_Yields : Natural := 0 with Atomic;
+   Streak_Wanted : constant := 100;
+
+   procedure Streak_Yielder;
+
+   procedure Streak_Yielder is
+   begin
+      while not Fair_Ran loop
+         Yield;
+         Streak_Yields := Streak_Yields + 1;
+         if Streak_Yields >= Streak_Wanted then
+            Fair_Ran := True;   --  lets the pair stop
+         end if;
+      end loop;
+   end Streak_Yielder;
+
+   procedure Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused : Goroutine_Id;
+   begin
+      Fair_Turn     := 0;
+      Fair_Ready    := False;
+      Fair_Ran      := False;
+      Fair_Gave_Up  := False;
+      Fair_Done     := 0;
+      Streak_Yields := 0;
+      Shutdown;
+      Init (Workers => 1);
+      Fair_Ids (0) := Spawn (Fair_Pair_Body'Access);
+      Fair_Ids (1) := Spawn (Fair_Pair_Body'Access);
+      Unused := Spawn (Streak_Yielder'Access);
+      Fair_Ready := True;
+      Shutdown;
+      Assert (not Fair_Gave_Up,
+              "a goroutine in the ring got fewer than"
+              & Integer'Image (Streak_Wanted) & " turns in"
+              & Integer'Image (Fair_Limit) & " hand-offs through Run_Next");
+      Assert (Streak_Yields >= Streak_Wanted,
+              "turns the yielder got:" & Natural'Image (Streak_Yields));
+   end Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next;
 
    procedure Test_Pinned_Goroutine_Stays_On_Its_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class)
@@ -1915,7 +1974,6 @@ package body Scheduler_Suite is
       Pin;
       Unpin;
 
-      Set_Move_Threshold (0.0);
       Park_One_And_Hold_Both (Pins => True);
       --  The other worker is free and the goroutine's own is busy: a
       --  pinned goroutine must wait for its own.
@@ -1926,7 +1984,6 @@ package body Scheduler_Suite is
               "a pinned goroutine resumed while its worker was busy");
       Release_First := True;
       Shutdown;
-      Set_Move_Threshold (0.010);
       Assert (Move_Second = Move_First,
               "a pinned goroutine resumed on another thread");
    end Test_Pinned_Goroutine_Stays_On_Its_Worker;
@@ -2326,7 +2383,7 @@ package body Scheduler_Suite is
    begin
       --  One worker: the parker runs first and parks; then the
       --  spinner yield-loops, so the worker's Local list is never
-      --  empty. Main Unparks the parker into the worker's Inbox. The
+      --  empty. Main Unparks the parker into the global queue. The
       --  worker used to drain Local only, never Pop, so the parker
       --  starved and the spinner spun forever.
       Reset_Spin_State;

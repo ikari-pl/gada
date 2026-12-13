@@ -1,20 +1,19 @@
 --  Gada.Async.Scheduler body — M:N over a fixed pool of Ada tasks.
 --
---  Sub-items 3a + 3b + 3c + 3d of Phase 3. Ships:
---    * pool of Worker Ada tasks sized by System.Multiprocessors.Number_Of_CPUs
---      (overridable via Init (Workers => N)),
---    * shared FIFO run queue for fresh spawns,
---    * worker-local SPSC intrusive list for YIELDED self-injection
---      (sub-item 3c — same thread is both producer and consumer, so no
---      protected lock and no allocation per yield),
---    * a woken goroutine may resume on any worker (ADR-0014, item
---      1): it goes to the Inbox of the worker it last ran on, or to
---      the shared queue when that worker is busy computing; a pinned
---      goroutine always goes to its own worker's Inbox,
---    * Spawn / Yield / Init / Shutdown / Park / Unpark.
+--  The design is ADR-0014 (scheduler v2). What is built so far:
 --
---  Subsequent sub-items extend this body without breaking the public
---  spec: (e) adds the syscall-handoff API.
+--    * a pool of worker tasks, one per processor, sized by
+--      GOMAXPROCS or System.Multiprocessors.Number_Of_CPUs
+--      (overridable via Init (Workers => N)),
+--    * a run ring per processor that its worker pushes to and pops
+--      from without a lock, and that other workers steal half of
+--      (Gada.Async.Run_Ring),
+--    * one global queue under a short lock, for goroutines made
+--      runnable by tasks that are not workers and for what does not
+--      fit a ring,
+--    * workers that sleep when there is nothing to run and are woken
+--      one at a time (Gada.Async.Idle),
+--    * Spawn / Yield / Init / Shutdown / Park / Unpark / Pin.
 --
 --  ## State-machine contract (the load-bearing invariant)
 --
@@ -24,27 +23,41 @@
 --  goroutine's State enum *before* switching, and the worker reads it
 --  *after* Switch_To returns:
 --
---    READY    — Spawn'd or just-Unpark'd, in queue, waiting to run
+--    READY    — queued, waiting to run
 --    RUNNING  — worker switched in, currently on the libco stack
 --    YIELDED  — Yield wrote this then Switch_To'd back to the worker;
---               worker appends it to its Local list
+--               the worker queues it again
 --    PARKED   — Park wrote this then Switch_To'd back; the worker
 --               commits the park (see "Parking" below) and leaves G
 --               off every queue until an Unpark queues it
 --    DONE     — Trampoline-tail wrote this when the body returned
---               naturally (see Gada.Async.Context's tail-stub from
---               sub-item 2f); next worker step reaps the goroutine.
+--               naturally (see Gada.Async.Context's tail-stub); the
+--               worker reaps the goroutine.
 --
 --  Without the State write the worker would have no way to tell
 --  yielded-resume from finished-reap from parked-suspend.
 --
---  ## Goroutines move between workers (ADR-0014, item 1)
+--  ## Where a runnable goroutine goes (ADR-0014, items 1 to 3)
 --
---  A goroutine is not tied to the worker that first ran it. A parked
---  goroutine that is woken prefers the worker it last ran on, and
---  goes to the shared queue, for any worker, when that one is busy
---  computing (Run_Queue.Inject_Ready). libco's saved context does not
---  care which thread restores it (context_suite's thread-move test).
+--  A goroutine is not tied to a worker. Whoever makes one runnable
+--  queues it where that is cheapest (Make_Ready):
+--
+--    * A goroutine that spawns or wakes another puts it in Run_Next
+--      of the processor it is running on, to run next: no lock, and
+--      the data the two share is likely in that processor's cache.
+--      The previous occupant moves to the tail of the ring.
+--    * A task that is not a worker (the main task, the timer
+--      service) has no ring and uses the global queue.
+--    * A goroutine that yields goes to the tail of its own ring.
+--    * A full ring overflows to the global queue.
+--    * A pinned goroutine (Pin) goes to the pinned list of its own
+--      processor, which nobody steals from.
+--
+--  A worker with nothing in its own queues steals half of another
+--  ring, or the Run_Next of a processor that is stuck in one
+--  goroutine. So a goroutine queued behind a worker that is busy for a
+--  long time does not wait for it, which it did before this design.
+--
 --  What this asks of the code:
 --
 --    * A goroutine is queued only once its context is whole: see
@@ -55,49 +68,27 @@
 --      it, not to the one that first did (Gada.Core.Memory.Stacks).
 --    * No abort deferral is in flight when a goroutine parks
 --      (runtime/gnat.adc).
+--    * Only the thread that currently runs a processor pushes to its
+--      ring. That thread is the worker, or a goroutine the worker
+--      switched into; Last_Worker of the running goroutine names it.
 --
---  Not moved: a goroutine that Yields stays on its worker's Local
---  list, and a goroutine that called Pin is woken only on the worker
---  it pinned itself to. Workers do not take work from each other yet.
+--  The earlier designs are in docs/incidents/2026-05-03-scheduler-3b-
+--  multi-worker-race.md (every goroutine bound to its first worker)
+--  and in runtime/PERF.md, "Scheduler v2, step 2" (one protected run
+--  queue with an inbox per worker and a move threshold).
 --
---  The earlier design pinned every goroutine to its first worker;
---  docs/incidents/2026-05-03-scheduler-3b-multi-worker-race.md is the
---  history, and its root cause (libco built without -DLIBCO_MP) stays
---  fixed.
+--  ## Fairness
 --
---  ## Two-tier per-worker queue (sub-item 3c)
+--  A ring is first in, first out, so goroutines that yield take
+--  turns with the ones woken or spawned on the same processor. The
+--  global queue would starve behind a ring that never empties, so
+--  every Global_Period-th pick looks there first (Go's 61).
 --
---  Each worker drains from two FIFOs in priority order:
+--  ## Sleeping and waking
 --
---    1. Local — worker-local singly-linked intrusive list, threaded
---       through Goroutine_Record.Next. Same OS thread is *both*
---       producer (YIELDED case-arm appends) and consumer (loop top
---       pops). No protected lock, no allocation per push/pop —
---       the Next field is reused across yields. SPSC by structure.
---    2. Run_Queue.Pop (Idx) — the protected entry family covering
---       (a) the per-worker MPSC Inbox(Idx) for woken goroutines
---           that last ran here or are pinned here,
---       (b) the shared Items FIFO for fresh Spawn'd goroutines and
---           woken ones whose worker is busy, and
---       (c) the shutdown signal.
---
---  YIELDED's hot path is now lock-free; PARKED → Unpark → queue is
---  still protected because the producer can be any task. Splitting
---  the two paths separates the latency-sensitive case (yield, called
---  in tight loops) from the rare case (Unpark, called once per
---  channel/timer wake).
---
---  Local must not starve the other two: a goroutine that yield-loops
---  (a select poll, Gosched spin) would otherwise keep Local non-empty
---  forever, and the worker would never Pop the goroutine it is
---  waiting for once that one sat in this worker's Inbox (unparked by
---  a channel op) or in Items (a fresh spawn while every worker is
---  busy). So before each Local pop the worker reads two lock-free
---  hints (Inbox_Pending, Items_Pending); when either says work is
---  waiting it takes one goroutine with the non-blocking
---  Run_Queue.Take_Ready and appends it to Local's tail, so yielders
---  and woken goroutines take turns in FIFO order. The yield hot path
---  stays lock-free while nothing is waiting.
+--  Find_Runnable follows the loop in the spec of Gada.Async.Idle, to
+--  the letter: that loop is what `make modelcheck` checks, and this
+--  body, which calls the Ada runtime, cannot be checked itself.
 --
 --  ## TLS for Current_Goroutine
 --
@@ -112,21 +103,25 @@
 --
 --  ## Layering
 --
---  This body imports Gada.Async.Context (its peer in Gada.Async,
---  permitted by ADR-0002's runtime layering), System.Multiprocessors
---  for CPU count introspection, and Ada.Containers for the queues.
+--  This body imports its peers in Gada.Async (permitted by ADR-0002's
+--  runtime layering) and System.Multiprocessors for the CPU count.
 
-with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Environment_Variables;
 with Ada.Finalization;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
-with System.Atomic_Operations.Exchange;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
 with GNAT.OS_Lib;
+with Interfaces; use Interfaces;
+with Gada.Async.Atomics; use Gada.Async.Atomics;
 with Gada.Async.Context;
+with Gada.Async.Futex;
+with Gada.Async.Idle;
+with Gada.Async.Locks;
+with Gada.Async.Park_Word;
+with Gada.Async.Run_Ring;
 with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Process;
@@ -136,23 +131,17 @@ package body Gada.Async.Scheduler is
 
    --  ## Worker indexing
    --
-   --  Workers are numbered 1..Number_Of_CPUs (or whatever Init
-   --  receives). Max_Workers is a static upper bound — no realistic
-   --  hosted target has 256 cores and Phase 3's scheduler doesn't
-   --  oversubscribe (1 worker per CPU). The bound is needed because
-   --  the Run_Queue protected uses an entry family `Pop
-   --  (Active_Worker_Index)` whose range must be statically known
-   --  (entry families can't be discriminated on a runtime value).
+   --  Workers, and the processors they run, are numbered 1 .. N, N
+   --  being what Init received. Max_Workers is a static upper bound
+   --  (the processor array is static).
    --
    --  Worker_Index 0 is the "Unbound" sentinel, meaning "no worker".
    --  In Goroutine_Record.Pinned_To it says the goroutine is not
-   --  pinned, which is the normal case (ADR-0014, item 1); only Pin
-   --  sets that field, and then every wake-up goes to that worker's
-   --  Inbox. In Last_Worker it says the goroutine has not run yet.
-   --  Active_Worker_Index excludes 0 so the Inbox array index and
-   --  Worker_Task discriminant are statically valid.
+   --  pinned, which is the normal case; only Pin sets that field. In
+   --  Last_Worker it says the goroutine has not run yet. As the
+   --  "From" of Make_Ready it says the caller is not on a worker.
 
-   Max_Workers : constant := 256;
+   Max_Workers : constant := Idle.Max_Workers;
    type Worker_Index is new Natural range 0 .. Max_Workers;
    subtype Active_Worker_Index is Worker_Index range 1 .. Max_Workers;
    Unbound : constant Worker_Index := 0;
@@ -161,9 +150,9 @@ package body Gada.Async.Scheduler is
    --  contract. pragma Atomic on State is
    --  the seq-cst fence between goroutine-side writes (Yield/Park
    --  → YIELDED/PARKED, Trampoline-tail → DONE) and worker-side
-   --  reads (post-Switch_To classification). Worker_Ctx and
-   --  Body_Proc go through Run_Queue's protected barriers and don't
-   --  need the same treatment.
+   --  reads (post-Switch_To classification). The other fields are
+   --  written before the goroutine is queued and read after it is
+   --  taken off, and the queues order the two.
 
    type Goroutine_State is (READY, RUNNING, YIELDED, PARKED, DONE);
 
@@ -172,32 +161,11 @@ package body Gada.Async.Scheduler is
    --  A goroutine is not bound to a worker, so the moment it becomes
    --  runnable any worker may switch into it. That must not happen
    --  while the worker it is leaving is still saving its registers.
-   --  One atomic word per goroutine orders the two sides:
-   --
-   --    EMPTY     running or runnable, no wake-up owed
-   --    PARKING   Park has decided to wait; the switch to the worker
-   --              is not finished
-   --    PARKED    the worker is back on its own stack: the goroutine
-   --              is off every queue and its context is complete
-   --    NOTIFIED  an Unpark arrived before the park was complete
-   --
-   --    Park    EMPTY -> PARKING, then switch to the worker.
-   --            NOTIFIED -> EMPTY and return at once: the wake-up it
-   --            would wait for has already been given.
-   --    worker  after the switch returns: PARKING -> PARKED. If the
-   --            word is NOTIFIED instead, set EMPTY and queue the
-   --            goroutine itself.
-   --    Unpark  PARKED -> EMPTY and queue the goroutine.
-   --            EMPTY or PARKING -> NOTIFIED, queueing nothing.
-   --            NOTIFIED: nothing to do.
-   --
-   --  So a goroutine is queued only by whoever moved the word out of
-   --  PARKED, or by its own worker, and never before its context is
-   --  whole. One Unpark makes one Park return, as before; an Unpark
-   --  that comes first is kept, not lost.
-   type Park_State is (EMPTY, PARKING, PARKED, NOTIFIED) with Atomic;
-
-   package Park_Words is new System.Atomic_Operations.Exchange (Park_State);
+   --  One atomic word per goroutine orders Park, the worker's commit
+   --  after the switch, and Unpark: Gada.Async.Park_Word, which has
+   --  the states and the rules and is model-checked. A goroutine is
+   --  queued only by the party that package tells to, and never
+   --  before its context is whole.
 
    type Goroutine_Record is record
       Ctx          : Gada.Async.Context.Context :=
@@ -210,8 +178,8 @@ package body Gada.Async.Scheduler is
       --  Worker_Ctx — the address of the worker's own libco context.
       --  Yield/Park reads it to know who to Switch_To back to.
       --  Recorded by the worker right before each Switch_To-into.
-      Park_Word    : aliased Park_State := EMPTY;
-      --  See "Parking" above.
+      Parking      : Park_Word.Word;
+      --  See "Parking" above. Reset by Spawn.
       Last_Worker  : Worker_Index := Unbound;
       --  The worker that is running the goroutine or last ran it,
       --  written by that worker before each switch into it; Unbound
@@ -222,14 +190,10 @@ package body Gada.Async.Scheduler is
       --  The worker the goroutine is pinned to, or Unbound. Written by
       --  the goroutine itself (Pin, Unpin), read by whoever wakes it.
       Next         : Goroutine_Access := null;
-      --  Next — intrusive link for the worker-local YIELDED list
-      --  (sub-item 3c). Touched only by the current worker's own
-      --  Worker_Task body, after Switch_To has returned control to
-      --  the worker — same OS thread reads and writes, no lock
-      --  needed. Set to null when the goroutine is not in any list.
-      --  A yielding goroutine stays on the worker it yielded on.
-      --  Reusable across yields because a goroutine can only be in
-      --  *one* of {Local, Inbox(I), Items, executing} at a time.
+      --  Intrusive link for the two kinds of list a goroutine can be
+      --  on, the global queue and a processor's pinned list (see
+      --  Goroutine_List). Null otherwise. A goroutine is in at most
+      --  one of {a ring, a list, running, parked} at a time.
       Spawn_Closure : System.Address := System.Null_Address;
       --  Opaque per-spawn payload pointer (see Spawn/Closure in the
       --  spec). Set once at Spawn, read once by the goroutine body at
@@ -301,326 +265,199 @@ package body Gada.Async.Scheduler is
       end if;
    end Free_Local_Storage;
 
-   --  ## Run queue
-   --
-   --  Single static protected with two layers of state:
-   --    1. Items — shared FIFO of fresh spawns, and of woken
-   --       goroutines whose last worker is busy computing (any worker
-   --       may pop).
-   --    2. Inboxes — per-worker MPSC FIFO of woken goroutines that
-   --       last ran on that worker or are pinned to it. The owning
-   --       worker is the only consumer; any number
-   --       of tasks may produce. (YIELDED self-re-injection lives in
-   --       the worker task body's Local list — sub-item 3c — and
-   --       does not touch this protected.)
-   --
-   --  The Pop entry is a *family* indexed by Active_Worker_Index:
-   --  worker N calls Pop(N), and its barrier is "this worker's Inbox
-   --  has an Unpark target, OR the shared Items queue has a fresh
-   --  spawn, OR the scheduler is shutting down with no in-flight
-   --  goroutines". When new work arrives in Inboxes(5), only Pop(5)'s
-   --  barrier becomes true and only worker 5 wakes; when work arrives
-   --  in Items, all workers' barriers become true and the runtime
-   --  serves one (Ada FIFO).
-   --
-   --  Sub-item 3c (2026-05-04) split the per-worker queue: the SPSC
-   --  YIELDED self-injection bypasses this protected entirely, while
-   --  the MPSC Unpark path stays here. The shared Items queue still
-   --  serialises every Spawn through the protected lock — closing
-   --  that gap (visible as Spawn_NW > Spawn_1W in PERF.md) needs
-   --  lock-free queue primitives and is tracked as a future perf
-   --  pass, not a sub-item of Phase 3.
+   --  ## Queues (ADR-0014, item 2)
 
-   package Goroutine_Lists is new Ada.Containers.Doubly_Linked_Lists
-     (Element_Type => Goroutine_Access);
+   pragma Compile_Time_Error
+     (Goroutine_Access'Size /= 64,
+      "a ring slot holds a goroutine's address in 64 bits");
 
-   type Inbox_Array is array (Active_Worker_Index) of Goroutine_Lists.List;
+   function Item_Of is
+     new Ada.Unchecked_Conversion (Goroutine_Access, Unsigned_64);
+   function Goroutine_Of is
+     new Ada.Unchecked_Conversion (Unsigned_64, Goroutine_Access);
 
-   --  Lock-free "work is waiting" hints for the worker loop (see the
-   --  file header, "Two-tier per-worker queue"): the length of each
-   --  worker's Inbox and of the shared Items queue. Written only
-   --  inside Run_Queue's protected actions, read without the lock by
-   --  a worker whose Local list is non-empty. A stale read only
-   --  delays the hand-over by one loop iteration (a false "empty"),
-   --  or costs one Take_Ready that finds nothing (a false "pending").
-   type Pending_Array is array (Active_Worker_Index) of Natural
-     with Atomic_Components;
-   Inbox_Pending : Pending_Array := [others => 0];
-   Items_Pending : Natural := 0 with Atomic;
+   Ring_Capacity : constant := 256;
+   package Rings is new Gada.Async.Run_Ring (Capacity => Ring_Capacity);
 
-   --  Telling a worker that is stuck in one goroutine from one that
-   --  will be free in a moment costs nothing on the path a switch
-   --  takes: the run queue counts each worker's visits (Take_Ready),
-   --  and a busy worker that has not come back for longer than the
-   --  threshold is taken to be in one long run (Run_Queue.Judge). Two
-   --  earlier versions had the worker record something at every
-   --  switch: a clock stamp made a yield 4% slower on one worker and
-   --  56% slower on eight, and a bare counter still cost a third on
-   --  eight (runtime/PERF.md, step 2).
-   type Visit_Number is mod 2 ** 32;
+   --  A first-in, first-out list of goroutines under a short lock,
+   --  linked through Goroutine_Record.Next. Count is its length,
+   --  written under the lock and read without it by workers deciding
+   --  whether the list is worth locking, or whether to go to sleep.
+   type Goroutine_List is limited record
+      Guard : Locks.Lock;
+      Head  : Goroutine_Access := null;
+      Tail  : Goroutine_Access := null;
+      Count : aliased Unsigned_32 := 0;
+   end record;
 
-   --  The kernel's coarse monotonic clock, in nanoseconds; see
-   --  gada_async_clock.c for why not Ada.Real_Time.Clock. It ticks
-   --  every 1 to 4 ms, which the threshold below allows for. Read by
-   --  wakers only, and only when the worker they want is busy.
-   type Stamp is new Long_Long_Integer;
+   procedure Reset (L : in out Goroutine_List);
+   procedure Push (L : in out Goroutine_List; G : Goroutine_Access);
+   function Pop (L : in out Goroutine_List) return Goroutine_Access;
+   function Pending (L : in out Goroutine_List) return Boolean is
+     (Load_4 (L.Count'Address, Seq_Cst) /= 0);
 
-   function Coarse_Monotonic_Ns return Long_Long_Integer
-     with Import, Convention => C,
-          External_Name => "gada_coarse_monotonic_ns";
+   --  The body of Pop, for a caller that holds the lock.
+   function Pop_Locked (L : in out Goroutine_List) return Goroutine_Access;
 
-   function Now return Stamp is (Stamp (Coarse_Monotonic_Ns));
-
-   --  A woken goroutine waits for the worker it last ran on unless
-   --  that worker has been seen busy, without coming back to the run
-   --  queue, for longer than this many nanoseconds (Run_Queue.Judge);
-   --  then it moves. The default is long (10 ms: a
-   --  worker that long in one goroutine is computing, and without the
-   --  move everything queued behind it would wait as it did before
-   --  goroutines could move at all). It is long because moving is not
-   --  yet cheap: goroutines spread over more workers contend on a
-   --  channel's lock, a protected object that goes to the kernel when
-   --  contended. With the threshold at 100 microseconds worker_pool
-   --  took 10 times as long and chan_sync twice (runtime/PERF.md,
-   --  step 2). ADR-0014 steps 3 and 6 are what let it come down.
-   --  See Set_Move_Threshold in the spec.
-   Busy_Threshold : Stamp := 10_000_000 with Atomic;
-
-   --  Thresholds from here up (about 31 years) mean "never move".
-   Longest_Threshold : constant Duration := 1.0e9;
-
-   function Move_Threshold_Nanoseconds return Long_Long_Integer is
-     (Long_Long_Integer (Busy_Threshold));
-
-   procedure Set_Move_Threshold (After : Duration) is
+   procedure Reset (L : in out Goroutine_List) is
    begin
-      --  Saturate: Duration'Last in nanoseconds is one more than a
-      --  Stamp holds once it has been through floating point, and a
-      --  negative threshold has no meaning.
-      if After <= 0.0 then
-         Busy_Threshold := 0;
-      elsif After >= Longest_Threshold then
-         Busy_Threshold := Stamp'Last;
+      Locks.Reset (L.Guard);
+      L.Head := null;
+      L.Tail := null;
+      Store_4 (L.Count'Address, 0, Seq_Cst);
+   end Reset;
+
+   procedure Push (L : in out Goroutine_List; G : Goroutine_Access) is
+   begin
+      Locks.Acquire (L.Guard);
+      G.Next := null;
+      if L.Tail = null then
+         L.Head := G;
       else
-         Busy_Threshold := Stamp (Long_Long_Float (After) * 1.0e9);
+         L.Tail.Next := G;
       end if;
-   end Set_Move_Threshold;
+      L.Tail := G;
+      Store_4 (L.Count'Address, L.Count + 1, Seq_Cst);
+      Locks.Release (L.Guard);
+   end Push;
 
-   --  How often a worker takes from the shared queue ahead of its own
-   --  Inbox; see Take_Ready. Go checks its global queue every 61st
-   --  pick; this is tighter because nothing steals from an Inbox yet.
-   Shared_Period : constant := 8;
-   type Visit_Array is array (Active_Worker_Index) of Visit_Number;
-   type Seen_At_Array is array (Active_Worker_Index) of Stamp;
+   function Pop_Locked (L : in out Goroutine_List) return Goroutine_Access is
+      G : constant Goroutine_Access := L.Head;
+   begin
+      if G /= null then
+         L.Head := G.Next;
+         if L.Head = null then
+            L.Tail := null;
+         end if;
+         G.Next := null;
+         Store_4 (L.Count'Address, L.Count - 1, Seq_Cst);
+      end if;
+      return G;
+   end Pop_Locked;
 
-   protected Run_Queue is
-      --  Inject is the public-facing Spawn path; bumps In_Flight and
-      --  appends to the shared FIFO Items. Any worker may pop.
-      procedure Inject (G : Goroutine_Access);
+   function Pop (L : in out Goroutine_List) return Goroutine_Access is
+      G : Goroutine_Access;
+   begin
+      if not Pending (L) then
+         return null;
+      end if;
+      Locks.Acquire (L.Guard);
+      G := Pop_Locked (L);
+      Locks.Release (L.Guard);
+      return G;
+   end Pop;
 
-      --  Inject_Local routes G to a specific worker's MPSC Inbox.
-      --  Used only to wake a goroutine that is pinned to that worker.
-      --  Does NOT touch In_Flight — the goroutine is still alive,
-      --  just changing queues.
-      procedure Inject_Local (Idx : Active_Worker_Index;
-                              G   : Goroutine_Access);
+   --  ## Processors (ADR-0014, item 2)
+   --
+   --  What a worker schedules from. Today each worker holds the
+   --  processor of its own number for as long as it lives; the record
+   --  is separate from the task so that a processor can later be
+   --  handed to another thread while its worker is in a blocking
+   --  call.
+   --
+   --  Aligned, and with the fields only the owner writes at the end,
+   --  so that one processor's busy fields do not share a cache line
+   --  with the next one's ring indices.
+   Cache_Line : constant := 128;
 
-      --  Inject_Ready queues a woken goroutine that may run anywhere.
-      --  Last is the worker it last ran on, and the goroutine goes to
-      --  that worker's Inbox unless the worker is stuck in a goroutine
-      --  that computes (see Judge and Busy_Threshold): then it goes to
-      --  the shared FIFO for whichever worker is free first. A goroutine
-      --  that has never run goes to the shared FIFO too. Like
-      --  Inject_Local it leaves In_Flight alone.
-      procedure Inject_Ready (Last : Worker_Index; G : Goroutine_Access);
+   type Processor is limited record
+      Ring     : Rings.Ring;
+      --  Goroutines any worker may run.
+      Pinned   : Goroutine_List;
+      --  Goroutines pinned to this processor. Anybody pushes; only
+      --  the owner pops.
+      Run_Next : aliased Unsigned_64 := 0;
+      --  The goroutine to run next, ahead of the ring, or 0; see
+      --  "Run_Next" below. The owner fills and empties it; a thief
+      --  may empty it.
+      Tick     : aliased Unsigned_32 := 0;
+      --  Picks made. The owner counts; it gives the global queue its
+      --  turn, and a thief reads it to tell whether the processor has
+      --  scheduled since it last looked.
+      Streak   : Unsigned_32 := 0;
+      --  Picks from Run_Next in a row. Owner only.
+      Seed     : Unsigned_32 := 1;
+      --  State of the generator that picks a victim. Owner only.
+   end record
+     with Alignment => Cache_Line;
 
-      --  Reap notes a goroutine finished (State => DONE, worker
-      --  Free'd it). Decrements In_Flight; may unblock Drain.
-      procedure Reap;
+   type Processor_Array is array (Active_Worker_Index) of Processor;
+   Processors : Processor_Array;
 
-      --  Pop is an entry family — each worker calls Pop(its_Idx).
-      --  Body prefers the worker's own Inbox, falls through to the
-      --  shared FIFO, finally reports Stop=True under shutdown.
-      entry Pop (Active_Worker_Index)
-        (G : out Goroutine_Access; Stop : out Boolean);
+   --  Goroutines for any processor: queued by tasks that are not
+   --  workers, or overflowed from a full ring.
+   Global : Goroutine_List;
 
-      --  Take_Ready is Pop without the wait: the head of Inbox (Idx),
-      --  else the head of Items, else null (with Items ahead of the
-      --  Inbox on every Shared_Period-th take). A worker whose Local list
-      --  is non-empty calls it so yielders cannot starve woken or
-      --  freshly spawned goroutines (see the file header).
-      procedure Take_Ready (Idx : Active_Worker_Index;
-                            G   : out Goroutine_Access);
+   --  Which workers sleep, and how they are woken.
+   Sleepers : Idle.State;
 
-      --  Mark_Shutdown is called by Shutdown; subsequent Inject calls
-      --  are still legal (a goroutine may spawn a child as part of its
-      --  shutdown work) but the worker exits when In_Flight = 0 and
-      --  every queue (shared + own Inbox) is empty.
-      procedure Mark_Shutdown;
+   --  Number of processors, set by Init before any worker starts.
+   N_Processors : Active_Worker_Index := 1;
 
-      --  Workers_Started / Workers_Stopped track live worker tasks so
-      --  Shutdown can reliably wait for the last one to finish before
-      --  returning.
+   --  Goroutines spawned and not yet reaped.
+   In_Flight : aliased Unsigned_32 := 0;
+
+   --  External wakers; see Add_Waker in the spec.
+   N_Wakers : aliased Unsigned_32 := 0;
+
+   --  1 from Shutdown until the workers have gone.
+   Stopping : aliased Unsigned_32 := 0;
+
+   Initialised : Boolean := False with Atomic;
+
+   --  A worker looks at the global queue first on every
+   --  Global_Period-th pick, so that a ring which never empties
+   --  cannot starve it. The number is Go's.
+   Global_Period : constant := 61;
+
+   --  How many times a worker goes round the other rings before it
+   --  gives up and prepares to sleep. Go's number.
+   Steal_Rounds : constant := 4;
+
+   --  ## Run_Next (ADR-0014, item 3)
+   --
+   --  A goroutine that wakes or spawns another usually has something
+   --  for it: a value on a channel, a lock just released. Running the
+   --  other one next, on the same processor, keeps that hand-off on
+   --  one thread and in one cache. So Make_Ready puts the goroutine
+   --  in Run_Next, which is picked ahead of the ring, and moves the
+   --  previous occupant to the ring's tail.
+   --
+   --  Two bounds keep this from starving anybody:
+   --
+   --    * After Next_Streak picks from Run_Next in a row, the ring's
+   --      head goes first. Two goroutines handing a turn back and
+   --      forth would otherwise keep the slot full and the ring
+   --      waiting for ever. (Go has no such bound; golang/go#73964.)
+   --    * The global queue's turn on every Global_Period-th pick
+   --      counts picks from Run_Next like any other.
+   --
+   --  A thief takes from Run_Next last, and only when the processor
+   --  has not scheduled between two looks a moment apart: then its
+   --  worker is busy in one goroutine and the occupant is waiting. A
+   --  processor in the middle of a hand-off schedules every few
+   --  hundred nanoseconds, and its Run_Next is left alone.
+   Next_Streak : constant := 3;
+
+   procedure Thread_Yield
+     with Import, Convention => C, External_Name => "sched_yield";
+
+   --  Workers alive, for Shutdown to wait on and for Live_Workers.
+   --  Everything else that used to be under this lock is in the
+   --  queues above.
+   protected Lifecycle is
       procedure Worker_Started;
       procedure Worker_Stopped;
 
-      --  Drain blocks until every worker has exited. The combination
-      --  Mark_Shutdown + Drain is the join the public Shutdown
-      --  procedure exposes.
+      --  Blocks until every worker has exited.
       entry Drain;
 
-      function Is_Initialised return Boolean;
-      procedure Set_Initialised (V : Boolean);
-
-      --  Read-only counters for Live_Goroutines / Live_Workers.
-      function Live_Goroutines return Natural;
       function Live_Workers return Natural;
-
-      --  External-waker counter (deadlock detection) and its atomic
-      --  "nothing can make progress" snapshot.
-      procedure Add_Waker;
-      procedure Remove_Waker;
-      function Wakers return Natural;
-      function Idle_Forever return Boolean;
-
-      --  Reset lifecycle state at Init time. Without this, Shutting_Down
-      --  carries across Init/Shutdown cycles and the very next worker
-      --  pops Stop=True from an empty-but-shutting-down queue, exiting
-      --  before processing the goroutines a fresh Spawn would inject.
-      --  Also clears all per-worker Inboxes (paranoid; they should be
-      --  empty post-Shutdown but a goroutine that ended in PARKED with
-      --  no Unpark would leak otherwise).
-      procedure Reset_Lifecycle;
-
    private
-      --  Stuck is True when worker Idx is busy and has not been back
-      --  to this queue (Take_Ready, also reached through Pop) for
-      --  longer than Busy_Threshold, as far as wakers have seen: the
-      --  time counts from the first wake-up that found the worker in
-      --  that stretch, so that workers record nothing when they
-      --  switch. The first goroutine woken for a worker deep in a long
-      --  run therefore still waits for it; the ones woken a threshold
-      --  later move. A worker that only cycles through goroutines
-      --  that Yield also stays away from the queue while nothing is
-      --  pending for it, and looks stuck in the same way; a goroutine
-      --  sent to the shared queue for that reason is still picked up
-      --  at once, by it or by another worker.
-      procedure Judge (Idx : Active_Worker_Index; Stuck : out Boolean);
-
-      Items          : Goroutine_Lists.List;
-      Inboxes        : Inbox_Array;
-      --  What Stuck last saw of each worker.
-      Visits         : Visit_Array := [others => 0];
-      Seen_Visit     : Visit_Array := [others => 0];
-      Seen_At        : Seen_At_Array := [others => 0];
-      In_Flight      : Natural := 0;
-      Shutting_Down  : Boolean := False;
       Workers_Active : Natural := 0;
-      Initialised    : Boolean := False;
-      N_Wakers       : Natural := 0;
-   end Run_Queue;
+   end Lifecycle;
 
-   protected body Run_Queue is
-
-      procedure Inject (G : Goroutine_Access) is
-      begin
-         In_Flight := @ + 1;
-         Items.Append (G);
-         Items_Pending := Natural (Items.Length);
-      end Inject;
-
-      procedure Inject_Local (Idx : Active_Worker_Index;
-                              G   : Goroutine_Access) is
-      begin
-         Inboxes (Idx).Append (G);
-         Inbox_Pending (Idx) := Natural (Inboxes (Idx).Length);
-      end Inject_Local;
-
-      procedure Inject_Ready (Last : Worker_Index; G : Goroutine_Access) is
-         Stuck : Boolean := False;
-      begin
-         if Last /= Unbound then
-            Judge (Last, Stuck);
-         end if;
-         if Last = Unbound or else Stuck then
-            Items.Append (G);
-            Items_Pending := Natural (Items.Length);
-         else
-            Inboxes (Last).Append (G);
-            Inbox_Pending (Last) := Natural (Inboxes (Last).Length);
-         end if;
-      end Inject_Ready;
-
-      procedure Judge (Idx : Active_Worker_Index; Stuck : out Boolean) is
-         Threshold : constant Stamp := Busy_Threshold;
-         Time      : Stamp;
-      begin
-         if Pop (Idx)'Count > 0 then
-            Stuck := False;     --  waiting for work: it takes this at once
-         elsif Threshold = 0 then
-            Stuck := True;      --  "busy at all" is enough
-         else
-            Time := Now;
-            if Visits (Idx) /= Seen_Visit (Idx) then
-               --  It has been back since anybody looked: note when
-               --  this stretch was first seen.
-               Seen_Visit (Idx) := Visits (Idx);
-               Seen_At (Idx)    := Time;
-               Stuck := False;
-            else
-               Stuck := Time - Seen_At (Idx) > Threshold;
-            end if;
-         end if;
-      end Judge;
-
-      procedure Reap is
-      begin
-         In_Flight := @ - 1;
-      end Reap;
-
-      entry Pop (for Idx in Active_Worker_Index)
-        (G : out Goroutine_Access; Stop : out Boolean)
-        when not Inboxes (Idx).Is_Empty
-          or else not Items.Is_Empty
-          or else (Shutting_Down and then In_Flight = 0)
-      is
-      begin
-         --  The barrier admits us with work queued or for shutdown;
-         --  no work means the shutdown case.
-         Take_Ready (Idx, G);
-         Stop := G = null;
-      end Pop;
-
-      procedure Take_Ready (Idx : Active_Worker_Index;
-                            G   : out Goroutine_Access) is
-      begin
-         G := null;
-         --  Visits counts this worker's takes; Judge reads it too. The
-         --  Inbox comes first, except on every Shared_Period-th take:
-         --  a worker whose Inbox is refilled at each pop (two
-         --  goroutines handing a turn back and forth on it) would
-         --  otherwise never look at the shared queue, and a goroutine
-         --  waiting there would starve while the other workers are
-         --  busy.
-         Visits (Idx) := Visits (Idx) + 1;
-         if not Items.Is_Empty
-           and then (Visits (Idx) mod Shared_Period = 0
-                     or else Inboxes (Idx).Is_Empty)
-         then
-            G := Items.First_Element;
-            Items.Delete_First;
-            Items_Pending := Natural (Items.Length);
-         elsif not Inboxes (Idx).Is_Empty then
-            G := Inboxes (Idx).First_Element;
-            Inboxes (Idx).Delete_First;
-            Inbox_Pending (Idx) := Natural (Inboxes (Idx).Length);
-         end if;
-      end Take_Ready;
-
-      procedure Mark_Shutdown is
-      begin
-         Shutting_Down := True;
-      end Mark_Shutdown;
+   protected body Lifecycle is
 
       procedure Worker_Started is
       begin
@@ -638,51 +475,9 @@ package body Gada.Async.Scheduler is
          --  No state to mutate; the entry guard *is* the wait.
       end Drain;
 
-      function Is_Initialised return Boolean is (Initialised);
-
-      function Live_Goroutines return Natural is (In_Flight);
       function Live_Workers return Natural is (Workers_Active);
 
-      procedure Add_Waker is
-      begin
-         N_Wakers := @ + 1;
-      end Add_Waker;
-
-      procedure Remove_Waker is
-      begin
-         N_Wakers := @ - 1;
-      end Remove_Waker;
-
-      function Wakers return Natural is (N_Wakers);
-
-      function Idle_Forever return Boolean is
-        (In_Flight = 0 and then N_Wakers = 0);
-
-      procedure Set_Initialised (V : Boolean) is
-      begin
-         Initialised := V;
-      end Set_Initialised;
-
-      procedure Reset_Lifecycle is
-      begin
-         Shutting_Down := False;
-         In_Flight := 0;
-         while not Items.Is_Empty loop
-            Items.Delete_First;
-         end loop;
-         Items_Pending := 0;
-         for Idx in Active_Worker_Index loop
-            while not Inboxes (Idx).Is_Empty loop
-               Inboxes (Idx).Delete_First;
-            end loop;
-            Inbox_Pending (Idx) := 0;
-         end loop;
-         Visits := [others => 0];
-         Seen_Visit := [others => 0];
-         Seen_At := [others => 0];
-      end Reset_Lifecycle;
-
-   end Run_Queue;
+   end Lifecycle;
 
    --  ## Trampoline body for goroutines
    --
@@ -752,9 +547,8 @@ package body Gada.Async.Scheduler is
 
    --  ## Worker task
    --
-   --  Each Worker_Task carries its Idx as a discriminant so it can call
-   --  Run_Queue.Pop (Idx) on the right entry family instance and
-   --  Inject_Local (Idx, G) on the right inbox.
+   --  Each Worker_Task carries the number of its processor as a
+   --  discriminant.
 
    task type Worker_Task (Idx : Active_Worker_Index);
 
@@ -767,21 +561,250 @@ package body Gada.Async.Scheduler is
       The_Parking_Hook := Hook;
    end Set_Parking_Hook;
 
-   --  Queue a goroutine that is off every queue and whose context is
-   --  complete: on its worker's Inbox when pinned, else wherever
-   --  Run_Queue.Inject_Ready puts it.
-   procedure Make_Ready (G : Goroutine_Access);
+   --  The processor the caller is running on: that of the goroutine
+   --  it is, or Unbound for a task that is not a worker. (A worker on
+   --  its own stack knows its number and does not ask.)
+   function Here return Worker_Index;
 
-   procedure Make_Ready (G : Goroutine_Access) is
-      Bound : constant Worker_Index := G.Pinned_To;
+   function Here return Worker_Index is
+      G : constant Goroutine_Access := Current_Goroutine;
+   begin
+      return (if G = null then Unbound else G.Last_Worker);
+   end Here;
+
+   --  Put G, if there is one, at the tail of the ring of processor
+   --  Idx, or in the global queue when the ring is full. For the
+   --  thread that runs that processor.
+   procedure Queue_Behind (Idx : Active_Worker_Index; G : Goroutine_Access);
+
+   procedure Queue_Behind (Idx : Active_Worker_Index; G : Goroutine_Access)
+   is
+   begin
+      if G /= null
+        and then not Rings.Put (Processors (Idx).Ring, Item_Of (G))
+      then
+         Push (Global, G);
+      end if;
+   end Queue_Behind;
+
+   --  Queue a goroutine that is off every queue and whose context is
+   --  complete. From is the processor the caller runs on, or Unbound;
+   --  see "Where a runnable goroutine goes" in the file header.
+   procedure Make_Ready (G : Goroutine_Access; From : Worker_Index);
+
+   procedure Make_Ready (G : Goroutine_Access; From : Worker_Index) is
+      Pin : constant Worker_Index := G.Pinned_To;
    begin
       G.State := READY;
-      if Bound = Unbound then
-         Run_Queue.Inject_Ready (G.Last_Worker, G);
+      if Pin /= Unbound then
+         Push (Processors (Pin).Pinned, G);
+         Idle.Wake (Sleepers, Idle.Worker_Id (Pin));
+      elsif From = Unbound then
+         Push (Global, G);
+         Idle.Wake_One (Sleepers);
       else
-         Run_Queue.Inject_Local (Bound, G);
+         --  Run next on the caller's processor; whoever was to run
+         --  next goes to the back of the ring instead.
+         Queue_Behind
+           (From,
+            Goroutine_Of
+              (Exchange_8
+                 (Processors (From).Run_Next'Address, Item_Of (G),
+                  Seq_Cst)));
+         Idle.Wake_One (Sleepers);
       end if;
    end Make_Ready;
+
+   --  ## Finding a goroutine to run
+
+   --  True when Shutdown has been called and no goroutine is left.
+   function Finished return Boolean is
+     (Load_4 (Stopping'Address, Seq_Cst) = 1
+      and then Load_4 (In_Flight'Address, Seq_Cst) = 0);
+
+   --  One goroutine from the global queue to run now, and a share of
+   --  the rest moved to the caller's ring so that the next picks need
+   --  no lock. Called with that ring empty.
+   function Take_Global (Idx : Active_Worker_Index) return Goroutine_Access;
+
+   function Take_Global (Idx : Active_Worker_Index) return Goroutine_Access
+   is
+      First  : Goroutine_Access;
+      More   : Goroutine_Access;
+      Share  : Unsigned_32;
+      Queued : Boolean;
+   begin
+      if not Pending (Global) then
+         return null;
+      end if;
+      Locks.Acquire (Global.Guard);
+      First := Pop_Locked (Global);
+      --  An equal share for each processor, and no more than half a
+      --  ring: the rest of the ring is for what this goroutine and
+      --  its successors make runnable.
+      Share := Unsigned_32'Min
+        (Global.Count / Unsigned_32 (N_Processors), Ring_Capacity / 2);
+      for I in 1 .. Share loop
+         More := Pop_Locked (Global);
+         Queued := Rings.Put (Processors (Idx).Ring, Item_Of (More));
+         pragma Assert (Queued);
+      end loop;
+      Locks.Release (Global.Guard);
+      return First;
+   end Take_Global;
+
+   --  The occupant of P's Run_Next, if P has not scheduled between
+   --  two looks with a pause between them; null otherwise. For a
+   --  thief; see "Run_Next".
+   function Take_Stuck_Next (P : in out Processor) return Goroutine_Access;
+
+   function Take_Stuck_Next (P : in out Processor) return Goroutine_Access is
+      Before : constant Unsigned_32 := Load_4 (P.Tick'Address, Acquire);
+      Seen   : aliased Unsigned_64 := Load_8 (P.Run_Next'Address, Acquire);
+      Taken  : Boolean := False;
+   begin
+      if Seen /= 0 then
+         Thread_Yield;
+         --  The same occupant after the pause could be a new turn of
+         --  the same goroutine; the tick settles that.
+         Taken := Load_4 (P.Tick'Address, Acquire) = Before
+           and then Compare_Exchange_8
+             (P.Run_Next'Address, Seen'Address, 0, False, Seq_Cst, Seq_Cst);
+      end if;
+      return (if Taken then Goroutine_Of (Seen) else null);
+   end Take_Stuck_Next;
+
+   --  Half of some other processor's ring: one goroutine to run now,
+   --  the others into the caller's ring. Null when every ring was
+   --  empty on each of Steal_Rounds passes.
+   function Steal (Idx : Active_Worker_Index) return Goroutine_Access;
+
+   function Steal (Idx : Active_Worker_Index) return Goroutine_Access is
+      Me     : Processor renames Processors (Idx);
+      N      : constant Unsigned_32 := Unsigned_32 (N_Processors);
+      Victim : Active_Worker_Index;
+      G      : Goroutine_Access;
+   begin
+      for Round in 1 .. Steal_Rounds loop
+         --  Start somewhere else each time, so that the workers do
+         --  not all fall on the same victim (xorshift, Marsaglia).
+         Me.Seed := Me.Seed xor Shift_Left (Me.Seed, 13);
+         Me.Seed := Me.Seed xor Shift_Right (Me.Seed, 17);
+         Me.Seed := Me.Seed xor Shift_Left (Me.Seed, 5);
+         for K in 0 .. N - 1 loop
+            Victim := Active_Worker_Index ((Me.Seed + K) mod N + 1);
+            if Victim /= Idx then
+               G := Goroutine_Of
+                 (Rings.Grab (Processors (Victim).Ring, Me.Ring));
+               if G /= null then
+                  return G;
+               end if;
+            end if;
+         end loop;
+      end loop;
+      --  Nothing in any ring. Is some processor stuck in one
+      --  goroutine with another waiting in its Run_Next?
+      for K in 0 .. N - 1 loop
+         Victim := Active_Worker_Index ((Me.Seed + K) mod N + 1);
+         if Victim /= Idx then
+            G := Take_Stuck_Next (Processors (Victim));
+            if G /= null then
+               return G;
+            end if;
+         end if;
+      end loop;
+      return null;
+   end Steal;
+
+   --  Is there anything a worker about to sleep should stay up for?
+   function Work_Waits (Idx : Active_Worker_Index) return Boolean;
+
+   --  No early return: which queue has work first is a matter of
+   --  timing, and no line here should run only in a lucky test run.
+   function Work_Waits (Idx : Active_Worker_Index) return Boolean is
+      Found : Boolean :=
+        Pending (Processors (Idx).Pinned) or else Pending (Global);
+   begin
+      for P in 1 .. N_Processors loop
+         Found := Found
+           or else not Rings.Is_Empty (Processors (P).Ring)
+           or else Load_8 (Processors (P).Run_Next'Address, Seq_Cst) /= 0;
+      end loop;
+      return Found;
+   end Work_Waits;
+
+   --  The owner's pick from its own Run_Next, counted in Streak.
+   function Take_Next (Me : in out Processor) return Goroutine_Access;
+
+   function Take_Next (Me : in out Processor) return Goroutine_Access is
+      G : Goroutine_Access := null;
+   begin
+      --  Only this thread fills the slot, so a look before the
+      --  exchange saves the write when it is empty.
+      if Load_8 (Me.Run_Next'Address, Relaxed) /= 0 then
+         G := Goroutine_Of (Exchange_8 (Me.Run_Next'Address, 0, Seq_Cst));
+         Me.Streak := Me.Streak + 1;
+      end if;
+      return G;
+   end Take_Next;
+
+   --  The next goroutine for the worker of processor Idx, sleeping
+   --  until there is one. Null when the scheduler has finished.
+   --
+   --  The sleeping and waking follow the loop in the spec of
+   --  Gada.Async.Idle; keep the two in step.
+   function Find_Runnable (Idx : Active_Worker_Index) return Goroutine_Access;
+
+   function Find_Runnable (Idx : Active_Worker_Index) return Goroutine_Access
+   is
+      Me        : Processor renames Processors (Idx);
+      Self      : constant Idle.Worker_Id := Idle.Worker_Id (Idx);
+      Searching : Boolean := False;
+      G         : Goroutine_Access := null;
+   begin
+      loop
+         Store_4 (Me.Tick'Address, Me.Tick + 1, Release);
+         if Me.Tick mod Global_Period = 0 then
+            G := Pop (Global);
+         end if;
+         if G = null then
+            G := Pop (Me.Pinned);
+         end if;
+         if G = null and then Me.Streak < Next_Streak then
+            G := Take_Next (Me);
+         end if;
+         if G = null then
+            G := Goroutine_Of (Rings.Get (Me.Ring));
+            Me.Streak := 0;
+         end if;
+         if G = null then
+            --  The ring had its chance and was empty.
+            G := Take_Next (Me);
+         end if;
+         if G = null then
+            G := Take_Global (Idx);
+         end if;
+         exit when G /= null or else Finished;
+
+         if N_Processors > 1
+           and then (Searching or else Idle.Try_Search (Sleepers))
+         then
+            Searching := True;
+            G := Steal (Idx);
+            exit when G /= null;
+         end if;
+
+         Idle.Prepare_Sleep (Sleepers, Self, Searching);
+         Searching := Idle.Sleep_Unless
+           (Sleepers, Self,
+            Stay       => Work_Waits (Idx) or else Finished,
+            Timeout_Ns => Futex.Forever);
+      end loop;
+      if Searching and then Idle.Found_Work (Sleepers) then
+         Idle.Wake_One (Sleepers);
+      end if;
+      return G;
+   end Find_Runnable;
 
    --  ## Collector registration of worker threads
    --
@@ -815,49 +838,13 @@ package body Gada.Async.Scheduler is
       Registration : Collector_Registration;
       pragma Unreferenced (Registration);
 
-      --  Worker-local SPSC list of the goroutines that yielded on
-      --  this worker. Same OS thread is both producer (YIELDED case-arm
-      --  below) and consumer (loop top); no protected lock needed.
-      --  Singly-linked intrusive via Goroutine_Record.Next; head and
-      --  tail tracked here so push-back is O(1) without array growth.
-      Local_Head : Goroutine_Access := null;
-      Local_Tail : Goroutine_Access := null;
-
-      G    : Goroutine_Access;
-      Stop : Boolean;
+      Me     : Processor renames Processors (Idx);
+      G      : Goroutine_Access;
+      Unused : Unsigned_32;
    begin
       loop
-         if Local_Head /= null then
-            --  Drain the worker-local YIELDED list. Cheap path: no
-            --  protected call, no allocation, just two pointer moves
-            --  — unless the lock-free hints say a goroutine waits in
-            --  our Inbox or in Items. Then move one of those to
-            --  Local's tail first: a goroutine yield-looping until
-            --  another goroutine makes progress keeps Local non-empty
-            --  forever, and if that other goroutine sat in our Inbox
-            --  (Unpark'd by a channel op) or in Items, skipping the
-            --  queues starved it — a livelock (a select-polling
-            --  receiver spun while the sender it had just unparked
-            --  never ran; lang_chan_stream).
-            if Inbox_Pending (Idx) > 0 or else Items_Pending > 0 then
-               Run_Queue.Take_Ready (Idx, G);
-               if G /= null then
-                  G.Next := null;
-                  Local_Tail.Next := G;
-                  Local_Tail := G;
-               end if;
-            end if;
-            G := Local_Head;
-            Local_Head := G.Next;
-            if Local_Head = null then
-               Local_Tail := null;
-            end if;
-            G.Next := null;
-            Stop := False;
-         else
-            Run_Queue.Pop (Idx) (G, Stop);
-            exit when Stop;
-         end if;
+         G := Find_Runnable (Idx);
+         exit when G = null;
 
          G.Last_Worker := Idx;
          G.Worker_Ctx := Gada.Async.Context.Active;
@@ -870,45 +857,43 @@ package body Gada.Async.Scheduler is
 
          case G.State is
             when YIELDED =>
+               --  Back of the queue: the tail of this processor's
+               --  ring, with no lock. A pinned goroutine must not be
+               --  where another worker can take it.
                G.State := READY;
-               --  Append to the worker-local list. Same OS thread did
-               --  the Switch_To; there is no other writer. O(1) tail
-               --  insert via the intrusive Next field — no allocation
-               --  per yield (the previous shape called Run_Queue's
-               --  protected Inject_Local, which serialised every
-               --  yield through the shared scheduler lock).
-               G.Next := null;
-               if Local_Tail = null then
-                  Local_Head := G;
-               else
-                  Local_Tail.Next := G;
+               if G.Pinned_To /= Unbound then
+                  Push (Me.Pinned, G);
+               elsif not Rings.Put (Me.Ring, Item_Of (G)) then
+                  Push (Global, G);
+                  Idle.Wake_One (Sleepers);
                end if;
-               Local_Tail := G;
             when PARKED =>
                --  The switch is complete, so the park can be
                --  committed (see "Parking"). After a successful
                --  commit another worker may already be running G:
                --  it must not be touched again here.
                declare
-                  Hook  : constant Parking_Hook := The_Parking_Hook;
-                  Prior : aliased Park_State := PARKING;
+                  Hook : constant Parking_Hook := The_Parking_Hook;
                begin
                   if Hook /= null then
                      Hook.all;
                   end if;
-                  if not Park_Words.Atomic_Compare_And_Exchange
-                    (G.Park_Word, Prior, PARKED)
-                  then
+                  if not Park_Word.Commit_Park (G.Parking) then
                      --  An Unpark came while G was switching out.
-                     G.Park_Word := EMPTY;
-                     Make_Ready (G);
+                     Make_Ready (G, Idx);
                   end if;
                end;
             when DONE =>
                Free_Local_Storage (G);
                Gada.Async.Context.Free (G.Ctx);
                Free_Goroutine (G);
-               Run_Queue.Reap;
+               if Fetch_Sub_4 (In_Flight'Address, 1, Seq_Cst) = 1
+                 and then Load_4 (Stopping'Address, Seq_Cst) = 1
+               then
+                  --  That was the last goroutine and Shutdown is
+                  --  waiting: let the sleeping workers see it.
+                  Idle.Wake_All (Sleepers);
+               end if;
             when others =>
                --  RUNNING here would mean libco returned without any
                --  of our writes firing — impossible under the
@@ -918,7 +903,7 @@ package body Gada.Async.Scheduler is
                       & " unexpected state " & G.State'Image;
          end case;
       end loop;
-      Run_Queue.Worker_Stopped;
+      Lifecycle.Worker_Stopped;
    --  LCOV_EXCL_START — a worker has no business raising. If one does,
    --  the task would end without a word and Shutdown would wait for it
    --  for ever, which is how the bug that prompted this handler showed
@@ -999,7 +984,7 @@ package body Gada.Async.Scheduler is
       end if;
    end Default_Workers;
 
-   function Is_Running return Boolean is (Run_Queue.Is_Initialised);
+   function Is_Running return Boolean is (Initialised);
 
    procedure Init (Workers : Natural := 0) is
       Effective_Workers : constant Active_Worker_Index :=
@@ -1007,7 +992,7 @@ package body Gada.Async.Scheduler is
          then Active_Worker_Index (Default_Workers)
          else Active_Worker_Index (Workers));
    begin
-      if Run_Queue.Is_Initialised then
+      if Initialised then
          raise Program_Error
            with "Gada.Async.Scheduler.Init called twice without Shutdown";
       end if;
@@ -1015,8 +1000,23 @@ package body Gada.Async.Scheduler is
       --  enabled, before the first worker registers (and from the main
       --  thread, which this is); see Collector_Registration.
       Gada.Core.Memory.Initialize;
-      Run_Queue.Reset_Lifecycle;
-      Run_Queue.Set_Initialised (True);
+      --  Everything the workers share, before the first one starts. A
+      --  goroutine left parked by an earlier run is forgotten here:
+      --  nothing can wake it once its scheduler has shut down.
+      N_Processors := Effective_Workers;
+      Store_4 (In_Flight'Address, 0, Seq_Cst);
+      Store_4 (Stopping'Address, 0, Seq_Cst);
+      Reset (Global);
+      Idle.Reset (Sleepers, Idle.Worker_Id (Effective_Workers));
+      for I in 1 .. Effective_Workers loop
+         Rings.Reset (Processors (I).Ring);
+         Reset (Processors (I).Pinned);
+         Store_8 (Processors (I).Run_Next'Address, 0, Seq_Cst);
+         Store_4 (Processors (I).Tick'Address, 0, Seq_Cst);
+         Processors (I).Streak := 0;
+         Processors (I).Seed := Unsigned_32 (I) * 16#9E37_79B9#;
+      end loop;
+      Initialised := True;
       The_Workers := new Worker_Array (1 .. Effective_Workers);
 
       --  Bump Workers_Active *before* allocating each task so a Shutdown
@@ -1034,18 +1034,19 @@ package body Gada.Async.Scheduler is
       --  Drain shutdown sequence so they exit their loops cleanly.
       begin
          for I in 1 .. Effective_Workers loop
-            Run_Queue.Worker_Started;
+            Lifecycle.Worker_Started;
             The_Workers (I) := new Worker_Task (Idx => I);
          end loop;
       exception
          --  LCOV_EXCL_START — rollback when `new Worker_Task` fails;
          --  see runtime/COVERAGE.md (gada-async-scheduler, Init).
          when others =>
-            Run_Queue.Worker_Stopped;
-            Run_Queue.Mark_Shutdown;
-            Run_Queue.Drain;
+            Lifecycle.Worker_Stopped;
+            Store_4 (Stopping'Address, 1, Seq_Cst);
+            Idle.Wake_All (Sleepers);
+            Lifecycle.Drain;
             The_Workers := null;
-            Run_Queue.Set_Initialised (False);
+            Initialised := False;
             raise;
          --  LCOV_EXCL_STOP
       end;
@@ -1062,27 +1063,28 @@ package body Gada.Async.Scheduler is
      (Body_Proc : Goroutine_Body;
       Closure   : System.Address) return Goroutine_Id
    is
-      G : Goroutine_Access;
+      G      : Goroutine_Access;
+      Unused : Unsigned_32;
    begin
       --  Check Init before allocating: the record's pool initialises the
       --  collector, which must not happen on a task that may end. Make
       --  failing below would leak the record, so it is freed there
       --  before re-raising.
-      if not Run_Queue.Is_Initialised then
+      if not Initialised then
          raise Program_Error
            with "Gada.Async.Scheduler.Spawn called before Init";
       end if;
       G := new Goroutine_Record;
+      Park_Word.Reset (G.Parking);
       G.Body_Proc     := Body_Proc;
       G.Spawn_Closure := Closure;
       G.State         := READY;
       begin
          --  256 KB: empirically large enough for nested protected
          --  operations called from inside a goroutine body — Send
-         --  on a buffered channel involves Channel_State.Try_
-         --  Buffered_Send → Run_Queue.Inject_Local across two
-         --  protecteds, and GNAT's protected-cleanup-handler frames
-         --  add up. The 64 KB default from Gada.Async.Context.Make
+         --  on a buffered channel is a protected action that calls
+         --  Unpark, and GNAT's protected-cleanup-handler frames add
+         --  up. The 64 KB default from Gada.Async.Context.Make
          --  was tight enough that channel-driven goroutines blew
          --  Storage_Error on Apple-arm64. Phase 4's stack-pooling
          --  follow-up may reduce per-cothread footprint via
@@ -1099,7 +1101,8 @@ package body Gada.Async.Scheduler is
             raise;
          --  LCOV_EXCL_STOP
       end;
-      Run_Queue.Inject (G);
+      Unused := Fetch_Add_4 (In_Flight'Address, 1, Seq_Cst);
+      Make_Ready (G, Here);
       return (Ref => G);
    end Spawn;
 
@@ -1167,21 +1170,15 @@ package body Gada.Async.Scheduler is
    end Yield;
 
    procedure Park is
-      G     : constant Goroutine_Access := Current_Goroutine;
-      Prior : aliased Park_State := EMPTY;
+      G : constant Goroutine_Access := Current_Goroutine;
    begin
       if G = null then
          --  Called from a non-goroutine context. Documented no-op so
          --  generated code can call Park unconditionally.
          return;
       end if;
-      if not Park_Words.Atomic_Compare_And_Exchange
-        (G.Park_Word, Prior, PARKING)
-      then
-         --  NOTIFIED: the Unpark this Park would wait for has already
-         --  happened. Only this goroutine moves the word out of
-         --  NOTIFIED, so a plain store is enough.
-         G.Park_Word := EMPTY;
+      if not Park_Word.Begin_Park (G.Parking) then
+         --  The Unpark this Park would wait for has already happened.
          return;
       end if;
       G.State := PARKED;
@@ -1192,45 +1189,15 @@ package body Gada.Async.Scheduler is
       --  may be used from here on.
    end Park;
 
-   --  One attempt at Unpark's job on a goroutine's park word; False
-   --  when a compare-and-swap lost a race and the word must be read
-   --  again. Written so that no line runs only on that failure: which
-   --  runs lose a race is a matter of timing, and line coverage must
-   --  not depend on it.
-   function Unpark_Settled (G : Goroutine_Access) return Boolean;
-
-   function Unpark_Settled (G : Goroutine_Access) return Boolean is
-      Seen : aliased Park_State := G.Park_Word;
-      Won  : Boolean;
-   begin
-      case Seen is
-         when EMPTY | PARKING =>
-            --  Not parked yet (or not completely): leave the wake-up
-            --  for Park or for the worker to find.
-            Won := Park_Words.Atomic_Compare_And_Exchange
-              (G.Park_Word, Seen, NOTIFIED);
-            return Won;
-         when PARKED =>
-            Won := Park_Words.Atomic_Compare_And_Exchange
-              (G.Park_Word, Seen, EMPTY);
-            if Won then
-               Make_Ready (G);
-            end if;
-            return Won;
-         when NOTIFIED =>
-            return True;
-      end case;
-   end Unpark_Settled;
-
    procedure Unpark (G : Goroutine_Id) is
    begin
       if G.Ref = null then
          --  No_Goroutine handle; documented no-op.
          return;
       end if;
-      loop
-         exit when Unpark_Settled (G.Ref);
-      end loop;
+      if Park_Word.Unpark (G.Ref.Parking) then
+         Make_Ready (G.Ref, Here);
+      end if;
    end Unpark;
 
    procedure Pin is
@@ -1267,23 +1234,26 @@ package body Gada.Async.Scheduler is
 
    procedure Shutdown is
    begin
-      if not Run_Queue.Is_Initialised then
+      if not Initialised then
          return;  --  idempotent half-init / half-teardown
       end if;
-      Run_Queue.Mark_Shutdown;
-      Run_Queue.Drain;
-      Run_Queue.Set_Initialised (False);
+      --  Workers leave once no goroutine is left (Finished). The ones
+      --  asleep have to be told to look.
+      Store_4 (Stopping'Address, 1, Seq_Cst);
+      Idle.Wake_All (Sleepers);
+      Lifecycle.Drain;
+      Initialised := False;
       The_Workers := null;
    end Shutdown;
 
    function Live_Goroutines return Natural is
    begin
-      return Run_Queue.Live_Goroutines;
+      return Natural (Load_4 (In_Flight'Address, Seq_Cst));
    end Live_Goroutines;
 
    function Live_Workers return Natural is
    begin
-      return Run_Queue.Live_Workers;
+      return Lifecycle.Live_Workers;
    end Live_Workers;
 
    --  Written only by the generated main's prologue / tests.
@@ -1296,19 +1266,27 @@ package body Gada.Async.Scheduler is
    end Set_Deadlock_Detection;
 
    procedure Add_Waker is
+      Unused : Unsigned_32;
    begin
-      Run_Queue.Add_Waker;
+      Unused := Fetch_Add_4 (N_Wakers'Address, 1, Seq_Cst);
    end Add_Waker;
 
    procedure Remove_Waker is
+      Unused : Unsigned_32;
    begin
-      Run_Queue.Remove_Waker;
+      Unused := Fetch_Sub_4 (N_Wakers'Address, 1, Seq_Cst);
    end Remove_Waker;
 
-   function Pending_Wakers return Natural is (Run_Queue.Wakers);
+   function Pending_Wakers return Natural is
+     (Natural (Load_4 (N_Wakers'Address, Seq_Cst)));
 
+   --  The two counts are read one after the other, not together. A
+   --  caller must not act on one True: Main_Block asks twice with a
+   --  poll between, which is what the spec requires.
    function No_Progress_Possible return Boolean is
-     (Detect_Deadlock and then Run_Queue.Idle_Forever);
+     (Detect_Deadlock
+      and then Load_4 (In_Flight'Address, Seq_Cst) = 0
+      and then Load_4 (N_Wakers'Address, Seq_Cst) = 0);
 
    procedure Report_Deadlock is
    begin

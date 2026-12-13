@@ -52,13 +52,15 @@ package Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Woken_Goroutine_Moves_To_A_Free_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Woken_Goroutine_Waits_Below_The_Threshold
+   procedure Test_Goroutine_Behind_A_Busy_Worker_Is_Stolen
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Woken_Goroutine_Moves_After_The_Threshold
+   procedure Test_More_Goroutines_Than_A_Ring_Holds
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Move_Threshold_And_Clock_Arithmetic
+   procedure Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next
      (T : in out AUnit.Test_Cases.Test_Case'Class);
-   procedure Test_Shared_Queue_Is_Not_Starved_By_A_Full_Inbox
+   procedure Test_Pinned_Goroutine_Yields_On_Its_Worker
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Pinned_Goroutine_Stays_On_Its_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class);

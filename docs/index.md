@@ -44,7 +44,7 @@ in CI. Everything under *Goals* is not built yet, and says so.
 
 ## What works today
 
-*Last updated 2026-12-08 (goroutines move between threads, `-O2` builds, benchmarks against Go, `GOMAXPROCS`).*
+*Last updated 2026-12-13 (work-stealing scheduler, `time.Sleep` parks the goroutine, benchmarks against Go).*
 
 Roadmap phases 0–8 are `DONE` against the criteria they were given.
 A 2026-11-30 audit found those criteria too weak to catch the gaps
@@ -210,12 +210,15 @@ Beyond the subset limits above (full list in
 - **Performance is not the goal**: we expect to be slower than `gc` on
   most workloads, and will report measured ratios against stock Go.
   On 15 benchmark programs on macOS, GADA is within twice Go's time
-  on the four that mostly compute and 3 to 60 times slower on those
-  that park, wake or spawn on every operation; Linux was worse when
-  last measured (`runtime/PERF.md`, `tools/bench_goroutines.py`).
-  Scheduler v2 (ADR-0014) sets a bar of twice Go's time and is in
-  progress.
+  on nine and faster than Go on three of those; five are 4 to 6
+  times slower (spawning, many short goroutines, timers, a pipeline),
+  and one that leans on `select` is about 40 times slower. Linux has
+  not been measured since the scheduler changed (`runtime/PERF.md`,
+  `tools/bench_goroutines.py`). Scheduler v2 (ADR-0014) sets a bar
+  of twice Go's time and is in progress.
 - **Programs are built at `-O2`.**
+- **`time.Sleep` in a goroutine does not hold a thread**: the
+  goroutine parks and its worker runs others, as in Go.
 - **A goroutine may change OS thread** each time it blocks, as in Go.
   Ada code called from one must not keep per-thread state across a
   blocking call, or must pin the goroutine first

@@ -277,6 +277,7 @@ package body Gada.Std.Time is
    use type RT.Time;
    use type RT.Time_Span;
    use type Time_Channels.Channel;
+   use type Scheduler.Goroutine_Id;
 
    protected Queue is
       --  Link N in deadline order (FIFO among equal deadlines).
@@ -374,12 +375,19 @@ package body Gada.Std.Time is
       end Remove_Channel;
 
       procedure Clear is
+         N : Timer_Node_Access;
       begin
          while Head /= null loop
-            Unlink (Head);
+            N := Head;
+            Unlink (N);
+            --  A goroutine asleep on this node wakes early rather
+            --  than never. (No_Goroutine, for a channel timer, is a
+            --  no-op.)
+            Scheduler.Unpark (N.Sleeper);
             Scheduler.Remove_Waker;
          end loop;
       end Clear;
+
 
       procedure Earliest (At_Time : out RT.Time; Any : out Boolean) is
       begin
@@ -393,7 +401,10 @@ package body Gada.Std.Time is
          while Head /= null and then Head.Deadline <= Now loop
             N := Head;
             Unlink (N);
-            if N.Period = RT.Time_Span_Zero then
+            if N.Sleeper /= Scheduler.No_Goroutine then
+               Scheduler.Unpark (N.Sleeper);
+               Scheduler.Remove_Waker;
+            elsif N.Period = RT.Time_Span_Zero then
                Time_Channels.Send (N.Ch, True);
                --  Only after the value is in the channel: a main task
                --  polling for deadlock must never see neither.
@@ -543,15 +554,45 @@ package body Gada.Std.Time is
       end;
    end Tick;
 
-   --  Appended at the end so existing line numbers (and the coverage
-   --  exclusions pinned to them) do not shift.
+   --  Sleep for a goroutine: a node on its own stack in the timer
+   --  queue, and Park until the service unparks it. Nothing is
+   --  allocated, and the worker goes on to run other goroutines.
+   procedure Sleep_Parked (D : Duration);
+
+   procedure Sleep_Parked (D : Duration) is
+      N            : aliased Timer_Node;
+      New_Head     : Boolean;
+      Still_Queued : Boolean;
+   begin
+      N.Sleeper := Scheduler.Current;
+      N.Deadline :=
+        (if Is_Never (D) then RT.Time_Last else RT.Clock + Span_Of (D));
+      Queue.Insert (N'Unchecked_Access, New_Head);
+      if New_Head then
+         Service.Kick;
+      end if;
+      Scheduler.Park;
+      --  N must be out of the queue before this frame goes. The
+      --  service unlinks it before it unparks, so it is out already,
+      --  unless this Park returned for a wake-up meant for something
+      --  else (a caller that broke the pairing rule of
+      --  Scheduler.Unpark). Then the sleep ends early, which is a
+      --  fault in that caller, but the queue is never left pointing
+      --  into a dead frame.
+      Queue.Remove (N'Unchecked_Access, Still_Queued);
+   end Sleep_Parked;  --  LCOV_EXCL_LINE (terminator; runtime/COVERAGE.md)
+
    procedure Sleep (D : Duration) is
    begin
-      --  Go: Sleep(d <= 0) returns immediately; Ada's delay rejects
-      --  negative durations, so guard.
-      if D > 0 then
+      --  Go: Sleep(d <= 0) returns immediately.
+      if D <= 0 then
+         return;
+      end if;
+      if Scheduler.Current /= Scheduler.No_Goroutine then
+         Sleep_Parked (D);
+      else
          delay Standard.Duration (Long_Float (Long_Integer (D)) / 1.0e9);
       end if;
-   end Sleep;
+   end Sleep;  --  LCOV_EXCL_LINE (terminator; runtime/COVERAGE.md)
 
 end Gada.Std.Time;

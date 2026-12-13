@@ -212,7 +212,8 @@ ceiling locking) is unchanged.
    *As built (step 3, 2026-12-13).* Items 2 to 4 are in, with these
    differences from the text above:
    - *Filling `Run_Next` does wake an idle worker* when none is
-     searching (item 3 said it would not). Otherwise nothing is awake
+     searching (item 3 said it would not; accepted by the owner,
+     2026-12-13). Otherwise nothing is awake
      to take a goroutine left in `Run_Next` behind a worker that goes
      on computing. The disturbance to hand-offs that the rule feared
      is prevented on the thief's side instead.
@@ -294,7 +295,10 @@ ceiling locking) is unchanged.
       runtime benchmark shapes (`CreateGoroutines`, `ChanSync`,
       `ChanProdCons`, `ChanContended`, `PingPongHog`), GADA takes at
       most twice Go's time;
-    - no program is slower with N workers than with one;
+    - no program loses more from N workers, against one, than Go
+      does on the same machine (restated 2026-12-13: Go itself is
+      slower with 24 workers than with one on `ring` and
+      `short_many`);
     - memory per parked goroutine is reported against the floor of
       one page: 4 to 8 KiB on Linux amd64, 16 KiB on Apple arm64
       (about 160 MiB for 10,000 goroutines, where Go uses 33 MiB).
@@ -343,7 +347,7 @@ Each step is one PR with benchmark numbers against Go in
 | 0 | Benchmarks: Go's runtime benchmark shapes as transpilable programs, plus `select`, mutex contention, timers and a pipeline; Go's benchmark text format from both sides; wall and CPU time, peak memory; a wake-up latency histogram; a quiet Linux machine; a page map of one parked goroutine | every benchmark prints on both systems with intervals; today's memory per goroutine is explained |
 | 1 | `-O2`, the abort restrictions program-wide, the thread-local barrier and its build check, the test of parking inside a handler | `make test`, `make conformance`, `make coverage-gate` pass at `-O2`; the binder rejects a unit that violates the restrictions |
 | 2 | Movable goroutines on the existing queue (item 1), with the pin flag and a test hook that holds the `PARKING` window open | the stress test passes at `-O2` on Linux amd64 and arm64 and on macOS |
-| 3 | Processor records, rings, `Run_Next` with its limits, the idle protocol, sleep with a deadline, per-processor timers (items 2 to 4) | `ring` and `short_many` are no slower with 24 workers than with 1; `PingPongHog` shows no starvation |
+| 3 | Processor records, rings, `Run_Next` with its limits, the idle protocol, sleep with a deadline, per-processor timers (items 2 to 4) | `ring` and `short_many` lose no more from 24 workers, against one, than Go does; `PingPongHog` shows no starvation |
 | 4 | Main as a goroutine (item 5) | conformance unchanged; `Main_Block` unused by generated code |
 | 5 | Stacks and goroutine reuse (item 7) | spawn at most twice Go's `CreateGoroutines`; an overflow raises `Storage_Error` on every target; memory per parked goroutine reported |
 | 6 | Channels, `select`, `sync` (item 6) | no allocation per blocked operation; item 10 holds |

@@ -953,9 +953,17 @@ a numbered phase.
         and `make modelcheck` (a target this step adds, around
         `tools/modelcheck`; it does not exist yet)
         *Done when:* ADR-0014 items 2 to 4 hold. `ring` and
-        `short_many` are no slower with 24 workers than with 1,
-        `pingpong_hog` shows no starvation, and the ring and the park
-        and idle protocols pass GenMC under `rc11`, `imm` and `arm8`.
+        `short_many` lose no more from 24 workers, against one, than
+        Go does on the same machine, `pingpong_hog` shows no
+        starvation, and the ring and the park and idle protocols pass
+        GenMC under `rc11`, `imm` and `arm8`.
+        *Owner's decisions, 2026-12-13.* (1) The criterion on workers
+        read "no slower with 24 workers than with 1"; Go itself is
+        1.6 and 1.7 times slower there, so it is restated against Go
+        as above. (2) Filling `Run_Next` wakes an idle worker, against
+        the text of ADR-0014 item 3; accepted. (3) 3a to 3e-i merge as
+        PR #67; 3e-ii and 3f follow in a PR of their own, and this
+        item stays open until they are done.
 
         Too large for one commit; decomposed 2026-12-13. Each sub-item
         keeps `make test`, `make conformance` and `make coverage-gate`
@@ -1080,11 +1088,12 @@ a numbered phase.
           *Status 2026-12-13, not done.* Ten-run macOS numbers are in
           `runtime/PERF.md`: nine of fifteen programs within twice
           Go's time. Still owed: (1) Linux numbers (the benchmark
-          image must be rebuilt); (2) the worker criterion is not met:
-          `ring` and `short_many` are 1.5 and 2.3 times slower with 24
-          workers than with one, where Go is 1.6 and 1.7 times slower
-          itself, so the criterion needs restating against Go or the
-          `short_many` gap needs closing; (3) `Scheduler_Yield_8W`
+          image must be rebuilt); (2) the worker criterion, as
+          restated against Go, is met by `ring` (1.5 times slower with
+          24 workers, Go 1.6) and not by `short_many` (2.3 times, Go
+          1.7): its workers wake for one goroutine and sleep again
+          through the kernel, which the short spin of ADR-0014 step 8
+          addresses; (3) `Scheduler_Yield_8W`
           still reads no better than the one-worker yield and is not
           explained; (4) no tuning of the three constants (3, 61, 4
           steal rounds) has been done beyond Go's values.

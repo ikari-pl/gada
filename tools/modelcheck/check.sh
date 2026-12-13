@@ -58,7 +58,10 @@ compile() {
         for unit in "${units[@]}"; do
             # -gnatws: warnings belong to the runtime's own build; here
             # they would only be about what a mutation left behind.
-            llvm-gcc -c -emit-llvm -O1 -gnat2022 -gnatws \
+            # -O0: optimised code is not what is checked anyway (GCC
+            # compiles the shipped runtime), and on amd64 -O1 leaves
+            # `freeze` instructions that crash GenMC's interpreter.
+            llvm-gcc -c -emit-llvm -O0 -gnat2022 -gnatws \
                 -gnatec="$HERE/gnat.adc" \
                 "${includes[@]}" "$unit"
         done

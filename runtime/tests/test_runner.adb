@@ -48,6 +48,7 @@ with Stress_Gc_Suite;
 with Stress_Scheduler_Suite;
 with Stress_Goroutines_Suite;
 with Context_Suite;
+with Run_Ring_Suite;
 with Scheduler_Suite;
 with Channels_Suite;
 with Channels_Unbounded_Suite;
@@ -109,6 +110,7 @@ procedure Test_Runner is
       or else Pkg = "core.utf8"
       or else Pkg = "async.prestart"
       or else Pkg = "async.context"
+      or else Pkg = "async.run_ring"
       or else Pkg = "async.scheduler"
       or else Pkg = "async.channels.bounded"
       or else Pkg = "async.channels.unbounded"
@@ -200,6 +202,9 @@ procedure Test_Runner is
       end if;
       if Should_Register ("async.context") then
          Add_Test (Result, new Context_Suite.Context_Test);
+      end if;
+      if Should_Register ("async.run_ring") then
+         Add_Test (Result, new Run_Ring_Suite.Run_Ring_Test);
       end if;
       if Should_Register ("async.scheduler") then
          Add_Test (Result, new Scheduler_Suite.Scheduler_Test);
@@ -328,7 +333,7 @@ begin
          & "'. Known suites: core.io, core.memory, core.slices,"
          & " core.defer, core.panic, core.maps, core.hash, core.ints,"
          & " core.utf8,"
-         & " async.context, async.scheduler, async.channels.bounded,"
+         & " async.context, async.run_ring, async.scheduler, async.channels.bounded,"
          & " async.channels.unbounded, async.select, async.race,"
          & " reflect.type, reflect, reflect.values, reflect.interfaces,"
          & " stress.gc, stress.scheduler, stress.goroutines.");

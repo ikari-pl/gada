@@ -127,6 +127,15 @@ stdlib-test:
 bench:
 	$(MAKE) -C $(ROOT)/runtime bench
 
+# modelcheck — explore the scheduler's lock-free code (the run ring,
+# and later the park and idle protocols) with GenMC under the RC11,
+# IMM and ARMv8 memory models (ADR-0014, item 2). Needs docker; see
+# tools/modelcheck/README.md. NOT a `make ci` dependency: it has a job
+# of its own in CI, run when the checked sources change.
+.PHONY: modelcheck
+modelcheck:
+	$(ROOT)/tools/modelcheck/run.sh
+
 coverage:
 	@mkdir -p $(COVERAGE_DIR)
 	$(MAKE) -C $(ROOT)/compiler coverage

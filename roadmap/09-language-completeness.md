@@ -961,7 +961,7 @@ a numbered phase.
         keeps `make test`, `make conformance` and `make coverage-gate`
         green.
 
-    - [ ] **3a: atomics with explicit orderings, the ring, `make modelcheck`**
+    - [x] **3a: atomics with explicit orderings, the ring, `make modelcheck`**
           *Files:* `runtime/src/gada-async-atomics.ads`, `runtime/src/gada-async-run_ring.*`, `runtime/tests/run_ring_suite.*`, `tools/modelcheck/`
           *Verify:* `make -C runtime test PKG=async.run_ring` and `make modelcheck`
           *Done when:* a ring of 256 with owner `Put`/`Get` and
@@ -969,6 +969,14 @@ a numbered phase.
           modelcheck` builds the ring with GNAT-LLVM and passes GenMC
           under `rc11`, `imm` and `arm8`, and reports both seeded bugs.
           The scheduler does not use the ring yet.
+          *Done 2026-12-13.* `Gada.Async.Run_Ring` is generic over its
+          capacity: 256 in the runtime, 4 under the checker. With one
+          owner and two thieves GenMC explores about 3,300 executions
+          per model and finds no error; with the tail published
+          `Relaxed`, or read `Relaxed` by the thief, it reports a
+          violation under all three. The check runs in one container
+          image (`tools/modelcheck/Dockerfile`) and in a CI workflow
+          of its own, triggered by changes to the checked files.
 
     - [ ] **3b: sleep words and the idle protocol, model-checked**
           *Files:* `runtime/src/gada_async_futex.c`, `runtime/src/gada-async-futex.*`, `runtime/src/gada-async-idle.*`, `tools/modelcheck/`

@@ -978,7 +978,7 @@ a numbered phase.
           image (`tools/modelcheck/Dockerfile`) and in a CI workflow
           of its own, triggered by changes to the checked files.
 
-    - [ ] **3b: sleep words and the idle protocol, model-checked**
+    - [x] **3b: sleep words and the idle protocol, model-checked**
           *Files:* `runtime/src/gada_async_futex.c`, `runtime/src/gada-async-futex.*`, `runtime/src/gada-async-idle.*`, `tools/modelcheck/`
           *Verify:* `make -C runtime test PKG=async.idle` and `make modelcheck`
           *Done when:* a worker can sleep on its own word with a
@@ -988,6 +988,22 @@ a numbered phase.
           no Ada runtime calls; GenMC shows no execution in which work
           is queued, every worker sleeps and no wake-up is owed; the
           park word of item 1 is checked the same way.
+          *Done 2026-12-13, with one gap.* `Gada.Async.Futex`,
+          `Locks`, `Park_Word` and `Idle` are in, with a unit suite
+          (`PKG=async.idle`), and the scheduler parks through
+          `Park_Word`. `make modelcheck` passes all four harnesses
+          under the three models in about 20 s and reports every
+          planted bug: a relaxed tail on either side of the ring, a
+          park committed with a plain store, a lock released without
+          a wake-up, and the idle protocol with either of its two
+          barriers removed (those two under `rc11` and `imm`; ARMv8
+          orders the accesses by itself). *The gap:* the idle harness
+          has one worker. With two, which the searcher count and the
+          chain of wake-ups need, GenMC does not finish (400 s on ten
+          threads, even under sequential consistency). Those two
+          rules rest on unit and stress tests. What GenMC needs from
+          a harness, learned the slow way, is in
+          `tools/modelcheck/README.md`.
 
     - [ ] **3c: processor records; workers run from rings and steal**
           *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`

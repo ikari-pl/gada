@@ -141,6 +141,8 @@ library project Gada_Core is
               C_Switches & ("-fprofile-arcs", "-ftest-coverage");
             for Switches ("gada_async_clock.c") use
               C_Switches & ("-fprofile-arcs", "-ftest-coverage");
+            for Switches ("gada_async_futex.c") use
+              C_Switches & ("-fprofile-arcs", "-ftest-coverage");
       end case;
    end Compiler;
 

@@ -121,12 +121,12 @@ with Ada.Environment_Variables;
 with Ada.Finalization;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
-with System.Atomic_Operations.Exchange;
 with System.Multiprocessors;
 
 with Ada.Text_IO;
 with GNAT.OS_Lib;
 with Gada.Async.Context;
+with Gada.Async.Park_Word;
 with Gada.Async.Thread_Local;
 with Gada.Core.Memory;
 with Gada.Core.Process;
@@ -172,32 +172,11 @@ package body Gada.Async.Scheduler is
    --  A goroutine is not bound to a worker, so the moment it becomes
    --  runnable any worker may switch into it. That must not happen
    --  while the worker it is leaving is still saving its registers.
-   --  One atomic word per goroutine orders the two sides:
-   --
-   --    EMPTY     running or runnable, no wake-up owed
-   --    PARKING   Park has decided to wait; the switch to the worker
-   --              is not finished
-   --    PARKED    the worker is back on its own stack: the goroutine
-   --              is off every queue and its context is complete
-   --    NOTIFIED  an Unpark arrived before the park was complete
-   --
-   --    Park    EMPTY -> PARKING, then switch to the worker.
-   --            NOTIFIED -> EMPTY and return at once: the wake-up it
-   --            would wait for has already been given.
-   --    worker  after the switch returns: PARKING -> PARKED. If the
-   --            word is NOTIFIED instead, set EMPTY and queue the
-   --            goroutine itself.
-   --    Unpark  PARKED -> EMPTY and queue the goroutine.
-   --            EMPTY or PARKING -> NOTIFIED, queueing nothing.
-   --            NOTIFIED: nothing to do.
-   --
-   --  So a goroutine is queued only by whoever moved the word out of
-   --  PARKED, or by its own worker, and never before its context is
-   --  whole. One Unpark makes one Park return, as before; an Unpark
-   --  that comes first is kept, not lost.
-   type Park_State is (EMPTY, PARKING, PARKED, NOTIFIED) with Atomic;
-
-   package Park_Words is new System.Atomic_Operations.Exchange (Park_State);
+   --  One atomic word per goroutine orders Park, the worker's commit
+   --  after the switch, and Unpark: Gada.Async.Park_Word, which has
+   --  the states and the rules and is model-checked. A goroutine is
+   --  queued only by the party that package tells to, and never
+   --  before its context is whole.
 
    type Goroutine_Record is record
       Ctx          : Gada.Async.Context.Context :=
@@ -210,8 +189,8 @@ package body Gada.Async.Scheduler is
       --  Worker_Ctx — the address of the worker's own libco context.
       --  Yield/Park reads it to know who to Switch_To back to.
       --  Recorded by the worker right before each Switch_To-into.
-      Park_Word    : aliased Park_State := EMPTY;
-      --  See "Parking" above.
+      Parking      : Park_Word.Word;
+      --  See "Parking" above. Reset by Spawn.
       Last_Worker  : Worker_Index := Unbound;
       --  The worker that is running the goroutine or last ran it,
       --  written by that worker before each switch into it; Unbound
@@ -890,17 +869,13 @@ package body Gada.Async.Scheduler is
                --  commit another worker may already be running G:
                --  it must not be touched again here.
                declare
-                  Hook  : constant Parking_Hook := The_Parking_Hook;
-                  Prior : aliased Park_State := PARKING;
+                  Hook : constant Parking_Hook := The_Parking_Hook;
                begin
                   if Hook /= null then
                      Hook.all;
                   end if;
-                  if not Park_Words.Atomic_Compare_And_Exchange
-                    (G.Park_Word, Prior, PARKED)
-                  then
+                  if not Park_Word.Commit_Park (G.Parking) then
                      --  An Unpark came while G was switching out.
-                     G.Park_Word := EMPTY;
                      Make_Ready (G);
                   end if;
                end;
@@ -1073,6 +1048,7 @@ package body Gada.Async.Scheduler is
            with "Gada.Async.Scheduler.Spawn called before Init";
       end if;
       G := new Goroutine_Record;
+      Park_Word.Reset (G.Parking);
       G.Body_Proc     := Body_Proc;
       G.Spawn_Closure := Closure;
       G.State         := READY;
@@ -1167,21 +1143,15 @@ package body Gada.Async.Scheduler is
    end Yield;
 
    procedure Park is
-      G     : constant Goroutine_Access := Current_Goroutine;
-      Prior : aliased Park_State := EMPTY;
+      G : constant Goroutine_Access := Current_Goroutine;
    begin
       if G = null then
          --  Called from a non-goroutine context. Documented no-op so
          --  generated code can call Park unconditionally.
          return;
       end if;
-      if not Park_Words.Atomic_Compare_And_Exchange
-        (G.Park_Word, Prior, PARKING)
-      then
-         --  NOTIFIED: the Unpark this Park would wait for has already
-         --  happened. Only this goroutine moves the word out of
-         --  NOTIFIED, so a plain store is enough.
-         G.Park_Word := EMPTY;
+      if not Park_Word.Begin_Park (G.Parking) then
+         --  The Unpark this Park would wait for has already happened.
          return;
       end if;
       G.State := PARKED;
@@ -1192,45 +1162,15 @@ package body Gada.Async.Scheduler is
       --  may be used from here on.
    end Park;
 
-   --  One attempt at Unpark's job on a goroutine's park word; False
-   --  when a compare-and-swap lost a race and the word must be read
-   --  again. Written so that no line runs only on that failure: which
-   --  runs lose a race is a matter of timing, and line coverage must
-   --  not depend on it.
-   function Unpark_Settled (G : Goroutine_Access) return Boolean;
-
-   function Unpark_Settled (G : Goroutine_Access) return Boolean is
-      Seen : aliased Park_State := G.Park_Word;
-      Won  : Boolean;
-   begin
-      case Seen is
-         when EMPTY | PARKING =>
-            --  Not parked yet (or not completely): leave the wake-up
-            --  for Park or for the worker to find.
-            Won := Park_Words.Atomic_Compare_And_Exchange
-              (G.Park_Word, Seen, NOTIFIED);
-            return Won;
-         when PARKED =>
-            Won := Park_Words.Atomic_Compare_And_Exchange
-              (G.Park_Word, Seen, EMPTY);
-            if Won then
-               Make_Ready (G);
-            end if;
-            return Won;
-         when NOTIFIED =>
-            return True;
-      end case;
-   end Unpark_Settled;
-
    procedure Unpark (G : Goroutine_Id) is
    begin
       if G.Ref = null then
          --  No_Goroutine handle; documented no-op.
          return;
       end if;
-      loop
-         exit when Unpark_Settled (G.Ref);
-      end loop;
+      if Park_Word.Unpark (G.Ref.Parking) then
+         Make_Ready (G.Ref);
+      end if;
    end Unpark;
 
    procedure Pin is

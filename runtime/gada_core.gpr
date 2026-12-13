@@ -76,6 +76,16 @@ library project Gada_Core is
       --  attribute (Gada_Core.Compiler'Local_Configuration_Pragmas).
       for Local_Configuration_Pragmas use Gada_Core'Project_Dir & "gnat.adc";
 
+      --  -fprofile-update=atomic: the runtime is multithreaded, and
+      --  gcov's default counters lose updates when two threads count
+      --  the same line at once. A line run a few times, all of them
+      --  alongside another thread, can then read as never run, which
+      --  failed the coverage gate on CI for a line whose successors
+      --  had counts (gada-async-scheduler.adb, Pop).
+      Coverage_Switches :=
+        ("-O0", "-fprofile-arcs", "-ftest-coverage",
+         "-fprofile-update=atomic");
+
       Common_Switches := ("-gnat2022",   --  Ada 2022 by default; we want the latest standard.
                           "-gnatwa",     --  All optional warnings on.
                           "-gnatyy",     --  Default style checks (Gada style guide refines later).
@@ -87,7 +97,7 @@ library project Gada_Core is
             --  -O0 so that every source line keeps its own code and
             --  the line counts mean what they say.
             for Default_Switches ("Ada") use
-              Common_Switches & ("-O0", "-fprofile-arcs", "-ftest-coverage");
+              Common_Switches & Coverage_Switches;
       end case;
 
       --  C compile switches for the vendored libco.
@@ -138,9 +148,11 @@ library project Gada_Core is
             null;
          when "coverage" =>
             for Switches ("gada_core_memory_roots.c") use
-              C_Switches & ("-fprofile-arcs", "-ftest-coverage");
+              C_Switches & ("-fprofile-arcs", "-ftest-coverage",
+                            "-fprofile-update=atomic");
             for Switches ("gada_async_futex.c") use
-              C_Switches & ("-fprofile-arcs", "-ftest-coverage");
+              C_Switches & ("-fprofile-arcs", "-ftest-coverage",
+                            "-fprofile-update=atomic");
       end case;
    end Compiler;
 

@@ -957,6 +957,64 @@ a numbered phase.
         `pingpong_hog` shows no starvation, and the ring and the park
         and idle protocols pass GenMC under `rc11`, `imm` and `arm8`.
 
+        Too large for one commit; decomposed 2026-12-13. Each sub-item
+        keeps `make test`, `make conformance` and `make coverage-gate`
+        green.
+
+    - [ ] **3a: atomics with explicit orderings, the ring, `make modelcheck`**
+          *Files:* `runtime/src/gada-async-atomics.ads`, `runtime/src/gada-async-run_ring.*`, `runtime/tests/run_ring_suite.*`, `tools/modelcheck/`
+          *Verify:* `make -C runtime test PKG=async.run_ring` and `make modelcheck`
+          *Done when:* a ring of 256 with owner `Put`/`Get` and
+          `Grab` of half for thieves has unit tests, and `make
+          modelcheck` builds the ring with GNAT-LLVM and passes GenMC
+          under `rc11`, `imm` and `arm8`, and reports both seeded bugs.
+          The scheduler does not use the ring yet.
+
+    - [ ] **3b: sleep words and the idle protocol, model-checked**
+          *Files:* `runtime/src/gada_async_futex.c`, `runtime/src/gada-async-futex.*`, `runtime/src/gada-async-idle.*`, `tools/modelcheck/`
+          *Verify:* `make -C runtime test PKG=async.idle` and `make modelcheck`
+          *Done when:* a worker can sleep on its own word with a
+          deadline (futex on Linux, `os_sync_wait_on_address` on
+          macOS, a mutex and condition variable elsewhere); the
+          searcher and wake-one rules of item 4 live in a package with
+          no Ada runtime calls; GenMC shows no execution in which work
+          is queued, every worker sleeps and no wake-up is owed; the
+          park word of item 1 is checked the same way.
+
+    - [ ] **3c: processor records; workers run from rings and steal**
+          *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
+          *Verify:* `make -C runtime test` and `make conformance`
+          *Done when:* the Local list, the Inboxes, the shared `Items`
+          list and the move threshold are gone; `Run_Queue` keeps
+          `Init` and `Shutdown` only; a goroutine queued behind a
+          worker that computes is taken by an idle worker (the review's
+          finding 14, with a test); a pinned goroutine still runs only
+          on its worker.
+
+    - [ ] **3d: `Run_Next` and its limits**
+          *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
+          *Verify:* `make -C runtime test PKG=async.scheduler` and `tools/bench_goroutines.py -n 10 pingpong_hog chan_sync`
+          *Done when:* `Unpark` and `Spawn` from a goroutine fill
+          `Run_Next`; the 3-pick and 61-pick bounds have tests that
+          fail without them; a thief takes `Run_Next` only from a
+          processor that has not scheduled since the thief first
+          looked.
+
+    - [ ] **3e: timers on processors, sleep with a deadline**
+          *Files:* `runtime/src/gada-std-time.*`, `runtime/src/gada-async-scheduler.*`
+          *Verify:* `make -C runtime test PKG=std.time` and `tools/bench_goroutines.py -n 10 timers`
+          *Done when:* `time.Sleep` in a goroutine parks the goroutine
+          and not its thread; a worker with nothing to run sleeps until
+          the earliest timer of its processor; the timer-service task
+          is gone or serves only tasks that are not goroutines.
+
+    - [ ] **3f: numbers, tuning, and the open `Yield_8W` question**
+          *Files:* `runtime/PERF.md`, `docs/adr/0014-scheduler-v2-work-stealing.md`, `docs/index.md`
+          *Verify:* `tools/bench_goroutines.py -n 10 --workers 1,24 ring short_many pingpong_hog`
+          *Done when:* step 3's "Done when" holds, the numbers and the
+          tuned values are in `runtime/PERF.md` (macOS and Linux), and
+          the `Scheduler_Yield_8W` difference is explained or gone.
+
   - [ ] **Step 4: main as a goroutine**
         *Files:* `runtime/src/gada-async-scheduler.*`, `compiler/internal/emit`
         *Verify:* `make conformance` and `! grep -rn Main_Block compiler/internal/emit`

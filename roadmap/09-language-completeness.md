@@ -1047,11 +1047,29 @@ a numbered phase.
 
     - [ ] **3e: timers on processors, sleep with a deadline**
           *Files:* `runtime/src/gada-std-time.*`, `runtime/src/gada-async-scheduler.*`
-          *Verify:* `make -C runtime test PKG=std.time` and `tools/bench_goroutines.py -n 10 timers`
-          *Done when:* `time.Sleep` in a goroutine parks the goroutine
-          and not its thread; a worker with nothing to run sleeps until
-          the earliest timer of its processor; the timer-service task
-          is gone or serves only tasks that are not goroutines.
+          *Verify:* `make -C runtime test PKG=stdlib.time` and `tools/bench_goroutines.py -n 10 timers`
+          *Done when:* both parts below are done. Split 2026-12-13:
+          the first part removes the cost that mattered and is small;
+          the second moves the timer queue into the scheduler.
+
+      - [x] **3e-i: `time.Sleep` parks the goroutine**
+            *Files:* `runtime/src/gada-std-time.*`, `runtime/tests/stdlib/time_suite.*`
+            *Verify:* `make -C runtime test PKG=stdlib.time`
+            *Done when:* `time.Sleep` in a goroutine parks it on the
+            timer queue and its worker runs other goroutines
+            meanwhile, with a test for that on one worker.
+            *Done 2026-12-13.* The queue node is on the sleeper's own
+            stack, so a sleep allocates nothing. `timers` (2,000
+            goroutines, 20 naps of 1 ms each) went from 53x Go's time
+            to 4.4x.
+
+      - [ ] **3e-ii: timers in the scheduler**
+            *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/src/gada-std-time.*`
+            *Verify:* `make -C runtime test PKG=stdlib.time` and `tools/bench_goroutines.py -n 10 --max-ratio 2 timers`
+            *Done when:* a worker with nothing to run sleeps until the
+            earliest timer of its processor and fires it itself; the
+            timer-service task is gone or serves only tasks that are
+            not goroutines; `timers` is within twice Go's time.
 
     - [ ] **3f: numbers, tuning, and the open `Yield_8W` question**
           *Files:* `runtime/PERF.md`, `docs/adr/0014-scheduler-v2-work-stealing.md`, `docs/index.md`

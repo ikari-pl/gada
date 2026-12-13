@@ -209,6 +209,36 @@ ceiling locking) is unchanged.
    (`os_sync_wait_on_address` on macOS 14.4 and later), not on a
    shared entry.
 
+   *As built (step 3, 2026-12-13).* Items 2 to 4 are in, with these
+   differences from the text above:
+   - *Filling `Run_Next` does wake an idle worker* when none is
+     searching (item 3 said it would not). Otherwise nothing is awake
+     to take a goroutine left in `Run_Next` behind a worker that goes
+     on computing. The disturbance to hand-offs that the rule feared
+     is prevented on the thief's side instead.
+   - *The thief's threshold is not a time.* A thief takes `Run_Next`
+     only from a processor whose pick count did not change across a
+     `sched_yield`. The same occupant twice proves nothing (it can be
+     the same goroutine on a new turn); an unchanged count does.
+   - *The occupant does not share a time slice* yet; there are no
+     time slices until step 7.
+   - *Workers and processors are still one to one.* The records are
+     separate; handing a processor over during a blocking call is not
+     built.
+   - *Timers are not on processors.* `time.Sleep` parks the goroutine
+     on the existing timer queue, served by one task, and a worker
+     sleeps without a deadline (roadmap item 3e-ii).
+   - *The model check of the idle protocol has one worker.* GenMC
+     does not finish with two, so the searcher count and the chain of
+     wake-ups rest on unit and stress tests. The ring, the park word
+     and the lock are checked as planned; the code is compiled at
+     `-O0` for the checker, since GenMC cannot read what GNAT-LLVM
+     emits at `-O1` on amd64.
+   - *A barrier on both sides of the idle protocol* was not in the
+     plan and is required: a release store to a ring followed by a
+     load of the idle count is not ordered on x86 or under RC11.
+     GenMC shows the lost wake-up when either barrier is removed.
+
 5. **Main is a goroutine.** A generated program starts the scheduler
    and runs `main.main` as the first goroutine on a stack of the
    size the main thread has today (8 MiB, committed lazily). The

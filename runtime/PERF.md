@@ -547,3 +547,19 @@ side; 3f repeats with 10).
 - `short_many`, `chan_prodcons` and `worker_pool` still use three to
   seven times Go's processor time: workers that wake for one
   goroutine and go back to sleep through the kernel.
+
+### Scheduler v2, step 3e-i: `time.Sleep` parks the goroutine (2026-12-13)
+
+`time.Sleep` in a goroutine was an Ada `delay`, which holds the
+worker's thread: with 24 workers, 24 goroutines could sleep at once
+and the rest waited their turn. It now parks the goroutine on the
+timer queue, with the queue node on the sleeper's own stack.
+
+| Program | Before | After | Go |
+|---|---|---|---|
+| `timers` (2,000 goroutines, 20 naps of 1 ms) | 2.025 s, 53x | 0.156 s, 4.4x | 0.035 s |
+
+What is left is the timer queue itself: one protected object, one
+service task, a rendezvous to tell it of an earlier deadline, and a
+trip through the global run queue for each sleeper woken. Roadmap item
+3e-ii moves timers into the scheduler.

@@ -544,8 +544,8 @@ the lcov 2.4 misattribution class documented above.
 
 ### `runtime/src/gada-std-time.adb` (Phase 6 wave 2)
 
-69, 223, 234, 496 — `end Append_Frac;`, `end Dig2;`, `end Image_Date_Time;`,
-`end One_Shot;` terminators. (496 is reported unhit only by the Linux CI
+69, 223, 234, 507 — `end Append_Frac;`, `end Dig2;`, `end Image_Date_Time;`,
+`end One_Shot;` terminators. (507 is reported unhit only by the Linux CI
 lcov; both `One_Shot` paths — d <= 0 immediate fire and the queued
 node — are exercised by Time_Suite's After/NewTimer zero and positive
 cases.) Every contained line of these subprograms is hit by
@@ -560,6 +560,12 @@ ticker drop and re-arm, the Kick on a new head, the d <= 0 and
 never-due paths) is covered by Test_After, Test_Timer_Stop,
 Test_Nonpositive, Test_Tick, Test_Tick_Slow_Receiver, Test_Timer_Queue
 and Test_Stop_All — none excluded.
+
+`end Sleep_Parked;` and `end Sleep;` are the same class of terminator
+line and are excluded by `LCOV_EXCL_LINE` markers in the source: both
+subprograms are entered and left by `Test_Sleep` and
+`Test_Sleep_In_A_Goroutine`, and gcov still counts their `end` lines
+as never reached.
 
 ### `runtime/src/gada-std-os.adb` (Phase 6 wave 2)
 

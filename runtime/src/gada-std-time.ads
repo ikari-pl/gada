@@ -18,6 +18,7 @@
 with Ada.Calendar;
 with Ada.Real_Time;
 with Gada.Async.Channels.Unbounded;
+with Gada.Async.Scheduler;
 
 package Gada.Std.Time is
 
@@ -133,9 +134,9 @@ package Gada.Std.Time is
    procedure Stop (T : Timer);
    function Chan (T : Timer) return Time_Channels.Channel;
 
-   --  Go: time.Sleep(d) — blocks the calling task for d (a plain
-   --  relative delay; on a scheduler worker it parks the worker's OS
-   --  thread, which is what Go's runtime does too).
+   --  Go: time.Sleep(d). In a goroutine it parks the goroutine and
+   --  leaves its worker free to run others; the timer service wakes
+   --  it. On a task that is not a goroutine it is a plain delay.
    procedure Sleep (D : Duration);
 
    --  Go: time.After(d) <-chan Time — one-shot channel.
@@ -168,6 +169,10 @@ private
       --  Zero for a one-shot; the tick interval for Tick.
       Period   : Ada.Real_Time.Time_Span := Ada.Real_Time.Time_Span_Zero;
       Queued   : Boolean := False;
+      --  For Sleep in a goroutine: the goroutine to unpark when the
+      --  deadline comes, in place of a send on Ch.
+      Sleeper  : Gada.Async.Scheduler.Goroutine_Id :=
+                   Gada.Async.Scheduler.No_Goroutine;
       Prev     : Timer_Node_Access;
       Next     : Timer_Node_Access;
    end record;

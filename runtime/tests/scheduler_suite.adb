@@ -992,6 +992,10 @@ package body Scheduler_Suite is
          "320 goroutines on one worker, more than its ring holds, all"
          & " finish");
       Register_Routine
+        (T, Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next'Access,
+         "a goroutine in the ring gets turns while two others hand off"
+         & " through Run_Next");
+      Register_Routine
         (T, Test_Pinned_Goroutine_Yields_On_Its_Worker'Access,
          "a pinned goroutine that yields stays on its worker's thread");
       Register_Routine
@@ -1913,6 +1917,53 @@ package body Scheduler_Suite is
               "the goroutine in the global queue got no turn in"
               & Integer'Image (Fair_Limit) & " hand-offs");
    end Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring;
+
+   --  Two goroutines that hand a turn back and forth keep Run_Next
+   --  of the only worker full: each wakes the other and parks. A
+   --  third that only yields sits in the ring. It must get turns all
+   --  the same (the bound on picks from Run_Next in a row).
+   Streak_Yields : Natural := 0 with Atomic;
+   Streak_Wanted : constant := 100;
+
+   procedure Streak_Yielder;
+
+   procedure Streak_Yielder is
+   begin
+      while not Fair_Ran loop
+         Yield;
+         Streak_Yields := Streak_Yields + 1;
+         if Streak_Yields >= Streak_Wanted then
+            Fair_Ran := True;   --  lets the pair stop
+         end if;
+      end loop;
+   end Streak_Yielder;
+
+   procedure Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Unused : Goroutine_Id;
+   begin
+      Fair_Turn     := 0;
+      Fair_Ready    := False;
+      Fair_Ran      := False;
+      Fair_Gave_Up  := False;
+      Fair_Done     := 0;
+      Streak_Yields := 0;
+      Shutdown;
+      Init (Workers => 1);
+      Fair_Ids (0) := Spawn (Fair_Pair_Body'Access);
+      Fair_Ids (1) := Spawn (Fair_Pair_Body'Access);
+      Unused := Spawn (Streak_Yielder'Access);
+      Fair_Ready := True;
+      Shutdown;
+      Assert (not Fair_Gave_Up,
+              "a goroutine in the ring got fewer than"
+              & Integer'Image (Streak_Wanted) & " turns in"
+              & Integer'Image (Fair_Limit) & " hand-offs through Run_Next");
+      Assert (Streak_Yields >= Streak_Wanted,
+              "turns the yielder got:" & Natural'Image (Streak_Yields));
+   end Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next;
 
    procedure Test_Pinned_Goroutine_Stays_On_Its_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class)

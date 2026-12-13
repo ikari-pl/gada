@@ -56,6 +56,8 @@ package Scheduler_Suite is
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_More_Goroutines_Than_A_Ring_Holds
      (T : in out AUnit.Test_Cases.Test_Case'Class);
+   procedure Test_Ring_Is_Not_Starved_By_A_Pair_In_Run_Next
+     (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Pinned_Goroutine_Yields_On_Its_Worker
      (T : in out AUnit.Test_Cases.Test_Case'Class);
    procedure Test_Global_Queue_Is_Not_Starved_By_A_Busy_Ring

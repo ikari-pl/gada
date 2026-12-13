@@ -508,3 +508,42 @@ What the table says:
   poller moves between threads. Step 6 replaces the polling.
 - `timers` is untouched: `time.Sleep` still blocks the worker's
   thread (3e). `create` is bounded by stack allocation (step 5).
+
+### Scheduler v2, step 3d: `Run_Next` (2026-12-13)
+
+A goroutine woken or spawned by another now goes to the `Run_Next`
+slot of the waker's processor and runs next there; the previous
+occupant moves to the ring. Same machine and method as 3c (3 runs a
+side; 3f repeats with 10).
+
+| Program | Step 2 | 3c | 3d | CPU s, Go / GADA |
+|---|---|---|---|---|
+| `uneven` | 3.2x | 0.4x | 0.4x | 3.55 / 1.30 |
+| `mutex_contend` | 1.1x | 1.0x | 0.5x | 1.05 / 0.64 |
+| `cpu_baseline` | 0.5x | 0.5x | 0.6x | 0.84 / 0.46 |
+| `chan_sync` | 55x | 2.9x | 1.0x | 0.31 / 0.41 |
+| `chan_contended` | 1.3x | 1.5x | 1.2x | 0.14 / 0.61 |
+| `chan_prodcons` | 2.8x | 1.1x | 1.2x | 1.44 / 4.82 |
+| `pingpong_hog` | 21x | 2.3x | 1.6x | 0.34 / 0.38 |
+| `worker_pool` | 1.8x | 1.6x | 1.6x | 1.37 / 3.97 |
+| `ring` | 24x | 2.4x | 1.7x | 0.27 / 0.50 |
+| `pipeline` | 7.7x | 5.5x | 4.0x | 0.22 / 0.85 |
+| `create` | 28x | 7.0x | 4.1x | 0.26 / 1.16 |
+| `parked` | 7.5x | 5.1x | 4.8x | 0.08 / 0.65 |
+| `short_many` | 14x | 5.9x | 6.0x | 1.85 / 13.22 |
+| `select_fan` | 13x | 25x | 42x | 0.27 / 1.24 |
+| `timers` | 56x | 52x | 53x | 0.07 / 1.08 |
+
+- `chan_sync`, the unbuffered hand-off that was 55 times Go's time
+  five days ago, is level with Go. Nine of the fifteen programs are
+  within ADR-0014's bar of twice Go's time, and three beat it.
+- A thief takes `Run_Next` only from a processor whose pick count
+  did not move across a `sched_yield`, so a pair in the middle of a
+  hand-off is left alone, and a goroutine behind a worker that
+  computes is still taken (the test of 3c passes unchanged).
+- `select_fan` is worse again, for the reason given under 3c: the
+  poller yields, and now each of its wake-ups also displaces a
+  `Run_Next`. It waits for step 6.
+- `short_many`, `chan_prodcons` and `worker_pool` still use three to
+  seven times Go's processor time: workers that wake for one
+  goroutine and go back to sleep through the kernel.

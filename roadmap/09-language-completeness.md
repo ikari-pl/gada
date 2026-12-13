@@ -1026,7 +1026,7 @@ a numbered phase.
           `uneven` 3.2x to 0.4x; `select_fan` worse (13x to 25x)
           until step 6.
 
-    - [ ] **3d: `Run_Next` and its limits**
+    - [x] **3d: `Run_Next` and its limits**
           *Files:* `runtime/src/gada-async-scheduler.*`, `runtime/tests/scheduler_suite.*`
           *Verify:* `make -C runtime test PKG=async.scheduler` and `tools/bench_goroutines.py -n 10 pingpong_hog chan_sync`
           *Done when:* `Unpark` and `Spawn` from a goroutine fill
@@ -1034,6 +1034,16 @@ a numbered phase.
           fail without them; a thief takes `Run_Next` only from a
           processor that has not scheduled since the thief first
           looked.
+          *Done 2026-12-13.* The streak test fails with the 3-pick
+          bound raised out of reach; with the 61-pick turn removed the
+          suite hangs in the tests that wait for a goroutine in the
+          global queue. Filling `Run_Next` does wake an idle worker
+          when none is searching, which ADR-0014 item 3 said it would
+          not: without it nothing is awake to take a goroutine left
+          behind a worker that computes (3c's test). The thief's rule
+          keeps that from disturbing hand-offs. `chan_sync` is level
+          with Go (1.0x, from 2.9x in 3c), `pingpong_hog` 1.6x, `ring`
+          1.7x; `runtime/PERF.md` has the table.
 
     - [ ] **3e: timers on processors, sleep with a deadline**
           *Files:* `runtime/src/gada-std-time.*`, `runtime/src/gada-async-scheduler.*`

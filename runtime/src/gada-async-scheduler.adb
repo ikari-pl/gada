@@ -42,9 +42,10 @@
 --  A goroutine is not tied to a worker. Whoever makes one runnable
 --  queues it where that is cheapest (Make_Ready):
 --
---    * A goroutine that spawns or wakes another puts it in the ring
---      of the processor it is running on: no lock, and the data the
---      two share is likely in that processor's cache.
+--    * A goroutine that spawns or wakes another puts it in Run_Next
+--      of the processor it is running on, to run next: no lock, and
+--      the data the two share is likely in that processor's cache.
+--      The previous occupant moves to the tail of the ring.
 --    * A task that is not a worker (the main task, the timer
 --      service) has no ring and uses the global queue.
 --    * A goroutine that yields goes to the tail of its own ring.
@@ -53,7 +54,8 @@
 --      processor, which nobody steals from.
 --
 --  A worker with nothing in its own queues steals half of another
---  ring. So a goroutine queued behind a worker that is busy for a
+--  ring, or the Run_Next of a processor that is stuck in one
+--  goroutine. So a goroutine queued behind a worker that is busy for a
 --  long time does not wait for it, which it did before this design.
 --
 --  What this asks of the code:
@@ -359,14 +361,22 @@ package body Gada.Async.Scheduler is
    Cache_Line : constant := 128;
 
    type Processor is limited record
-      Ring   : Rings.Ring;
+      Ring     : Rings.Ring;
       --  Goroutines any worker may run.
-      Pinned : Goroutine_List;
+      Pinned   : Goroutine_List;
       --  Goroutines pinned to this processor. Anybody pushes; only
       --  the owner pops.
-      Tick   : Unsigned_32 := 0;
-      --  Picks made, for the global queue's turn. Owner only.
-      Seed   : Unsigned_32 := 1;
+      Run_Next : aliased Unsigned_64 := 0;
+      --  The goroutine to run next, ahead of the ring, or 0; see
+      --  "Run_Next" below. The owner fills and empties it; a thief
+      --  may empty it.
+      Tick     : aliased Unsigned_32 := 0;
+      --  Picks made. The owner counts; it gives the global queue its
+      --  turn, and a thief reads it to tell whether the processor has
+      --  scheduled since it last looked.
+      Streak   : Unsigned_32 := 0;
+      --  Picks from Run_Next in a row. Owner only.
+      Seed     : Unsigned_32 := 1;
       --  State of the generator that picks a victim. Owner only.
    end record
      with Alignment => Cache_Line;
@@ -403,6 +413,34 @@ package body Gada.Async.Scheduler is
    --  How many times a worker goes round the other rings before it
    --  gives up and prepares to sleep. Go's number.
    Steal_Rounds : constant := 4;
+
+   --  ## Run_Next (ADR-0014, item 3)
+   --
+   --  A goroutine that wakes or spawns another usually has something
+   --  for it: a value on a channel, a lock just released. Running the
+   --  other one next, on the same processor, keeps that hand-off on
+   --  one thread and in one cache. So Make_Ready puts the goroutine
+   --  in Run_Next, which is picked ahead of the ring, and moves the
+   --  previous occupant to the ring's tail.
+   --
+   --  Two bounds keep this from starving anybody:
+   --
+   --    * After Next_Streak picks from Run_Next in a row, the ring's
+   --      head goes first. Two goroutines handing a turn back and
+   --      forth would otherwise keep the slot full and the ring
+   --      waiting for ever. (Go has no such bound; golang/go#73964.)
+   --    * The global queue's turn on every Global_Period-th pick
+   --      counts picks from Run_Next like any other.
+   --
+   --  A thief takes from Run_Next last, and only when the processor
+   --  has not scheduled between two looks a moment apart: then its
+   --  worker is busy in one goroutine and the occupant is waiting. A
+   --  processor in the middle of a hand-off schedules every few
+   --  hundred nanoseconds, and its Run_Next is left alone.
+   Next_Streak : constant := 3;
+
+   procedure Thread_Yield
+     with Import, Convention => C, External_Name => "sched_yield";
 
    --  Workers alive, for Shutdown to wait on and for Live_Workers.
    --  Everything else that used to be under this lock is in the
@@ -534,6 +572,21 @@ package body Gada.Async.Scheduler is
       return (if G = null then Unbound else G.Last_Worker);
    end Here;
 
+   --  Put G, if there is one, at the tail of the ring of processor
+   --  Idx, or in the global queue when the ring is full. For the
+   --  thread that runs that processor.
+   procedure Queue_Behind (Idx : Active_Worker_Index; G : Goroutine_Access);
+
+   procedure Queue_Behind (Idx : Active_Worker_Index; G : Goroutine_Access)
+   is
+   begin
+      if G /= null
+        and then not Rings.Put (Processors (Idx).Ring, Item_Of (G))
+      then
+         Push (Global, G);
+      end if;
+   end Queue_Behind;
+
    --  Queue a goroutine that is off every queue and whose context is
    --  complete. From is the processor the caller runs on, or Unbound;
    --  see "Where a runnable goroutine goes" in the file header.
@@ -546,12 +599,18 @@ package body Gada.Async.Scheduler is
       if Pin /= Unbound then
          Push (Processors (Pin).Pinned, G);
          Idle.Wake (Sleepers, Idle.Worker_Id (Pin));
+      elsif From = Unbound then
+         Push (Global, G);
+         Idle.Wake_One (Sleepers);
       else
-         if From = Unbound
-           or else not Rings.Put (Processors (From).Ring, Item_Of (G))
-         then
-            Push (Global, G);
-         end if;
+         --  Run next on the caller's processor; whoever was to run
+         --  next goes to the back of the ring instead.
+         Queue_Behind
+           (From,
+            Goroutine_Of
+              (Exchange_8
+                 (Processors (From).Run_Next'Address, Item_Of (G),
+                  Seq_Cst)));
          Idle.Wake_One (Sleepers);
       end if;
    end Make_Ready;
@@ -594,6 +653,27 @@ package body Gada.Async.Scheduler is
       return First;
    end Take_Global;
 
+   --  The occupant of P's Run_Next, if P has not scheduled between
+   --  two looks with a pause between them; null otherwise. For a
+   --  thief; see "Run_Next".
+   function Take_Stuck_Next (P : in out Processor) return Goroutine_Access;
+
+   function Take_Stuck_Next (P : in out Processor) return Goroutine_Access is
+      Before : constant Unsigned_32 := Load_4 (P.Tick'Address, Acquire);
+      Seen   : aliased Unsigned_64 := Load_8 (P.Run_Next'Address, Acquire);
+      Taken  : Boolean := False;
+   begin
+      if Seen /= 0 then
+         Thread_Yield;
+         --  The same occupant after the pause could be a new turn of
+         --  the same goroutine; the tick settles that.
+         Taken := Load_4 (P.Tick'Address, Acquire) = Before
+           and then Compare_Exchange_8
+             (P.Run_Next'Address, Seen'Address, 0, False, Seq_Cst, Seq_Cst);
+      end if;
+      return (if Taken then Goroutine_Of (Seen) else null);
+   end Take_Stuck_Next;
+
    --  Half of some other processor's ring: one goroutine to run now,
    --  the others into the caller's ring. Null when every ring was
    --  empty on each of Steal_Rounds passes.
@@ -622,6 +702,17 @@ package body Gada.Async.Scheduler is
             end if;
          end loop;
       end loop;
+      --  Nothing in any ring. Is some processor stuck in one
+      --  goroutine with another waiting in its Run_Next?
+      for K in 0 .. N - 1 loop
+         Victim := Active_Worker_Index ((Me.Seed + K) mod N + 1);
+         if Victim /= Idx then
+            G := Take_Stuck_Next (Processors (Victim));
+            if G /= null then
+               return G;
+            end if;
+         end if;
+      end loop;
       return null;
    end Steal;
 
@@ -635,10 +726,27 @@ package body Gada.Async.Scheduler is
         Pending (Processors (Idx).Pinned) or else Pending (Global);
    begin
       for P in 1 .. N_Processors loop
-         Found := Found or else not Rings.Is_Empty (Processors (P).Ring);
+         Found := Found
+           or else not Rings.Is_Empty (Processors (P).Ring)
+           or else Load_8 (Processors (P).Run_Next'Address, Seq_Cst) /= 0;
       end loop;
       return Found;
    end Work_Waits;
+
+   --  The owner's pick from its own Run_Next, counted in Streak.
+   function Take_Next (Me : in out Processor) return Goroutine_Access;
+
+   function Take_Next (Me : in out Processor) return Goroutine_Access is
+      G : Goroutine_Access := null;
+   begin
+      --  Only this thread fills the slot, so a look before the
+      --  exchange saves the write when it is empty.
+      if Load_8 (Me.Run_Next'Address, Relaxed) /= 0 then
+         G := Goroutine_Of (Exchange_8 (Me.Run_Next'Address, 0, Seq_Cst));
+         Me.Streak := Me.Streak + 1;
+      end if;
+      return G;
+   end Take_Next;
 
    --  The next goroutine for the worker of processor Idx, sleeping
    --  until there is one. Null when the scheduler has finished.
@@ -655,15 +763,23 @@ package body Gada.Async.Scheduler is
       G         : Goroutine_Access := null;
    begin
       loop
-         Me.Tick := Me.Tick + 1;
+         Store_4 (Me.Tick'Address, Me.Tick + 1, Release);
          if Me.Tick mod Global_Period = 0 then
             G := Pop (Global);
          end if;
          if G = null then
             G := Pop (Me.Pinned);
          end if;
+         if G = null and then Me.Streak < Next_Streak then
+            G := Take_Next (Me);
+         end if;
          if G = null then
             G := Goroutine_Of (Rings.Get (Me.Ring));
+            Me.Streak := 0;
+         end if;
+         if G = null then
+            --  The ring had its chance and was empty.
+            G := Take_Next (Me);
          end if;
          if G = null then
             G := Take_Global (Idx);
@@ -895,7 +1011,9 @@ package body Gada.Async.Scheduler is
       for I in 1 .. Effective_Workers loop
          Rings.Reset (Processors (I).Ring);
          Reset (Processors (I).Pinned);
-         Processors (I).Tick := 0;
+         Store_8 (Processors (I).Run_Next'Address, 0, Seq_Cst);
+         Store_4 (Processors (I).Tick'Address, 0, Seq_Cst);
+         Processors (I).Streak := 0;
          Processors (I).Seed := Unsigned_32 (I) * 16#9E37_79B9#;
       end loop;
       Initialised := True;

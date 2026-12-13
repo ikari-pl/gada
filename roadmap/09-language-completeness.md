@@ -1077,6 +1077,17 @@ a numbered phase.
           *Done when:* step 3's "Done when" holds, the numbers and the
           tuned values are in `runtime/PERF.md` (macOS and Linux), and
           the `Scheduler_Yield_8W` difference is explained or gone.
+          *Status 2026-12-13, not done.* Ten-run macOS numbers are in
+          `runtime/PERF.md`: nine of fifteen programs within twice
+          Go's time. Still owed: (1) Linux numbers (the benchmark
+          image must be rebuilt); (2) the worker criterion is not met:
+          `ring` and `short_many` are 1.5 and 2.3 times slower with 24
+          workers than with one, where Go is 1.6 and 1.7 times slower
+          itself, so the criterion needs restating against Go or the
+          `short_many` gap needs closing; (3) `Scheduler_Yield_8W`
+          still reads no better than the one-worker yield and is not
+          explained; (4) no tuning of the three constants (3, 61, 4
+          steal rounds) has been done beyond Go's values.
 
   - [ ] **Step 4: main as a goroutine**
         *Files:* `runtime/src/gada-async-scheduler.*`, `compiler/internal/emit`

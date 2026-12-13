@@ -824,6 +824,17 @@ and is covered by `ints_suite`'s Check_Shift_Count.
 
 ### `runtime/src/gada_core_memory_roots.c`
 
+**A path with no test of its own (2026-12-13).** `correct_sp` handles a
+thread that the collector stops half way through a context switch,
+when its stack pointer is still on the stack it is leaving
+(`t->leaving`). No test can place a collection there on purpose. The
+line used to be counted as covered because some run of the stress
+suites happened to land one there; under scheduler v2 step 3 that
+became rare enough to fail the gate now and then on CI. The choice
+between `current` and `leaving` is now one expression, so line
+coverage no longer depends on it, and this note is the record that
+the `leaving` case is exercised only by chance.
+
 GADA's own C file is in the gate since 2026-12-02 (vendored libco is not).
 
 #### `check_secondary` — layout mismatch *(lines 410–412)*
